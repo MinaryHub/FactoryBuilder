@@ -36,6 +36,16 @@
       showToast(res.message, res.accepted);
     });
 
+    document.getElementById('hmiE84LoadBtn')?.addEventListener('click', async () => {
+      const res = await apiPost('/api/logistics/e84/handoff', { direction: 'Load' });
+      showToast(res.message || 'E84 Load 시작', res.accepted !== false);
+    });
+
+    document.getElementById('hmiE84UnloadBtn')?.addEventListener('click', async () => {
+      const res = await apiPost('/api/logistics/e84/handoff', { direction: 'Unload' });
+      showToast(res.message || 'E84 Unload 시작', res.accepted !== false);
+    });
+
     document.getElementById('hmiRoleBtn').addEventListener('click', () => {
       if (currentRole !== 'Operator') {
         currentRole = 'Operator';
@@ -208,6 +218,13 @@
         gChip.textContent = isRem ? '🌐 GEM REMOTE' : (telemetry.gemControlState === 'OnlineLocal' ? '🏠 GEM LOCAL' : '⚫ GEM OFFLINE');
         gChip.className = `mono ${isRem ? 'badge-ok' : 'paused-tag'}`;
       }
+    }
+
+    const cChip = document.getElementById('hmiCarrierChip');
+    if (cChip && telemetry.e84CarrierId !== undefined) {
+      const hasCarrier = !!telemetry.e84CarrierPresent;
+      cChip.textContent = hasCarrier ? `📦 LP1: ${telemetry.e84CarrierId}` : '📭 LP1: EMPTY';
+      cChip.className = `mono ${hasCarrier ? 'badge-ok' : 'paused-tag'}`;
     }
 
     if (telemetry.oee) {

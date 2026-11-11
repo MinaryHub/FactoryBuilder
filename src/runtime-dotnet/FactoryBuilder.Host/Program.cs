@@ -5,6 +5,7 @@ using FactoryBuilder.Codegen;
 using FactoryBuilder.Core.Analytics;
 using FactoryBuilder.Core.Diagnostics;
 using FactoryBuilder.Core.Hal;
+using FactoryBuilder.Core.Logistics;
 using FactoryBuilder.Core.Management;
 using FactoryBuilder.Core.Models;
 using FactoryBuilder.Core.PackMl;
@@ -107,6 +108,8 @@ object BuildTelemetrySnapshot()
         recipeParams = ctx.Recipes.ActiveRecipe.Parameters,
         allRecipes = ctx.Recipes.AllRecipes.Select(r => new { r.Id, r.Name }),
         gemControlState = controller.Drivers.GetGemControlState().ToString(),
+        e84CarrierId = controller.E84Port.CurrentCarrierId,
+        e84CarrierPresent = controller.E84Port.CarrierPresent,
         handshakeSignals = ctx.GetSignalSnapshots(),
         diMask,
         doMask,
@@ -707,6 +710,97 @@ app.MapPost("/api/diagnostics/io-force/clear", (HttpRequest req) =>
     return Results.Json(new { accepted = true, clearedCount = cleared, ioForces = controller.Commissioning.GetActiveForces() }, EquipmentProject.JsonOptions);
 });
 
+app.MapGet("/api/logistics/dashboard", () => Results.Json(new
+{
+    e84 = controller.E84Port.GetSnapshot(),
+    fleet = controller.GetFleetDashboardSnapshot()
+}, EquipmentProject.JsonOptions));
+
+app.MapPost("/api/logistics/e84/handoff", (E84HandoffRequestDto dto) =>
+{
+    if (!Enum.TryParse<E84TransferDirection>(dto.Direction, ignoreCase: true, out var dir) || dir == E84TransferDirection.None)
+    {
+        return Results.BadRequest(new { accepted = false, message = $"Invalid E84 direction '{dto.Direction}'." });
+    }
+    var (accepted, msg) = controller.E84Port.StartAutomatedHandoff(dir, dto.CarrierId);
+    if (accepted)
+    {
+        controller.AuditStore.Append("E84Handoff", dir.ToString(), msg);
+        controller.LogEvent("E84", msg);
+    }
+    return Results.Json(new
+    {
+        accepted,
+        message = msg,
+        e84 = controller.E84Port.GetSnapshot()
+    }, EquipmentProject.JsonOptions);
+});
+
+app.MapPost("/api/logistics/e84/signal", (E84ManualSignalDto dto) =>
+{
+    var (accepted, msg) = controller.E84Port.SetManualSignal(dto.SignalName, dto.Value);
+    return Results.Json(new
+    {
+        accepted,
+        message = msg,
+        e84 = controller.E84Port.GetSnapshot()
+    }, EquipmentProject.JsonOptions);
+});
+
+app.MapPost("/api/logistics/e84/config", (E84ConfigDto dto) =>
+{
+    string msg = "E84 설정 업데이트 완료.";
+    bool accepted = true;
+
+    if (dto.LightCurtainTripped.HasValue)
+    {
+        (accepted, msg) = controller.E84Port.SetLightCurtain(dto.LightCurtainTripped.Value);
+        controller.AuditStore.Append("E84SafetyCurtain", dto.LightCurtainTripped.Value.ToString(), msg);
+    }
+    if (dto.InjectTpTimeout.HasValue)
+    {
+        controller.E84Port.InjectTpTimeout = dto.InjectTpTimeout.Value;
+        msg = dto.InjectTpTimeout.Value
+            ? "E84 TP 타임아웃 결함 주입 활성화 (다음 반송 시 TP1 만료 알람 #5001 발생)"
+            : "E84 TP 타임아웃 결함 주입 해제";
+        controller.AuditStore.Append("E84TpFaultSim", dto.InjectTpTimeout.Value.ToString(), msg);
+    }
+    if (dto.AutoStartLotOnLoad.HasValue)
+    {
+        controller.E84Port.AutoStartLotOnLoad = dto.AutoStartLotOnLoad.Value;
+        msg = $"캐리어 반입 완료 시 자동 Lot 기동(Auto-Lot Start): {(dto.AutoStartLotOnLoad.Value ? "ON" : "OFF")}";
+    }
+    if (dto.ResetError == true)
+    {
+        (accepted, msg) = controller.E84Port.ResetError(controller.Context.Bus.IsEStopLatched);
+        if (accepted)
+        {
+            controller.Context.Alarms.AcknowledgeOne(5001);
+            controller.Context.Alarms.AcknowledgeOne(5002);
+        }
+        controller.AuditStore.Append("E84Reset", "LP1", msg);
+    }
+
+    controller.LogEvent("E84", msg);
+    return Results.Json(new
+    {
+        accepted,
+        message = msg,
+        e84 = controller.E84Port.GetSnapshot()
+    }, EquipmentProject.JsonOptions);
+});
+
+app.MapPost("/api/logistics/fleet/command", (FleetCommandDto dto) =>
+{
+    var (accepted, msg) = controller.DispatchFleetCommand(dto.Command, dto.TargetCellId, dto.RecipeId);
+    return Results.Json(new
+    {
+        accepted,
+        message = msg,
+        fleet = controller.GetFleetDashboardSnapshot()
+    }, EquipmentProject.JsonOptions);
+});
+
 app.MapGet("/api/status", () => Results.Json(BuildTelemetrySnapshot(), EquipmentProject.JsonOptions));
 
 app.MapPost("/api/command/packml", (PackMlCommandDto dto) =>
@@ -872,3 +966,7 @@ public sealed record GemHostRcmdDto(string Rcmd, Dictionary<string, string>? Par
 public sealed record GemRecipeDownloadDto(string Ppid, string? Name, Dictionary<string, double>? Parameters, bool SelectImmediately = true);
 public sealed record WaferDieSkipDto(int Row, int Col);
 public sealed record IoForceRequestDto(string IoId, bool? ForcedValue);
+public sealed record E84HandoffRequestDto(string Direction, string? CarrierId = null);
+public sealed record E84ManualSignalDto(string SignalName, bool Value);
+public sealed record E84ConfigDto(bool? LightCurtainTripped = null, bool? InjectTpTimeout = null, bool? AutoStartLotOnLoad = null, bool? ResetError = null);
+public sealed record FleetCommandDto(string Command, string? TargetCellId = null, string? RecipeId = null);

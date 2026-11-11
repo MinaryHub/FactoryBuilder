@@ -75,6 +75,7 @@
     <button class="tab-btn" data-tab="tab-vision">8. 비전 &amp; 캘리브레이션</button>
     <button class="tab-btn" data-tab="tab-spc">9. BangDB · SPC/FDC</button>
     <button class="tab-btn" data-tab="tab-wafer-oee">10. 웨이퍼 맵 &amp; OEE 분석</button>
+    <button class="tab-btn" data-tab="tab-logistics">11. E84 물류 &amp; 라인 관제</button>
     <div class="tabbar-right">
       <span id="dirtyIndicator" class="dirty-badge hidden">● 미저장 변경사항 있음</span>
       <span id="wsStatusDot" class="ws-dot offline"></span>
@@ -649,6 +650,113 @@
             </div>
           </div>
           <div id="sopChecklistContainer" style="display:flex;flex-direction:column;gap:8px;overflow-y:auto;max-height:265px;"></div>
+        </div>
+      </div>
+    </section>
+
+    <!-- TAB 11: SEMI E84 OHT/AGV Logistics Handshake & Multi-Cell Fleet Line Control Dashboard -->
+    <section id="tab-logistics" class="tab-panel">
+      <div class="split-grid">
+        <div class="card">
+          <div class="card-header">
+            <div>
+              <h2>SEMI E84 OHT / AGV 광통신(PIO) 반송 시뮬레이터 &amp; TP1~TP5 감시기</h2>
+              <span class="subtext">8핀 양방향 광통신(CS_0 · VALID · L_REQ · TR_REQ · READY · BUSY · COMPT) 실시간 파형 및 광학 커튼 인터락 검증</span>
+            </div>
+            <span class="badge-ok mono" id="e84StepBadge">LP1: IDLE · FOUP-301A</span>
+          </div>
+
+          <div style="display:flex;flex-wrap:wrap;gap:6px;align-items:center;margin-bottom:10px;">
+            <button class="btn btn-sm btn-start" id="btnE84Load">📥 OHT/AGV 반입 (LOAD)</button>
+            <button class="btn btn-sm btn-hold" id="btnE84Unload">📤 OHT/AGV 반출 (UNLOAD)</button>
+            <button class="btn btn-sm btn-abort" id="btnE84Curtain">🚧 광학 안전 커튼 침입</button>
+            <button class="btn btn-sm" id="btnE84TpFault">⏱️ TP 타임아웃 결함 주입</button>
+            <button class="btn btn-sm btn-clear" id="btnE84Reset">🔄 E84 에러 초기화</button>
+            <label style="font-size:11.5px;color:#cbd5e1;display:flex;align-items:center;gap:4px;margin-left:auto;cursor:pointer;">
+              <input type="checkbox" id="chkE84AutoLot" checked /> 반입 완료 시 자동 Lot 기동
+            </label>
+          </div>
+
+          <div class="e84-stage-grid">
+            <div class="e84-hoist-box" id="e84HoistBox">
+              <div style="display:flex;justify-content:space-between;font-size:11.5px;font-weight:800;">
+                <span id="e84VehicleLabel">🚈 OHT-01 ⇄ LP1</span>
+                <span class="mono" id="e84TimerLabel" style="color:#38bdf8;">TP: 대기</span>
+              </div>
+              <div>
+                <div style="font-size:10.5px;color:#94a3b8;display:flex;justify-content:space-between;">
+                  <span>호이스트 / 포크 위치</span>
+                  <span class="mono" id="e84HoistPctText">0%</span>
+                </div>
+                <div class="lot-bar-bg" style="height:8px;background:#1e293b;border-radius:4px;margin-top:3px;overflow:hidden;">
+                  <div id="e84HoistBar" style="height:100%;width:0%;background:linear-gradient(90deg,#38bdf8,#22c55e);transition:width 0.12s;"></div>
+                </div>
+              </div>
+              <div>
+                <div style="font-size:10px;color:#94a3b8;display:flex;justify-content:space-between;">
+                  <span>광학 안전 커튼(Light Curtain)</span>
+                  <span class="mono" id="e84CurtainStatus">CLEAR</span>
+                </div>
+                <div id="e84CurtainBeam" class="e84-curtain-beam"></div>
+              </div>
+              <div style="background:#111a2e;border:1px solid #2d3e5e;border-radius:6px;padding:6px 8px;text-align:center;">
+                <div style="font-size:10px;color:#94a3b8;">LP1 안착 캐리어 상태</div>
+                <div class="mono" id="e84CarrierBoxText" style="font-size:13px;font-weight:800;color:#4ade80;">📦 FOUP-301A (재하)</div>
+              </div>
+            </div>
+
+            <div style="display:flex;flex-direction:column;gap:8px;justify-content:space-between;">
+              <div>
+                <div style="font-size:11px;color:#7dd3fc;font-weight:700;margin-bottom:4px;">반송 대차 → 설비 입력 핀 (Active Signals · 클릭 시 수동 토글)</div>
+                <div class="e84-pin-grid" id="e84ActivePins"></div>
+              </div>
+              <div>
+                <div style="font-size:11px;color:#86efac;font-weight:700;margin-bottom:4px;">설비 로드포트 → 대차 응답 핀 (Passive Signals · 인터락 자동 출력)</div>
+                <div class="e84-pin-grid" id="e84PassivePins"></div>
+              </div>
+              <div id="e84LastMsgBox" class="validation-box valid" style="margin:0;padding:6px 10px;font-size:11.5px;">LP1 Ready (HO_AVBL=1, ES=1)</div>
+            </div>
+          </div>
+
+          <div style="font-size:11.5px;font-weight:700;color:#cbd5e1;margin-bottom:4px;">SEMI E84 10채널 실시간 로직 애널라이저 타이밍 파형도</div>
+          <canvas id="e84WaveformCanvas" style="width:100%;height:195px;background:#060a12;border:1px solid #28344e;border-radius:6px;margin-bottom:8px;"></canvas>
+
+          <div class="audit-scroll" style="max-height:110px;">
+            <div id="e84LogList" class="mono" style="font-size:11px;color:#94a3b8;display:flex;flex-direction:column;gap:3px;"></div>
+          </div>
+        </div>
+
+        <div class="card">
+          <div class="card-header">
+            <div>
+              <h2>멀티설비(Multi-Cell Fleet) 라인 통합 관제 &amp; 제약이론(TOC) 병목 분석기</h2>
+              <span class="subtext">전·후단 공정 셀 + 실시간 제어 코어(CELL-02 LIVE) + 천장 OHT/바닥 AGV 물류 흐름 실시간 동기화</span>
+            </div>
+            <span class="badge-ok mono" id="fleetStatusBadge">LINE: RUNNING</span>
+          </div>
+
+          <div style="display:flex;flex-wrap:wrap;gap:6px;margin-bottom:10px;">
+            <button class="btn btn-sm btn-start" id="btnFleetStartAll">▶️ 전 설비 가동 (START)</button>
+            <button class="btn btn-sm btn-hold" id="btnFleetHoldAll">⏸️ 일괄 일시정지 (HOLD)</button>
+            <button class="btn btn-sm btn-unhold" id="btnFleetUnholdAll">⏯️ 일괄 재개 (UNHOLD)</button>
+            <button class="btn btn-sm btn-reset" id="btnFleetResetAll">🔄 일괄 리셋</button>
+            <button class="btn btn-sm" id="btnFleetSyncRecipe">📡 현재 레시피 전파</button>
+            <button class="btn btn-sm btn-abort" id="btnFleetInjectDown">⚡ 후단 셀 고장 주입</button>
+            <button class="btn btn-sm btn-clear" id="btnFleetClearDown">✅ 주변 셀 고장 복구</button>
+          </div>
+
+          <div class="axis-bars" id="fleetKpiCards" style="margin-bottom:8px;"></div>
+
+          <div style="font-size:11px;color:#94a3b8;font-weight:700;margin-bottom:4px;">AMHS 무인 반송 레일 트랙 (실시간 OHT / AGV 위치 추적)</div>
+          <div class="amhs-rail-wrap" id="amhsRailTrack"></div>
+
+          <div class="fleet-cells-grid" id="fleetCellsGrid"></div>
+
+          <div id="fleetBottleneckBox" class="validation-box" style="margin-bottom:8px;border-color:#f59e0b;">병목 공정 분석 중...</div>
+
+          <div class="audit-scroll" style="max-height:110px;">
+            <div id="fleetEventList" class="mono" style="font-size:11px;color:#94a3b8;display:flex;flex-direction:column;gap:3px;"></div>
+          </div>
         </div>
       </div>
     </section>

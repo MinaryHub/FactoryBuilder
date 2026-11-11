@@ -611,6 +611,30 @@ public sealed class SemiE10OeeTracker
                     "2. 볼스크류/LM 가이드 이물 끼임 및 커플링 풀림 여부 점검",
                     "3. 점검 완료 후 FDC 열화 플래그 초기화 및 기준선 정상화 확인"
                 ]),
+            5001 => new SopGuideEntry(
+                "SOP-E84-5001",
+                alm.Code,
+                alm.Name,
+                alm.Severity,
+                "주의: 로드포트 상부 OHT 호이스트 간섭 구역 내 신체 진입 금지 (MCS 반송 대기 상태 확인 필수)",
+                4.5,
+                [
+                    "1. [탭 11: E84 물류 & 라인 관제] 타임차트에서 만료된 타이머(TP1~TP5) 및 멈춘 PIO 핀 확인",
+                    "2. 로드포트 광통신(PIO) 수발광 센서 오염 여부 및 FOUP 안착 핀 상태 육안 점검",
+                    "3. [E84 에러 초기화] 클릭 후 상단 [알람 해제] 및 [복구 재개(UNHOLD)] 수행"
+                ]),
+            5002 => new SopGuideEntry(
+                "SOP-E84-5002",
+                alm.Code,
+                alm.Name,
+                alm.Severity,
+                "안전 최우선: 로드포트 광학 안전 커튼(Light Curtain) 구역에서 손과 공구를 완전히 치운 후 복구",
+                2.5,
+                [
+                    "1. 로드포트 전면 광학 안전 커튼 차광 물체 제거 및 비상정지(EMO) 해제 확인",
+                    "2. [광학 커튼 정상화] 스위치 복귀로 HO_AVBL=1, ES=1 신호 점등 확인",
+                    "3. [E84 에러 초기화] 및 [알람 해제] 후 OHT/AGV 반송 재요청"
+                ]),
             _ => new SopGuideEntry(
                 $"SOP-GEN-{alm.Code}",
                 alm.Code,

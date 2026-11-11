@@ -389,6 +389,28 @@
       "recoveryOptions": [
         "Retry"
       ]
+    },
+    {
+      "code": 5001,
+      "name": "ALM_E84_TP_TIMEOUT",
+      "severity": "Heavy",
+      "message": "SEMI E84 AGV 광통신(PIO) TP1~TP5 핸드셰이크 응답 시간 초과.",
+      "causeHint": "AGV 도킹 위치 오차 및 광통신 센서 정렬 상태 점검",
+      "recoveryOptions": [
+        "Retry",
+        "Abort"
+      ]
+    },
+    {
+      "code": 5002,
+      "name": "ALM_E84_LIGHT_CURTAIN",
+      "severity": "Heavy",
+      "message": "셀 트레이 포트(LP1) 안전 광학 커튼 침입 감지로 AGV 반송 즉시 차단(ES=0).",
+      "causeHint": "포트 주변 작업자 접근 해제 및 안전 센서 확인",
+      "recoveryOptions": [
+        "Retry",
+        "Abort"
+      ]
     }
   ],
   "recipes": [

@@ -468,6 +468,28 @@
       "recoveryOptions": [
         "Retry"
       ]
+    },
+    {
+      "code": 5001,
+      "name": "ALM_E84_TP_TIMEOUT",
+      "severity": "Heavy",
+      "message": "SEMI E84 OHT 광통신(PIO) TP1~TP5 핸드셰이크 응답 시간 초과.",
+      "causeHint": "OHT 호이스트 정지, 광통신 센서 정렬 불량 또는 MCS 통신 지연 점검",
+      "recoveryOptions": [
+        "Retry",
+        "Abort"
+      ]
+    },
+    {
+      "code": 5002,
+      "name": "ALM_E84_LIGHT_CURTAIN",
+      "severity": "Heavy",
+      "message": "로드포트(LP1) 광학 안전 커튼 침입 감지로 E84 반송 즉시 차단(ES=0).",
+      "causeHint": "로드포트 전면 작업자 손/공구 제거 후 안전 커튼 복구 확인",
+      "recoveryOptions": [
+        "Retry",
+        "Abort"
+      ]
     }
   ],
   "recipes": [

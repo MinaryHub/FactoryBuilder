@@ -272,6 +272,14 @@
       desc: '원형 웨이퍼(또는 배터리 트레이)의 각 칸별 양품(OK)/불량(NG) 지도를 실시간으로 보여주고, 종합설비효율(OEE)과 알람 조치 매뉴얼(SOP)을 제공합니다.',
       tip: '웨이퍼 지도의 칸을 마우스로 클릭하면 불량 의심 칸을 미리 건너뛰기(Skip) 설정할 수 있습니다.'
     },
+    {
+      selector: '[data-tab="tab-logistics"]',
+      key: 'nav-11',
+      badge: '탭 11 · E84 물류 & 라인 관제',
+      title: '1️⃣1️⃣ SEMI E84 OHT/AGV 자동 물류 & 멀티설비 라인 통합 관제',
+      desc: '천장 OHT / 바닥 AGV 무인 반송차가 설비 로드포트(LP1)에 자재(FOUP/트레이)를 자동으로 싣고 내리는 8핀 광통신(SEMI E84)과, 앞·뒤 공정 4대 설비 라인 전체의 병목(TOC)·균형률을 한눈에 지휘합니다.',
+      tip: '[📥 캐리어 자동 반입(Load)]을 누르면 무인 반송차가 새 자재를 내려놓고 자동으로 LOT 생산까지 시작합니다!'
+    },
 
     // --- Tab 1 Controls ---
     {
@@ -857,6 +865,121 @@
       title: '📋 현장 표준 고장 조치 매뉴얼 (SOP 체크리스트)',
       desc: '설비에 알람이 발생하면 해당 알람 코드에 맞는 안전 주의사항(LOTO)과 1→2→3단계 복구 방법이 자동으로 펼쳐집니다.',
       tip: '숙련 엔지니어가 옆에 없어도 화면에 적힌 순서대로만 확인하고 조치하면 누구나 안전하게 설비를 복구할 수 있습니다.'
+    },
+
+    // --- Tab 11 Controls (SEMI E84 OHT/AGV & Multi-Cell Fleet Line Control) ---
+    {
+      selector: '#btnE84Load, #hmiE84LoadBtn',
+      key: 'e84-load',
+      badge: 'SEMI E84 반입',
+      title: '📥 OHT / AGV 무인 반송차 캐리어 자동 반입 (Load)',
+      desc: '천장 레일(OHT)이나 바닥 무인차(AGV)가 설비 로드포트(LP1)와 8핀 광통신(CS_0→VALID→L_REQ→TR_REQ→READY→BUSY→COMPT)을 주고받으며 새 웨이퍼 통(FOUP)이나 배터리 트레이를 안전하게 내려놓습니다.',
+      tip: '[반입 완료 시 자동 LOT 기동]이 켜져 있으면 자재가 안착되는 즉시 웨이퍼맵이 초기화되고 설비가 자동으로 생산(EXECUTE)을 시작합니다!'
+    },
+    {
+      selector: '#btnE84Unload, #hmiE84UnloadBtn',
+      key: 'e84-unload',
+      badge: 'SEMI E84 반출',
+      title: '📤 작업 완료 캐리어 자동 반출 (Unload)',
+      desc: '가공이 끝난 캐리어(FOUP/트레이)를 무인 반송차가 호이스트(승강 벨트)로 들어 올려 다음 공정 설비나 스토커(Stocker)로 실어 나릅니다.',
+      tip: '반출이 끝나면 로드포트 상태가 [EMPTY(비어 있음)]로 바뀌며 다음 새 자재를 받을 준비를 마칩니다.'
+    },
+    {
+      selector: '#btnE84Curtain',
+      key: 'e84-curtain',
+      badge: '광학 안전 인터락',
+      title: '🚧 로드포트 광학 안전 커튼(Light Curtain) 침입 시험 (#5002)',
+      desc: 'OHT 호이스트가 위에서 내려오는 도중 작업자의 손이나 신체가 로드포트 입구 적외선 센서 장막에 닿았을 때의 비상 안전 차단을 시험합니다.',
+      tip: '침입 즉시 설비가 ES=0, HO_AVBL=0 신호를 끊어 호이스트 낙하를 막고 #5002 알람을 발생시킵니다. 다시 눌러 커튼을 해제한 뒤 [🔄 포트 리셋]으로 복구하세요.'
+    },
+    {
+      selector: '#btnE84TpFault',
+      key: 'e84-tp-fault',
+      badge: 'TP1~TP5 감시 타이머',
+      title: '⏱️ SEMI E84 TP 응답 지연 타임아웃 시험 (#5001)',
+      desc: '광통신 센서 먼지 오염이나 반송차 정지로 약속된 시간(기본 2초) 안에 다음 응답 신호(TR_REQ 등)가 안 올 때 무한 대기에 빠지지 않고 #5001 타임아웃 알람을 띄우는지 검증합니다.',
+      tip: '버튼을 켜둔 채 [📥 캐리어 자동 반입]을 누르면 TP1 타이머가 2000ms를 초과하는 순간 안전 차단되는 모습을 파형으로 볼 수 있습니다.'
+    },
+    {
+      selector: '#btnE84Reset',
+      key: 'e84-reset',
+      badge: '포트 복구',
+      title: '🔄 E84 로드포트 에러 해제 및 PIO 초기화',
+      desc: 'TP 타임아웃(#5001)이나 광학 안전 커튼 침입(#5002)으로 잠긴 로드포트 신호를 초기 대기 상태(HO_AVBL=1, ES=1)로 복구합니다.',
+      tip: '안전 커튼 침입이나 비상정지(E-Stop)가 아직 켜져 있으면 안전을 위해 리셋이 거부됩니다. 원인을 먼저 해제하세요.'
+    },
+    {
+      selector: '#chkE84AutoLot, label:has(#chkE84AutoLot)',
+      key: 'e84-autolot',
+      badge: '무인 자동화(Lights-Out)',
+      title: '🚀 캐리어 반입 완료 시 자동 LOT 기동 & SECS/GEM 보고',
+      desc: '켜두면 OHT/AGV가 새 자재를 내려놓자마자 상위 MES 서버에 반입 완료 이벤트(CEID 8701)를 보고하고, 사람 손길 없이 설비가 스스로 원점 확인 후 생산을 시작합니다.',
+      tip: '실제 무인 반도체 팹(Lights-Out Fab)이 24시간 사람 없이 돌아가는 핵심 연결 고리입니다.'
+    },
+    {
+      selector: '#e84HoistBox, #hmiCarrierChip',
+      key: 'e84-hoist-box',
+      key_alt: 'carrier-chip',
+      badge: '실시간 반송 애니메이션',
+      title: '📦 OHT 호이스트 / AGV 포크 및 로드포트(LP1) 상태 모니터',
+      desc: '무인 반송차에서 캐리어가 내려오고 올라가는 승강 진행률(%)과 현재 안착된 자재 번호(FOUP/TRAY ID), 광학 안전 커튼 상태를 실시간으로 보여줍니다.',
+      tip: '초록색 안전 커튼이 빨간색(TRIPPED)으로 바뀌면 반송차 접근이 물리적으로 차단됩니다.'
+    },
+    {
+      selector: '#e84ActivePins, #e84PassivePins, .pio-pin',
+      key: 'e84-pio-pins',
+      badge: '클릭하여 수동 신호 인가',
+      title: '🔌 SEMI E84 8핀 광통신(Parallel I/O) 실시간 비트맵',
+      desc: '왼쪽 Active 핀(CS_0, VALID, TR_REQ, BUSY, COMPT)은 반송차가 설비로 보내는 신호이고, 오른쪽 Passive 핀(L_REQ, U_REQ, READY, HO_AVBL, ES)은 설비가 반송차로 답장하는 신호입니다.',
+      tip: '시운전 엔지니어는 왼쪽 Active 핀을 마우스로 직접 클릭해 반송차 없이도 핀별 배선과 설비 응답을 수동으로 테스트할 수 있습니다!'
+    },
+    {
+      selector: '#e84WaveformCanvas',
+      key: 'e84-waveform',
+      badge: '10채널 로직 애널라이저',
+      title: '📈 SEMI E84 실시간 디지털 타이밍 파형 (Logic Analyzer)',
+      desc: '10개 광통신 신호가 0(꺼짐)과 1(켜짐)로 바뀌는 시간 순서(CS_0→VALID→L_REQ→TR_REQ→READY→BUSY→COMPT)를 오실로스코프처럼 한눈에 그려줍니다.',
+      tip: '현장에서 반송 사고가 났을 때 "반송차가 늦게 줬는지, 설비가 응답을 안 했는지"를 0.01초 단위로 판별하는 핵심 진단 화면입니다.'
+    },
+    {
+      selector: '#fleetKpiCards, #fleetBottleneckBox',
+      key: 'fleet-toc',
+      badge: '제약이론(TOC) 병목 진단',
+      title: '🎯 라인 종합 산출량(Line UPH) · 균형률(LOB) · 병목 설비 진단',
+      desc: '직렬로 연결된 공장 라인의 전체 생산 속도는 "가장 느린 설비(병목·Bottleneck)"에 의해 결정됩니다. 라인 균형률(LOB %)이 높을수록 설비 간 놀거나 밀리는 낭비가 적다는 뜻입니다.',
+      tip: '주황색 병목 경보 박스에서 현재 어느 호기가 전체 물량을 깎아먹고 있는지와 예상 개선 효과를 즉시 확인하세요.'
+    },
+    {
+      selector: '#amhsRailTrack',
+      key: 'amhs-rail',
+      badge: '실시간 반송 궤도',
+      title: '🚝 천장 OHT / 바닥 AGV 베이(Bay) 순환 궤도 트래커',
+      desc: 'CELL-01부터 CELL-04 및 스토커 사이를 순환하며 자재를 나르는 무인 반송차들의 실시간 위치와 적재 자재를 보여줍니다.',
+      tip: 'E84 반입/반출을 실행하면 1번 반송차가 CELL-02(40% 지점) 로드포트 바로 위에 정차해 자재를 주고받는 모습을 볼 수 있습니다.'
+    },
+    {
+      selector: '#btnFleetStartAll, #btnFleetHoldAll, #btnFleetUnholdAll, #btnFleetResetAll, #btnFleetSyncRecipe',
+      key: 'fleet-broadcast',
+      badge: '라인 전체 동시 제어',
+      title: '📡 멀티설비(CELL-01 ~ 04) 라인 일괄 운전 & 레시피 동기화',
+      desc: '설비 한 대씩 찾아다니며 누를 필요 없이, 베이(Bay) 내 4대 설비 전체를 동시에 가동(START)·일시정지(HOLD)·복구(UNHOLD)하거나 현재 표준 레시피를 전 호기에 일괄 배포합니다.',
+      tip: '제품 모델이 바뀔 때 [📋 전 설비 레시피 동기화] 한 번이면 작업자의 레시피 오선택 사고를 원천 차단할 수 있습니다.'
+    },
+    {
+      selector: '#btnFleetInjectDown, #btnFleetClearDown',
+      key: 'fleet-peer-fault',
+      badge: '라인 연쇄 파급 시험',
+      title: '⚡ 후단 설비(CELL-03) 돌발 고장 주입 및 라인 병목 전이 시험',
+      desc: '뒤쪽 공정(3호기 와이어 본더)에 서보 과부하 고장(UDT)이 났을 때, 앞 공정 물량이 막히면서 전체 라인 산출량(Line UPH)이 0으로 떨어지고 병목 지점이 3호기로 즉시 이동하는지 검증합니다.',
+      tip: '시험 후 [✅ 후단 고장 복구]를 누르면 3호기 알람이 해제되고 전체 인라인 물류 흐름이 정상 복원됩니다.'
+    },
+    {
+      selector: '.fleet-cell-card, #fleetCellsGrid',
+      key: 'fleet-cell-card',
+      badge: '호기별 디지털 트윈',
+      title: '🏭 인라인 공정 호기별 실시간 상태 카드 (CELL-01 ~ CELL-04)',
+      desc: '전단 공급(1호기) → 현재 메인 제어 설비(2호기 LIVE) → 후단 접합(3호기) → 최종 검사(4호기)의 택트타임, 시간당 생산량(UPH), 재공품(WIP), OEE, 예지보전 건강도를 나란히 비교합니다.',
+      tip: '하늘색 테두리(LIVE KERNEL)가 현재 Studio와 연결된 실제 물리 커널 설비이며, 주황색 테두리(🎯 BOTTLENECK)가 현재 라인에서 가장 느린 병목 호기입니다.'
     }
   ];
 

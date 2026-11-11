@@ -24,6 +24,24 @@ public sealed class AlarmManager
     public AlarmManager(IEnumerable<AlarmSpec> specs)
     {
         _catalog = specs.ToDictionary(s => s.Code);
+        _catalog.TryAdd(5001, new AlarmSpec
+        {
+            Code = 5001,
+            Name = "ALM_E84_TP_TIMEOUT",
+            Severity = "Heavy",
+            Message = "SEMI E84 OHT/AGV 광통신(PIO) TP1~TP5 핸드셰이크 응답 시간 초과.",
+            CauseHint = "OHT/AGV 광센서 정렬 불량, 호이스트 인터락 정지 또는 반송 통신 단절 점검",
+            RecoveryOptions = ["Retry", "Abort"]
+        });
+        _catalog.TryAdd(5002, new AlarmSpec
+        {
+            Code = 5002,
+            Name = "ALM_E84_LIGHT_CURTAIN",
+            Severity = "Heavy",
+            Message = "로드포트(LP1) 광학 안전 커튼 침입 또는 비상정지로 E84 반송 즉시 차단(ES=0).",
+            CauseHint = "로드포트 전면 작업자 접근 여부 및 안전 광학센서 이물 점검",
+            RecoveryOptions = ["Retry", "Abort"]
+        });
     }
 
     public IReadOnlyList<ActiveAlarmEntry> ActiveAlarms

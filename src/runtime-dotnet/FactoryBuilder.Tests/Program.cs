@@ -2,6 +2,7 @@ using FactoryBuilder.Codegen;
 using FactoryBuilder.Core.Analytics;
 using FactoryBuilder.Core.Diagnostics;
 using FactoryBuilder.Core.Hal;
+using FactoryBuilder.Core.Logistics;
 using FactoryBuilder.Core.Management;
 using FactoryBuilder.Core.Models;
 using FactoryBuilder.Core.PackMl;
@@ -13,7 +14,7 @@ using FactoryBuilder.Sequencer;
 using FactoryBuilder.Sequencer.Scripting;
 using FactoryBuilder.Sequencer.Testing;
 
-Console.WriteLine("=== FactoryBuilder v1.4 (Phase 1~8) End-to-End Verification Suite ===");
+Console.WriteLine("=== FactoryBuilder v1.6 (Phase 1~10) End-to-End Verification Suite ===");
 
 var repoRoot = FindRepoRoot(AppContext.BaseDirectory)
                ?? throw new InvalidOperationException("Could not locate FactoryBuilder repository root.");
@@ -876,7 +877,179 @@ var batteryProject = EquipmentProject.LoadFromFile(batteryPath);
     passed++;
 }
 
-Console.WriteLine($"\nALL {passed}/40 FACTORYBUILDER v1.4 VERIFICATION TESTS PASSED SUCCESSFULLY.");
+// Test 41: SEMI E84 OHT/AGV Carrier Unload -> Load Handshake, Waveform Capture, SECS/GEM CEID 8701 & Auto-Lot Start
+{
+    var tempE84Dir = Path.Combine(Path.GetTempPath(), $"fb_e84_test_{Guid.NewGuid():N}");
+    try
+    {
+        var cloneProj = EquipmentProject.LoadFromFile(samplePath);
+        using var ctrl = new EquipmentController(cloneProj, new ManagedProcessImageBus(), tempE84Dir);
+        ctrl.SendPackMlCommand(PackMlCommand.Reset);
+        for (var i = 0; i < 5; i++) ctrl.StepCycle(10.0);
+        Assert(ctrl.PackMl.CurrentState == PackMlState.Idle, "Controller should be in Idle before E84 handoff.");
+
+        // 1) Automated Unload of initial FOUP-300A
+        var unloadRes = ctrl.E84Port.StartAutomatedHandoff(E84TransferDirection.Unload);
+        Assert(unloadRes.Accepted, $"Expected E84 Unload start accepted, got: {unloadRes.Message}");
+        for (var i = 0; i < 150; i++) ctrl.StepCycle(10.0);
+
+        var afterUnload = ctrl.E84Port.GetSnapshot();
+        Assert(!afterUnload.CarrierPresent && afterUnload.CurrentCarrierId == "EMPTY" && afterUnload.Step == "Idle",
+            $"Expected LP1 EMPTY & Idle after Unload, got CarrierPresent={afterUnload.CarrierPresent}, Step={afterUnload.Step}");
+        Assert(afterUnload.TotalUnloadsCompleted == 1, "Expected TotalUnloadsCompleted == 1.");
+
+        // 2) Automated Load of FOUP-777X with AutoStartLotOnLoad = true -> should transition PackML to Execute & emit CEID 8701
+        ctrl.E84Port.AutoStartLotOnLoad = true;
+        var loadRes = ctrl.E84Port.StartAutomatedHandoff(E84TransferDirection.Load, "FOUP-777X");
+        Assert(loadRes.Accepted, $"Expected E84 Load start accepted, got: {loadRes.Message}");
+        for (var i = 0; i < 150; i++) ctrl.StepCycle(10.0);
+
+        var afterLoad = ctrl.E84Port.GetSnapshot();
+        Assert(afterLoad.CarrierPresent && afterLoad.CurrentCarrierId == "FOUP-777X" && afterLoad.Step == "Idle",
+            $"Expected FOUP-777X loaded & Idle, got Id={afterLoad.CurrentCarrierId}, Step={afterLoad.Step}");
+        Assert(afterLoad.Waveform.Count >= 8, $"Expected E84 digital timing waveform samples >= 8, got {afterLoad.Waveform.Count}");
+        Assert(ctrl.PackMl.CurrentState == PackMlState.Execute,
+            $"AutoStartLotOnLoad should transition PackML from Idle to Execute on E84 Load completion, got {ctrl.PackMl.CurrentState}");
+
+        var gemTraces = ctrl.Drivers.GetSecsGemTraces();
+        Assert(gemTraces.Any(f => f.StreamFunction == "S6F11" && (f.Title.Contains("8701", StringComparison.Ordinal) || f.SmlText.Contains("8701", StringComparison.Ordinal))),
+            "SECS/GEM S6F11 CEID 8701 (E84_CarrierLoaded) must be emitted upon FOUP load completion.");
+
+        Console.WriteLine($"[PASS] Test 41: SEMI E84 OHT Unload->Load ('{afterLoad.CurrentCarrierId}'), 10-ch waveform ({afterLoad.Waveform.Count} pts), CEID 8701 & Auto-Lot Start verified.");
+        passed++;
+    }
+    finally
+    {
+        if (Directory.Exists(tempE84Dir)) Directory.Delete(tempE84Dir, recursive: true);
+    }
+}
+
+// Test 42: SEMI E84 TP1 Watchdog Timeout (#5001 ALM_E84_TP_TIMEOUT) & Recovery Verification
+{
+    var tempTpDir = Path.Combine(Path.GetTempPath(), $"fb_e84_tp_{Guid.NewGuid():N}");
+    try
+    {
+        var cloneProj = EquipmentProject.LoadFromFile(samplePath);
+        using var ctrl = new EquipmentController(cloneProj, new ManagedProcessImageBus(), tempTpDir);
+        ctrl.SendPackMlCommand(PackMlCommand.Reset);
+        ctrl.E84Port.TpTimeoutLimitMs = 300.0; // Fast 300ms TP1 limit for deterministic test
+        ctrl.E84Port.InjectTpTimeout = true;
+
+        var startRes = ctrl.E84Port.StartAutomatedHandoff(E84TransferDirection.Load, "FOUP-TIMEOUT");
+        Assert(startRes.Accepted, "E84 Load should start before TP1 expires.");
+
+        // 120ms CS_0+VALID -> L_REQ=1 (TP1 starts) -> 300ms+ without TR_REQ -> #5001 TimeoutError!
+        for (var i = 0; i < 60; i++) ctrl.StepCycle(10.0);
+
+        var snap = ctrl.E84Port.GetSnapshot();
+        Assert(snap.Step == nameof(E84HandoffStep.TimeoutError) && !snap.Signals.HoAvbl,
+            $"Expected TimeoutError and HO_AVBL=0 on TP1 expiration, got Step={snap.Step}, HO_AVBL={snap.Signals.HoAvbl}");
+        Assert(ctrl.Context.Alarms.ActiveAlarms.Any(a => a.Code == 5001),
+            "Alarm #5001 (ALM_E84_TP_TIMEOUT) must be raised on E84 TP1 watchdog timeout.");
+
+        var sopSnap = ctrl.OeeTracker.GetSnapshot(ctrl.Context.Alarms.ActiveAlarms);
+        Assert(sopSnap.ActiveSopGuides.Any(g => g.SopId == "SOP-E84-5001"),
+            "SOP-E84-5001 recovery guide must be surfaced when Alarm #5001 is active.");
+
+        var resetRes = ctrl.E84Port.ResetError(ctrl.Context.Bus.IsEStopLatched);
+        Assert(resetRes.Accepted && ctrl.E84Port.GetSnapshot().Step == "Idle",
+            "ResetError() should restore E84 port back to Idle with HO_AVBL=1.");
+
+        Console.WriteLine("[PASS] Test 42: SEMI E84 TP1 Watchdog Timeout (#5001 ALM_E84_TP_TIMEOUT), HO_AVBL drop & SOP-E84-5001 verified.");
+        passed++;
+    }
+    finally
+    {
+        if (Directory.Exists(tempTpDir)) Directory.Delete(tempTpDir, recursive: true);
+    }
+}
+
+// Test 43: SEMI E84 Light Curtain Safety Interlock Intrusion (#5002 ALM_E84_LIGHT_CURTAIN) Verification
+{
+    var tempLcDir = Path.Combine(Path.GetTempPath(), $"fb_e84_lc_{Guid.NewGuid():N}");
+    try
+    {
+        var cloneProj = EquipmentProject.LoadFromFile(samplePath);
+        using var ctrl = new EquipmentController(cloneProj, new ManagedProcessImageBus(), tempLcDir);
+        ctrl.SendPackMlCommand(PackMlCommand.Reset);
+
+        var startRes = ctrl.E84Port.StartAutomatedHandoff(E84TransferDirection.Load, "FOUP-CURTAIN");
+        Assert(startRes.Accepted, "E84 Load should begin normally.");
+        for (var i = 0; i < 20; i++) ctrl.StepCycle(10.0);
+
+        // Operator hand breaks LoadPort Optical Light Curtain mid-handoff!
+        ctrl.E84Port.SetLightCurtain(true);
+        ctrl.StepCycle(10.0);
+
+        var snap = ctrl.E84Port.GetSnapshot();
+        Assert(snap.Step == nameof(E84HandoffStep.SafetyInterlockAborted) && !snap.Signals.Es && !snap.Signals.HoAvbl,
+            $"Light Curtain intrusion must immediately drop ES=0, HO_AVBL=0 and abort handoff; got Step={snap.Step}, ES={snap.Signals.Es}");
+        Assert(ctrl.Context.Alarms.ActiveAlarms.Any(a => a.Code == 5002),
+            "Alarm #5002 (ALM_E84_LIGHT_CURTAIN) must be raised on Light Curtain intrusion.");
+
+        // Reset must be blocked while Light Curtain is still tripped
+        Assert(!ctrl.E84Port.ResetError().Accepted, "ResetError must be rejected while Light Curtain remains tripped.");
+        ctrl.E84Port.SetLightCurtain(false);
+        Assert(ctrl.E84Port.ResetError().Accepted, "ResetError must succeed once Light Curtain is cleared.");
+
+        Console.WriteLine("[PASS] Test 43: SEMI E84 Optical Light Curtain Intrusion (#5002), ES=0/HO_AVBL=0 cutoff & safe reset lock verified.");
+        passed++;
+    }
+    finally
+    {
+        if (Directory.Exists(tempLcDir)) Directory.Delete(tempLcDir, recursive: true);
+    }
+}
+
+// Test 44: Multi-Cell Inline/Bay Fleet Supervisor, TOC Bottleneck Detection, Recipe Broadcast & Peer Fault Propagation
+{
+    var tempFleetDir = Path.Combine(Path.GetTempPath(), $"fb_fleet_test_{Guid.NewGuid():N}");
+    try
+    {
+        var cloneProj = EquipmentProject.LoadFromFile(samplePath);
+        using var ctrl = new EquipmentController(cloneProj, new ManagedProcessImageBus(), tempFleetDir);
+        ctrl.SendPackMlCommand(PackMlCommand.Reset);
+        ctrl.SendPackMlCommand(PackMlCommand.Start);
+        for (var i = 0; i < 20; i++) ctrl.StepCycle(10.0);
+
+        var fleet0 = ctrl.GetFleetDashboardSnapshot();
+        Assert(fleet0.Cells.Count == 4 && fleet0.Cells.Any(c => c.IsLivePrimary && c.CellId == "CELL-02"),
+            "Fleet topology must include 4 inline cells with CELL-02 bound to Live Primary Kernel.");
+        Assert(fleet0.TotalLineUph > 1500.0 && fleet0.LineBalanceEfficiencyPct > 70.0,
+            $"Expected healthy Line UPH > 1500 and LOB > 70%, got UPH={fleet0.TotalLineUph}, LOB={fleet0.LineBalanceEfficiencyPct}%");
+
+        // Broadcast alternate recipe across all 4 cells
+        var altRecipe = cloneProj.Recipes.Last().Id;
+        var syncRes = ctrl.DispatchFleetCommand("BROADCAST_RECIPE", "ALL", altRecipe);
+        Assert(syncRes.Accepted, $"Expected recipe broadcast accepted: {syncRes.Message}");
+        var fleetSynced = ctrl.GetFleetDashboardSnapshot();
+        Assert(fleetSynced.Cells.All(c => c.ActiveRecipeId == altRecipe),
+            $"All 4 fleet cells must synchronize to recipe '{altRecipe}'.");
+
+        // Inject sudden servo fault on downstream CELL-03 -> Bottleneck must shift to CELL-03 and Line UPH drops to 0!
+        var downRes = ctrl.DispatchFleetCommand("INJECT_PEER_DOWN", "CELL-03");
+        Assert(downRes.Accepted, "INJECT_PEER_DOWN on CELL-03 should succeed.");
+        var fleetDown = ctrl.GetFleetDashboardSnapshot();
+        Assert(fleetDown.LineStatus == "DOWN_ALARM" && fleetDown.BottleneckCellId == "CELL-03" && fleetDown.TotalLineUph == 0.0,
+            $"Downstream CELL-03 failure must shift TOC bottleneck to CELL-03 with LineStatus=DOWN_ALARM & UPH=0; got Status={fleetDown.LineStatus}, Bottleneck={fleetDown.BottleneckCellId}, UPH={fleetDown.TotalLineUph}");
+
+        // Clear peer down -> Line recovers back to RUNNING
+        var clearRes = ctrl.DispatchFleetCommand("CLEAR_PEER_DOWN", "ALL");
+        Assert(clearRes.Accepted, "CLEAR_PEER_DOWN should succeed.");
+        var fleetRecovered = ctrl.GetFleetDashboardSnapshot();
+        Assert(fleetRecovered.LineStatus == "RUNNING" && fleetRecovered.TotalLineUph > 1500.0,
+            $"Expected line recovery to RUNNING with UPH > 1500, got Status={fleetRecovered.LineStatus}, UPH={fleetRecovered.TotalLineUph}");
+
+        Console.WriteLine($"[PASS] Test 44: Multi-Cell Fleet Supervisor (4 cells, LOB={fleet0.LineBalanceEfficiencyPct:F1}%, Recipe Sync & TOC Bottleneck shift) verified.");
+        passed++;
+    }
+    finally
+    {
+        if (Directory.Exists(tempFleetDir)) Directory.Delete(tempFleetDir, recursive: true);
+    }
+}
+
+Console.WriteLine($"\nALL {passed}/44 FACTORYBUILDER v1.6 VERIFICATION TESTS PASSED SUCCESSFULLY.");
 
 static string? FindRepoRoot(string startDir)
 {

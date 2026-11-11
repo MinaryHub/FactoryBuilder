@@ -40,6 +40,7 @@
     connectWebSocket();
     setInterval(pollOscilloscopeIfActive, 180);
     setInterval(pollAnalyticsIfActive, 1200);
+    setInterval(pollLogisticsIfActive, 180);
   }
 
   function markDirty(flag = true) {
@@ -62,6 +63,7 @@
         document.getElementById(btn.dataset.tab).classList.add('active');
         if (btn.dataset.tab === 'tab-spc') pollAnalyticsIfActive(true);
         if (btn.dataset.tab === 'tab-scope') pollOscilloscopeIfActive(true);
+        if (btn.dataset.tab === 'tab-logistics') pollLogisticsIfActive(true);
       });
     });
 
@@ -233,6 +235,58 @@
       lastOeeSig = '';
       showToast('SEMI E10 교대조 OEE 및 MTBF/MTTR 누적 카운터가 리셋되었습니다.', true);
     });
+
+    // Tab 11 SEMI E84 PIO & Multi-Cell Fleet Controls
+    document.getElementById('btnE84Load')?.addEventListener('click', async () => {
+      const res = await postJson('/api/logistics/e84/handoff', { direction: 'Load' });
+      showToast(res.message || 'E84 Load 요청', !!res.accepted);
+      await pollLogisticsIfActive(true);
+    });
+    document.getElementById('btnE84Unload')?.addEventListener('click', async () => {
+      const res = await postJson('/api/logistics/e84/handoff', { direction: 'Unload' });
+      showToast(res.message || 'E84 Unload 요청', !!res.accepted);
+      await pollLogisticsIfActive(true);
+    });
+    document.getElementById('btnE84Curtain')?.addEventListener('click', async () => {
+      const next = !(latestLogisticsState?.e84?.lightCurtainTripped);
+      const res = await postJson('/api/logistics/e84/config', { lightCurtainTripped: next });
+      showToast(res.message || '광학 안전 커튼 전환', !next);
+      await pollLogisticsIfActive(true);
+    });
+    document.getElementById('btnE84TpFault')?.addEventListener('click', async () => {
+      const next = !(latestLogisticsState?.e84?.injectTpTimeout);
+      const res = await postJson('/api/logistics/e84/config', { injectTpTimeout: next });
+      showToast(res.message || 'TP 타임아웃 주입 설정', !next);
+      await pollLogisticsIfActive(true);
+    });
+    document.getElementById('btnE84Reset')?.addEventListener('click', async () => {
+      const res = await postJson('/api/logistics/e84/config', { resetError: true });
+      showToast(res.message || 'E84 리셋', !!res.accepted);
+      await pollLogisticsIfActive(true);
+    });
+    document.getElementById('chkE84AutoLot')?.addEventListener('change', async ev => {
+      const res = await postJson('/api/logistics/e84/config', { autoStartLotOnLoad: ev.target.checked });
+      showToast(res.message || '자동 Lot 기동 변경', true);
+    });
+    document.getElementById('e84ActivePins')?.addEventListener('click', async ev => {
+      const pinEl = ev.target.closest('[data-e84-pin]');
+      if (!pinEl) return;
+      const sigName = pinEl.dataset.e84Pin;
+      const nextVal = pinEl.dataset.e84Val !== '1';
+      const res = await postJson('/api/logistics/e84/signal', { signalName: sigName, value: nextVal });
+      if (res.accepted) await pollLogisticsIfActive(true);
+    });
+
+    document.getElementById('btnFleetStartAll')?.addEventListener('click', () => sendFleetCmd('START_ALL'));
+    document.getElementById('btnFleetHoldAll')?.addEventListener('click', () => sendFleetCmd('HOLD_ALL'));
+    document.getElementById('btnFleetUnholdAll')?.addEventListener('click', () => sendFleetCmd('UNHOLD_ALL'));
+    document.getElementById('btnFleetResetAll')?.addEventListener('click', () => sendFleetCmd('RESET_ALL'));
+    document.getElementById('btnFleetSyncRecipe')?.addEventListener('click', () => {
+      const rcp = telemetry?.activeRecipeId || document.getElementById('recipeSelect')?.value;
+      sendFleetCmd('BROADCAST_RECIPE', 'ALL', rcp);
+    });
+    document.getElementById('btnFleetInjectDown')?.addEventListener('click', () => sendFleetCmd('INJECT_PEER_DOWN', 'CELL-03'));
+    document.getElementById('btnFleetClearDown')?.addEventListener('click', () => sendFleetCmd('CLEAR_PEER_DOWN', 'ALL'));
 
     // Tab 8 Vision & Calibration Controls
     document.getElementById('btnVisTrigOk')?.addEventListener('click', () =>
@@ -2298,6 +2352,300 @@
           }
         }
       }
+    }
+  }
+
+  // --- Tab 11: SEMI E84 OHT/AGV Logistics & Multi-Cell Fleet Line Control ---
+  let latestLogisticsState = null;
+
+  async function pollLogisticsIfActive(force = false) {
+    const tab = document.getElementById('tab-logistics');
+    if (!force && (!tab || !tab.classList.contains('active'))) return;
+    try {
+      const resp = await fetch('/api/logistics/dashboard');
+      const data = await resp.json();
+      latestLogisticsState = data;
+      renderLogisticsDashboard(data);
+    } catch {
+      // Ignore transient poll errors
+    }
+  }
+
+  async function sendFleetCmd(command, targetCellId = 'ALL', recipeId = null) {
+    const res = await postJson('/api/logistics/fleet/command', { command, targetCellId, recipeId });
+    showToast(res.message || `플릿 지령(${command}) 처리됨`, !!res.accepted);
+    await pollLogisticsIfActive(true);
+  }
+
+  function renderLogisticsDashboard(data) {
+    if (!data) return;
+    if (data.e84) renderE84Panel(data.e84);
+    if (data.fleet) renderFleetPanel(data.fleet);
+  }
+
+  function renderE84Panel(e84) {
+    const isErr = e84.step === 'TimeoutError' || e84.step === 'SafetyInterlockAborted' || e84.lightCurtainTripped;
+    const badge = document.getElementById('e84StepBadge');
+    if (badge) {
+      badge.textContent = `${e84.portId} (${e84.vehicleType}): ${e84.step} · ${e84.carrierPresent ? e84.currentCarrierId : 'EMPTY'}`;
+      badge.className = `mono ${isErr ? 'badge-err' : 'badge-ok'}`;
+    }
+
+    const vLabel = document.getElementById('e84VehicleLabel');
+    if (vLabel) {
+      const icon = e84.vehicleType === 'AGV' ? '🤖 AGV-01' : '🚈 OHT-01';
+      vLabel.textContent = `${icon} ⇄ ${e84.portId} (${e84.direction === 'None' ? '대기' : e84.direction})`;
+    }
+
+    const tpLabel = document.getElementById('e84TimerLabel');
+    if (tpLabel) {
+      tpLabel.textContent = e84.activeTimerName !== 'None'
+        ? `${e84.activeTimerName}: ${e84.activeTimerElapsedMs}/${e84.activeTimerLimitMs}ms`
+        : `누적 Load:${e84.totalLoadsCompleted} / Unload:${e84.totalUnloadsCompleted}`;
+    }
+
+    const hoistPct = document.getElementById('e84HoistPctText');
+    if (hoistPct) hoistPct.textContent = `${e84.hoistProgressPct.toFixed(0)}%`;
+    const hoistBar = document.getElementById('e84HoistBar');
+    if (hoistBar) hoistBar.style.width = `${Math.max(0, Math.min(100, e84.hoistProgressPct))}%`;
+
+    const curtainBeam = document.getElementById('e84CurtainBeam');
+    if (curtainBeam) curtainBeam.classList.toggle('tripped', !!e84.lightCurtainTripped);
+    const curtainTxt = document.getElementById('e84CurtainStatus');
+    if (curtainTxt) {
+      curtainTxt.textContent = e84.lightCurtainTripped ? '🚨 INTRUSION!' : '✅ CLEAR';
+      curtainTxt.style.color = e84.lightCurtainTripped ? '#f87171' : '#4ade80';
+    }
+
+    const btnCurtain = document.getElementById('btnE84Curtain');
+    if (btnCurtain) {
+      btnCurtain.textContent = e84.lightCurtainTripped ? '🟢 광학 안전 커튼 복구' : '🚧 광학 안전 커튼 침입';
+    }
+    const btnTp = document.getElementById('btnE84TpFault');
+    if (btnTp) {
+      btnTp.textContent = e84.injectTpTimeout ? '⏱️ TP 타임아웃 주입 해제(ON)' : '⏱️ TP 타임아웃 결함 주입';
+      btnTp.style.borderColor = e84.injectTpTimeout ? '#f59e0b' : '';
+    }
+    const chkAuto = document.getElementById('chkE84AutoLot');
+    if (chkAuto) chkAuto.checked = !!e84.autoStartLotOnLoad;
+
+    const carrierBox = document.getElementById('e84CarrierBoxText');
+    if (carrierBox) {
+      carrierBox.textContent = e84.carrierPresent ? `📦 ${e84.currentCarrierId} (안착됨)` : '⬜ EMPTY (공포트)';
+      carrierBox.style.color = e84.carrierPresent ? '#4ade80' : '#94a3b8';
+    }
+
+    const s = e84.signals || {};
+    const activePins = [
+      { id: 'CS_0', val: s.cs0 },
+      { id: 'CS_1', val: s.cs1 },
+      { id: 'VALID', val: s.valid },
+      { id: 'TR_REQ', val: s.trReq },
+      { id: 'BUSY', val: s.busy },
+      { id: 'COMPT', val: s.compt }
+    ];
+    const activeBox = document.getElementById('e84ActivePins');
+    if (activeBox) {
+      activeBox.innerHTML = activePins.map(p => `
+        <div class="e84-pin clickable ${p.val ? 'on-active' : ''}" data-e84-pin="${p.id}" data-e84-val="${p.val ? '1' : '0'}">
+          <div>${p.id}</div>
+          <div class="mono" style="font-size:10px;">${p.val ? 'HIGH(1)' : 'LOW(0)'}</div>
+        </div>
+      `).join('');
+    }
+
+    const passivePins = [
+      { id: 'L_REQ', val: s.lReq, safety: false },
+      { id: 'U_REQ', val: s.uReq, safety: false },
+      { id: 'READY', val: s.ready, safety: false },
+      { id: 'HO_AVBL', val: s.hoAvbl, safety: true },
+      { id: 'ES', val: s.es, safety: true },
+      { id: 'CONT', val: s.cont, safety: false }
+    ];
+    const passiveBox = document.getElementById('e84PassivePins');
+    if (passiveBox) {
+      passiveBox.innerHTML = passivePins.map(p => {
+        const cls = p.val ? 'on-passive' : (p.safety ? 'off-danger' : '');
+        return `
+          <div class="e84-pin ${cls}">
+            <div>${p.id}</div>
+            <div class="mono" style="font-size:10px;">${p.val ? 'HIGH(1)' : 'LOW(0)'}</div>
+          </div>
+        `;
+      }).join('');
+    }
+
+    const msgBox = document.getElementById('e84LastMsgBox');
+    if (msgBox) {
+      msgBox.className = isErr ? 'validation-box' : 'validation-box valid';
+      msgBox.style.borderColor = isErr ? '#ef4444' : '#22c55e';
+      msgBox.textContent = e84.lastEventMessage || '';
+    }
+
+    drawE84WaveformChart(e84.waveform || []);
+
+    const logBox = document.getElementById('e84LogList');
+    if (logBox) {
+      logBox.innerHTML = (e84.transitionLogs || []).map(l => `<div>${escapeHtml(l)}</div>`).join('');
+    }
+  }
+
+  function drawE84WaveformChart(samples) {
+    const canvas = document.getElementById('e84WaveformCanvas');
+    if (!canvas) return;
+    const dpr = window.devicePixelRatio || 1;
+    const w = canvas.clientWidth || 520;
+    const h = canvas.clientHeight || 195;
+    if (canvas.width !== Math.round(w * dpr) || canvas.height !== Math.round(h * dpr)) {
+      canvas.width = Math.round(w * dpr);
+      canvas.height = Math.round(h * dpr);
+    }
+    const ctx = canvas.getContext('2d');
+    ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+    ctx.clearRect(0, 0, w, h);
+
+    const channels = [
+      { bit: 0, name: 'CS_0', col: '#38bdf8' },
+      { bit: 1, name: 'VALID', col: '#38bdf8' },
+      { bit: 2, name: 'L_REQ', col: '#4ade80' },
+      { bit: 3, name: 'U_REQ', col: '#4ade80' },
+      { bit: 4, name: 'TR_REQ', col: '#38bdf8' },
+      { bit: 5, name: 'READY', col: '#4ade80' },
+      { bit: 6, name: 'BUSY', col: '#facc15' },
+      { bit: 7, name: 'COMPT', col: '#38bdf8' },
+      { bit: 8, name: 'HO_AVBL', col: '#a78bfa' },
+      { bit: 9, name: 'ES', col: '#fb7185' }
+    ];
+
+    const leftPad = 62;
+    const rightPad = 10;
+    const rowH = (h - 8) / channels.length;
+    const plotW = Math.max(40, w - leftPad - rightPad);
+
+    ctx.font = 'bold 10px Consolas, monospace';
+    channels.forEach((ch, idx) => {
+      const yTop = 4 + idx * rowH;
+      const yLow = yTop + rowH - 4;
+      const yHigh = yTop + 4;
+
+      ctx.strokeStyle = 'rgba(51, 65, 85, 0.35)';
+      ctx.lineWidth = 1;
+      ctx.beginPath();
+      ctx.moveTo(leftPad, yLow);
+      ctx.lineTo(w - rightPad, yLow);
+      ctx.stroke();
+
+      ctx.fillStyle = ch.col;
+      ctx.fillText(ch.name, 6, yLow - 2);
+
+      if (samples.length > 0) {
+        ctx.strokeStyle = ch.col;
+        ctx.lineWidth = 1.7;
+        ctx.beginPath();
+        const stepX = samples.length > 1 ? plotW / (samples.length - 1) : plotW;
+        for (let i = 0; i < samples.length; i++) {
+          const isHigh = ((samples[i].bitMask >> ch.bit) & 1) === 1;
+          const x = leftPad + i * stepX;
+          const y = isHigh ? yHigh : yLow;
+          if (i === 0) {
+            ctx.moveTo(x, y);
+          } else {
+            const prevHigh = ((samples[i - 1].bitMask >> ch.bit) & 1) === 1;
+            const prevY = prevHigh ? yHigh : yLow;
+            if (prevY !== y) ctx.lineTo(x, prevY); // crisp square-wave digital edge!
+            ctx.lineTo(x, y);
+          }
+        }
+        if (samples.length === 1) {
+          const isHigh = ((samples[0].bitMask >> ch.bit) & 1) === 1;
+          ctx.lineTo(w - rightPad, isHigh ? yHigh : yLow);
+        }
+        ctx.stroke();
+      }
+    });
+  }
+
+  function renderFleetPanel(fleet) {
+    const badge = document.getElementById('fleetStatusBadge');
+    if (badge) {
+      badge.textContent = `${fleet.lineId} · ${fleet.lineStatus}`;
+      badge.className = `mono ${fleet.lineStatus === 'DOWN_ALARM' ? 'badge-err' : 'badge-ok'}`;
+    }
+
+    const kpiBox = document.getElementById('fleetKpiCards');
+    if (kpiBox) {
+      const uphCol = fleet.totalLineUph > 0 ? '#4ade80' : '#f87171';
+      kpiBox.innerHTML = `
+        <div class="axis-mini"><div class="axis-mini-top"><span>라인 유효 처리량 (UPH)</span></div><div class="axis-mini-pos" style="color:${uphCol};font-size:16px;">${fleet.totalLineUph.toFixed(0)} pcs/h</div></div>
+        <div class="axis-mini"><div class="axis-mini-top"><span>플릿 평균 OEE</span></div><div class="axis-mini-pos">${fleet.fleetAvgOeePct.toFixed(1)} %</div></div>
+        <div class="axis-mini"><div class="axis-mini-top"><span>라인 밸런스 효율 (LOB)</span></div><div class="axis-mini-pos" style="color:#38bdf8;">${fleet.lineBalanceEfficiencyPct.toFixed(1)} %</div></div>
+        <div class="axis-mini"><div class="axis-mini-top"><span>라인 총 재공 (WIP)</span></div><div class="axis-mini-pos">${fleet.totalWipUnits} pcs</div></div>
+      `;
+    }
+
+    const rail = document.getElementById('amhsRailTrack');
+    if (rail) {
+      const stops = [
+        { pos: 15, lbl: 'CELL-01' },
+        { pos: 40, lbl: 'CELL-02 [LIVE]' },
+        { pos: 65, lbl: 'CELL-03' },
+        { pos: 88, lbl: 'CELL-04' }
+      ];
+      rail.innerHTML = `
+        <div class="amhs-rail-line"></div>
+        ${stops.map(st => `<div class="amhs-stop-marker" style="left:${st.pos}%;">▲ ${st.lbl}</div>`).join('')}
+        ${(fleet.vehicles || []).map(v => {
+          const icon = v.vehicleKind === 'AGV' ? '🤖' : '🚈';
+          const leftClamped = Math.max(6, Math.min(94, v.bayPositionPct));
+          return `<div class="amhs-vehicle-tag" style="left:${leftClamped}%;">${icon} ${escapeHtml(v.vehicleId)} [${escapeHtml(v.carryingId)}] → ${escapeHtml(v.targetStop)}</div>`;
+        }).join('')}
+      `;
+    }
+
+    const cellsGrid = document.getElementById('fleetCellsGrid');
+    if (cellsGrid) {
+      cellsGrid.innerHTML = (fleet.cells || []).map(c => {
+        const cardCls = [
+          'fleet-cell-card',
+          c.isLivePrimary ? 'primary-live' : '',
+          c.isBottleneck ? 'bottleneck' : '',
+          c.activeAlarm ? 'down-alarm' : ''
+        ].filter(Boolean).join(' ');
+        const stateCol = c.activeAlarm ? '#f87171' : (c.packMlState === 'Execute' ? '#4ade80' : '#38bdf8');
+        return `
+          <div class="${cardCls}">
+            <div style="display:flex;justify-content:space-between;align-items:center;gap:4px;">
+              <strong style="font-size:12.5px;color:#f8fafc;">${escapeHtml(c.cellId)} · ${escapeHtml(c.cellName)}</strong>
+              <div style="display:flex;gap:4px;align-items:center;">
+                ${c.isBottleneck ? '<span class="verdict-pill verdict-fail" style="background:#92400e;color:#fde68a;">🔥 병목</span>' : ''}
+                <span class="mono" style="font-size:11px;font-weight:800;color:${stateCol};">${escapeHtml(c.packMlState)} (${escapeHtml(c.semiE10State)})</span>
+              </div>
+            </div>
+            <div style="font-size:11px;color:#94a3b8;">${escapeHtml(c.processRole)} · 캐리어 <span class="mono" style="color:#cbd5e1;">${escapeHtml(c.carrierId)}</span></div>
+            <div class="mono" style="display:grid;grid-template-columns:repeat(4,1fr);gap:4px;font-size:11px;background:#070c16;padding:5px 6px;border-radius:5px;">
+              <span>Tact: <strong>${c.cycleTactMs.toFixed(0)}ms</strong></span>
+              <span>UPH: <strong style="color:#4ade80;">${c.uph.toFixed(0)}</strong></span>
+              <span>OEE: <strong>${c.oeePct.toFixed(1)}%</strong></span>
+              <span>WIP: <strong>${c.wipCount}</strong> (${c.completedCount}완)</span>
+            </div>
+            ${c.activeAlarm
+              ? `<div style="font-size:11px;color:#fca5a5;font-weight:700;">🚨 ${escapeHtml(c.activeAlarm)}</div>`
+              : `<div style="font-size:10.5px;color:#64748b;display:flex;justify-content:space-between;"><span>레시피: ${escapeHtml(c.activeRecipeId)}</span><span>건강도 ${c.fdcHealthPct.toFixed(1)}% · ${escapeHtml(c.gemControlState)}</span></div>`}
+          </div>
+        `;
+      }).join('');
+    }
+
+    const bnBox = document.getElementById('fleetBottleneckBox');
+    if (bnBox) {
+      const isDown = fleet.lineStatus === 'DOWN_ALARM';
+      bnBox.style.borderColor = isDown ? '#ef4444' : '#f59e0b';
+      bnBox.innerHTML = `${isDown ? '🚨' : '🔍'} <strong>라인 제약 공정(Bottleneck) 진단:</strong> ${escapeHtml(fleet.bottleneckSummary)}`;
+    }
+
+    const evBox = document.getElementById('fleetEventList');
+    if (evBox) {
+      evBox.innerHTML = (fleet.fleetEvents || []).map(e => `<div>${escapeHtml(e)}</div>`).join('');
     }
   }
 

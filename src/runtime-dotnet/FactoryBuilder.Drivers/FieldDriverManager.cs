@@ -128,6 +128,14 @@ public sealed class FieldDriverManager : IDisposable
         }
     }
 
+    public void NotifySecsGemEvent(int ceid, string eventName, string packMlState, string recipeId, int prodCount)
+    {
+        lock (_sync)
+        {
+            _secsGemDriver?.PublishEventReport(ceid, eventName, packMlState, recipeId, prodCount);
+        }
+    }
+
     public void NotifyAlarmRaised(ActiveAlarmEntry alarm)
     {
         lock (_sync)

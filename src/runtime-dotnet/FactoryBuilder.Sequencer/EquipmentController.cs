@@ -1,6 +1,7 @@
 using FactoryBuilder.Core.Analytics;
 using FactoryBuilder.Core.Devices;
 using FactoryBuilder.Core.Diagnostics;
+using FactoryBuilder.Core.Logistics;
 using FactoryBuilder.Core.Management;
 using FactoryBuilder.Core.Models;
 using FactoryBuilder.Core.PackMl;
@@ -332,6 +333,8 @@ public sealed class EquipmentController : IDisposable
     public SubstrateMapManager WaferMap { get; }
     public SemiE10OeeTracker OeeTracker { get; }
     public IoForceCommissioningManager Commissioning { get; }
+    public SemiE84Handshaker E84Port { get; }
+    public MultiCellFleetSupervisor FleetSupervisor { get; }
     public HighSpeedTraceBuffer TraceBuffer { get; } = new(500);
     public PackMlStateMachine PackMl { get; } = new();
     public IReadOnlyList<FsmUnitRunner> Units { get; private set; } = [];
@@ -350,9 +353,11 @@ public sealed class EquipmentController : IDisposable
         WaferMap = new SubstrateMapManager(project.Equipment.Id, project.Equipment.Domain);
         OeeTracker = new SemiE10OeeTracker(seedWarmShiftBaseline: true);
         Commissioning = new IoForceCommissioningManager(project);
+        E84Port = new SemiE84Handshaker(project.Equipment.Domain);
         Drivers = new FieldDriverManager(project.FieldDrivers);
         RegisterBuiltInHooks();
         Context = new EquipmentRuntimeContext(project, bus);
+        FleetSupervisor = new MultiCellFleetSupervisor(project.Equipment.Domain, Context.Recipes.ActiveRecipe.Id);
         Simulator = new VirtualPlantSimulator(Context);
         RebuildUnits();
 
@@ -440,6 +445,8 @@ public sealed class EquipmentController : IDisposable
             Analytics.EnsureBaselineSeedIfEmpty(updatedProject.Equipment.Id);
             WaferMap.ResetMap(updatedProject.Equipment.Id, updatedProject.Equipment.Domain);
             Commissioning.RebuildTrackers(updatedProject);
+            E84Port.ConfigureDomain(updatedProject.Equipment.Domain);
+            FleetSupervisor.ReconfigureDomain(updatedProject.Equipment.Domain, Context.Recipes.ActiveRecipe.Id);
             Drivers.Rebuild(updatedProject.FieldDrivers);
             Context.Alarms.AlarmRaised += OnAlarmRaised;
             RebuildUnits();
@@ -600,6 +607,73 @@ public sealed class EquipmentController : IDisposable
         return CommandResult.Ok($"PackML -> {PackMl.CurrentState}");
     }
 
+    public FleetLineDashboardSnapshot GetFleetDashboardSnapshot()
+    {
+        lock (_sync)
+        {
+            var e84Snap = E84Port.GetSnapshot();
+            return FleetSupervisor.GetSnapshot(BuildLivePrimaryMetricsUnsafe(), e84Snap);
+        }
+    }
+
+    public (bool Accepted, string Message) DispatchFleetCommand(string command, string? targetCellId = null, string? recipeId = null)
+    {
+        lock (_sync)
+        {
+            var (accepted, msg, primaryCmd, primaryRecipe) = FleetSupervisor.ApplyFleetCommand(command, targetCellId, recipeId);
+            if (!accepted) return (false, msg);
+
+            if (!string.IsNullOrWhiteSpace(primaryRecipe))
+            {
+                Context.Recipes.SelectRecipe(primaryRecipe);
+            }
+
+            if (primaryCmd.HasValue)
+            {
+                if (primaryCmd.Value == PackMlCommand.Start && PackMl.CurrentState is PackMlState.Stopped or PackMlState.Complete)
+                {
+                    SendPackMlCommandInternal(PackMlCommand.Reset);
+                }
+                else if (primaryCmd.Value == PackMlCommand.Reset && PackMl.CurrentState == PackMlState.Aborted)
+                {
+                    Context.Alarms.ClearAll();
+                    Context.Bus.ClearEStop();
+                    PackMl.TryApplyCommand(PackMlCommand.Clear, out _);
+                    HandlePackMlTransientImmediate();
+                }
+
+                SendPackMlCommandInternal(primaryCmd.Value);
+            }
+
+            AuditStore.Append("FleetDispatch", targetCellId ?? "ALL", $"{command} -> {msg}");
+            LogEvent("Fleet", msg);
+            return (true, msg);
+        }
+    }
+
+    private LivePrimaryCellMetrics BuildLivePrimaryMetricsUnsafe()
+    {
+        var countUnit = Units.FirstOrDefault(u => u.HasCycleCompleteNode);
+        var tact = countUnit?.LastCycleTimeMs ?? 0.0;
+        var oeeSnap = OeeTracker.GetSnapshot(Context.Alarms.ActiveAlarms);
+        var fdcSnap = Analytics.GetHealthSnapshot();
+        var topAlarm = Context.Alarms.ActiveAlarms.FirstOrDefault();
+
+        return new LivePrimaryCellMetrics(
+            Context.Project.Equipment.Id,
+            Context.Project.Equipment.Name,
+            Context.Project.Equipment.Domain,
+            PackMl.CurrentState,
+            oeeSnap.CurrentE10State,
+            Drivers.GetGemControlState().ToString(),
+            Context.Recipes.ActiveRecipe.Id,
+            ProductionCount,
+            tact,
+            oeeSnap.OeePct,
+            fdcSnap.OverallHealthScore,
+            topAlarm is null ? null : $"#{topAlarm.Code} {topAlarm.Name}");
+    }
+
     public void StepCycle(double dtMs)
     {
         lock (_sync)
@@ -613,6 +687,43 @@ public sealed class EquipmentController : IDisposable
 
             // Apply active I/O Force Overrides after physics step & measure pneumatic/vacuum response latency
             Commissioning.ApplyCyclicOverridesAndMeasureTiming(Context, dtMs);
+
+            // Step SEMI E84 OHT/AGV Parallel I/O Handshake & TP1~TP5 Watchdog
+            E84Port.Step(
+                dtMs,
+                Context.Bus.IsEStopLatched,
+                out var e84AlarmCode,
+                out var e84AlarmDetail,
+                out var triggerAutoLotStart);
+
+            if (e84AlarmCode.HasValue)
+            {
+                Context.Alarms.Raise(e84AlarmCode.Value, "LP1.E84", e84AlarmDetail);
+                if (PackMl.CurrentState == PackMlState.Execute)
+                {
+                    PackMl.TryApplyCommand(PackMlCommand.Hold, out _);
+                    HandlePackMlTransientImmediate();
+                }
+            }
+            else if (triggerAutoLotStart)
+            {
+                var eq = Context.Project.Equipment;
+                WaferMap.ResetMap(eq.Id, eq.Domain);
+                Drivers.NotifySecsGemEvent(8701, "E84_CarrierLoaded", PackMl.CurrentState.ToString(), Context.Recipes.ActiveRecipe.Id, ProductionCount);
+                LogEvent("E84", $"Carrier '{E84Port.CurrentCarrierId}' docked via {E84Port.VehicleType} -> Auto-Lot initialized.");
+
+                if (PackMl.CurrentState is PackMlState.Stopped or PackMlState.Complete)
+                {
+                    SendPackMlCommandInternal(PackMlCommand.Reset);
+                }
+                if (PackMl.CurrentState == PackMlState.Idle && !Context.Alarms.HasAnyAlarm && !Context.Bus.IsEStopLatched)
+                {
+                    SendPackMlCommandInternal(PackMlCommand.Start);
+                }
+            }
+
+            // Step Multi-Cell Line Fleet Supervisor & AMHS Bay Vehicles
+            FleetSupervisor.Step(dtMs, BuildLivePrimaryMetricsUnsafe(), E84Port.GetSnapshot());
 
             // Accumulate SEMI E10 Equipment State Time (PRD / SBY / ENG / SDT / UDT)
             OeeTracker.AccumulateScan(
