@@ -3,7 +3,7 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>FactoryBuilder Studio v1.1 — Enterprise FA IDE, 3D Twin &amp; Oscilloscope</title>
+  <title>FactoryBuilder Studio v1.2 — Hardware SDK, Vision Align &amp; 3D Twin</title>
   <link rel="stylesheet" href="/styles.css" />
 </head>
 <body>
@@ -11,7 +11,7 @@
     <div class="brand-block">
       <div class="brand-logo">FB</div>
       <div>
-        <div class="brand-title">FactoryBuilder Studio <span class="version-tag">v1.1.0 Enterprise</span></div>
+        <div class="brand-title">FactoryBuilder Studio <span class="version-tag">v1.2.0 HW-SDK &amp; Vision</span></div>
         <div class="brand-sub" id="equipTitle">Loading Equipment Project...</div>
       </div>
     </div>
@@ -67,10 +67,11 @@
     <button class="tab-btn active" data-tab="tab-twin">1. 다중 유닛 FSM 저작 &amp; 스텝 디버거</button>
     <button class="tab-btn" data-tab="tab-hal">2. 하드웨어·티칭·인터락·레시피 빌더</button>
     <button class="tab-btn" data-tab="tab-codegen">3. C# 코드생성 &amp; 버전 Diff</button>
-    <button class="tab-btn" data-tab="tab-drivers">4. PLC(S7/XGT/MC) · OPC-UA · GEM</button>
+    <button class="tab-btn" data-tab="tab-drivers">4. 하드웨어 SDK · EtherCAT · GEM</button>
     <button class="tab-btn" data-tab="tab-logs">5. 영구 감사(Audit) 이력</button>
-    <button class="tab-btn" data-tab="tab-fat">6. FAT 자동 검증 성적서</button>
-    <button class="tab-btn" data-tab="tab-scope">7. 오실로스코프 &amp; 택트 분석</button>
+    <button class="tab-btn" data-tab="tab-fat">6. FAT 자동 검증</button>
+    <button class="tab-btn" data-tab="tab-scope">7. 오실로스코프 &amp; 택트</button>
+    <button class="tab-btn" data-tab="tab-vision">8. 비전 얼라인 &amp; 캘리브레이션</button>
     <div class="tabbar-right">
       <span id="dirtyIndicator" class="dirty-badge hidden">● 미저장 변경사항 있음</span>
       <span id="wsStatusDot" class="ws-dot offline"></span>
@@ -277,17 +278,27 @@
         <div class="card">
           <div class="card-header">
             <div>
-              <h2>상위 통신 모니터: SECS/GEM (SML) &amp; OPC-UA 실시간 노드 브라우저</h2>
-              <span class="subtext">알람(S5F1)/이벤트(S6F11) 전문 및 OPC-UA AddressSpace(`ns=2;s=...`) 실시간 값 감시</span>
+              <h2>하드웨어 SDK 진단 · EtherCAT CiA-402 · OPC-UA · SECS/GEM</h2>
+              <span class="subtext">AXL.dll / ACSCL_x64.dll / TcAdsDll.dll 바인딩 상태, CiA-402 슬레이브 체인 및 SML/OPC-UA 관제</span>
             </div>
             <div style="display:flex;gap:5px;flex-wrap:wrap;">
-              <button class="btn btn-sm btn-reset" id="btnViewGem">SECS/GEM SML</button>
+              <button class="btn btn-sm btn-reset" id="btnViewEtherCat">SDK &amp; EtherCAT 토폴로지</button>
+              <button class="btn btn-sm" id="btnViewGem">SECS/GEM SML</button>
               <button class="btn btn-sm" id="btnViewOpcUa">OPC-UA 노드 트리</button>
               <button class="btn btn-sm" data-gem-test="S1F1">S1F1</button>
               <button class="btn btn-sm" data-gem-test="S6F11">S6F11</button>
             </div>
           </div>
-          <div class="sml-console" id="secsGemConsole"></div>
+          <div class="audit-scroll" id="etherCatBrowserBox" style="height:520px;">
+            <div id="sdkAdapterCards" style="display:grid;grid-template-columns:repeat(auto-fit,minmax(220px,1fr));gap:8px;margin-bottom:10px;"></div>
+            <table class="data-table" id="etherCatSlavesTable">
+              <thead>
+                <tr><th>#</th><th>슬레이브 모델</th><th>프로파일</th><th>AL 상태</th><th>0x6040 CW</th><th>0x6041 SW</th><th>Actual Pulses (0x6064)</th></tr>
+              </thead>
+              <tbody></tbody>
+            </table>
+          </div>
+          <div class="sml-console hidden" id="secsGemConsole"></div>
           <div class="audit-scroll hidden" id="opcUaBrowserBox" style="height:520px;">
             <table class="data-table" id="opcUaNodesTable">
               <thead>
@@ -387,6 +398,89 @@
             </div>
           </div>
           <div id="stepBottleneckContainer" style="display:flex;flex-direction:column;gap:8px;overflow-y:auto;max-height:470px;"></div>
+        </div>
+      </div>
+    </section>
+
+    <!-- TAB 8: Machine Vision Fiducial Alignment, 3-Point Hand-Eye Calibrator & NG Image Archive -->
+    <section id="tab-vision" class="tab-panel">
+      <div class="split-grid">
+        <div class="card">
+          <div class="card-header">
+            <div>
+              <h2>서브픽셀 ZNCC Fiducial 비전 얼라인 카메라 &amp; 불량(NG) 아카이브</h2>
+              <span class="subtext">24-bit 어노테이션 BMP 실시간 렌더링 · 포물선 서브픽셀 보간 · Sobel 엣지 및 표면 이물/칩핑 검사</span>
+            </div>
+            <span class="badge-ok mono" id="visionYieldBadge">YIELD 100.0%</span>
+          </div>
+
+          <div style="display:grid;grid-template-columns:330px 1fr;gap:12px;align-items:start;">
+            <div style="background:#05080f;border:1px solid #28344e;border-radius:8px;padding:8px;text-align:center;">
+              <img id="visionLiveImg" src="/api/vision/latest.bmp" alt="Vision Fiducial Camera" style="width:100%;height:auto;image-rendering:pixelated;border-radius:4px;border:1px solid #1e293b;" />
+              <div class="mono" id="visionImgCaption" style="font-size:11px;color:#94a3b8;margin-top:6px;">실시간 동축 카메라 뷰포트 (240×180 BMP)</div>
+            </div>
+
+            <div style="display:flex;flex-direction:column;gap:8px;">
+              <div id="visionVerdictBanner" class="validation-box valid" style="margin:0;">판정 대기 중...</div>
+              <div class="axis-bars" id="visionMetricsGrid"></div>
+              <div style="display:flex;flex-wrap:wrap;gap:6px;margin-top:4px;">
+                <button class="btn btn-sm btn-start" id="btnVisTrigOk">📸 정상 정밀 촬상 (OK)</button>
+                <button class="btn btn-sm btn-reset" id="btnVisTrigOffset">📐 미세 오프셋 (+6px, +0.6°)</button>
+                <button class="btn btn-sm btn-hold" id="btnVisTrigOutTol">⚠️ 공차 초과 NG (+25px)</button>
+                <button class="btn btn-sm btn-abort" id="btnVisTrigDefect">🔬 표면 칩핑/이물 NG</button>
+                <button class="btn btn-sm btn-danger-outline" id="btnVisTrigMissing">❌ 마크 유실 NG</button>
+              </div>
+            </div>
+          </div>
+
+          <div class="card-header" style="margin-top:14px;">
+            <div>
+              <h2>불량(NG) &amp; 검사 이미지 디스크 아카이브 (`data/vision-archive/`)</h2>
+              <span class="subtext">항목 클릭 시 저장된 당시 어노테이션 BMP 원장을 상단 뷰포트에 즉시 불러옵니다.</span>
+            </div>
+            <button class="btn btn-sm" id="btnRefreshVisionArchive">새로고침</button>
+          </div>
+          <div class="audit-scroll" style="max-height:215px;">
+            <table class="data-table" id="visionArchiveTable">
+              <thead>
+                <tr><th>ID / 시각</th><th>판정 코드</th><th>보정치 (ΔX, ΔY, Δθ)</th><th>ZNCC / 이물</th><th>아카이브 BMP 파일</th></tr>
+              </thead>
+              <tbody></tbody>
+            </table>
+          </div>
+        </div>
+
+        <div class="card">
+          <div class="card-header">
+            <div>
+              <h2>N-Point / 3-Point (X, Y, θ) Hand-Eye 좌표계 변환 캘리브레이터</h2>
+              <span class="subtext">최소자승 정규방정식 $(A^T A)^{-1} A^T b$ 아핀 행렬 솔버 — 픽셀(u,v) ↔ 로봇/스테이지(mm) 매핑</span>
+            </div>
+            <div style="display:flex;gap:6px;">
+              <button class="btn btn-sm" id="btnAddCalPoint">+ 보정점 추가</button>
+              <button class="btn btn-sm btn-start" id="btnSolveCalibration">🧮 행렬 계산 &amp; 영구 저장</button>
+              <button class="btn btn-sm" id="btnResetCalibration">초기화</button>
+            </div>
+          </div>
+
+          <div class="axis-bars" id="calSummaryCards" style="margin-bottom:10px;"></div>
+          <pre class="code-viewer" id="calMatrixViewer" style="min-height:92px;max-height:110px;margin-bottom:10px;">Loading Hand-Eye Calibration Matrix...</pre>
+
+          <div class="audit-scroll" style="max-height:290px;">
+            <table class="data-table" id="calPointsTable">
+              <thead>
+                <tr>
+                  <th>#</th>
+                  <th>카메라 Pixel U (px)</th>
+                  <th>카메라 Pixel V (px)</th>
+                  <th>모션 Stage X (mm)</th>
+                  <th>모션 Stage Y (mm)</th>
+                  <th>삭제</th>
+                </tr>
+              </thead>
+              <tbody></tbody>
+            </table>
+          </div>
         </div>
       </div>
     </section>

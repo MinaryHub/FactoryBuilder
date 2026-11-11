@@ -1,6 +1,7 @@
 using FactoryBuilder.Core.Management;
 using FactoryBuilder.Core.Models;
 using FactoryBuilder.Core.Safety;
+using FactoryBuilder.Drivers.HardwareSdk;
 using FactoryBuilder.Drivers.Protocols;
 
 namespace FactoryBuilder.Drivers;
@@ -39,6 +40,7 @@ public sealed class FieldDriverManager : IDisposable
     private readonly List<(IFieldDriverPlugin Driver, double ElapsedMs)> _entries = [];
     private SecsGemHsmsFieldDriver? _secsGemDriver;
     private OpcUaFieldDriver? _opcUaDriver;
+    private EtherCatMasterFieldDriver? _etherCatDriver;
     private readonly Lock _sync = new();
 
     public FieldDriverManager(IEnumerable<FieldDriverSpec> specs)
@@ -54,6 +56,7 @@ public sealed class FieldDriverManager : IDisposable
             _entries.Clear();
             _secsGemDriver = null;
             _opcUaDriver = null;
+            _etherCatDriver = null;
 
             foreach (var spec in specs)
             {
@@ -64,7 +67,10 @@ public sealed class FieldDriverManager : IDisposable
                     "SiemensS7" => new SiemensS7FieldDriver(spec),
                     "LsXgtFenet" => new LsXgtFenetFieldDriver(spec),
                     "OpcUa" => new OpcUaFieldDriver(spec),
-                    "MotionBoardSdk" => new MotionBoardSdkFieldDriver(spec),
+                    "AjinAxl" => new AjinextekAxlFieldDriver(spec),
+                    "MotionBoardSdk" => new AjinextekAxlFieldDriver(spec),
+                    "AcsMotion" => new AcsMotionFieldDriver(spec),
+                    "EtherCatMaster" => new EtherCatMasterFieldDriver(spec),
                     "SecsGemHsms" => new SecsGemHsmsFieldDriver(spec),
                     _ => new ModbusTcpFieldDriver(spec)
                 };
@@ -76,6 +82,10 @@ public sealed class FieldDriverManager : IDisposable
                 if (plugin is OpcUaFieldDriver opc)
                 {
                     _opcUaDriver = opc;
+                }
+                if (plugin is EtherCatMasterFieldDriver ec)
+                {
+                    _etherCatDriver = ec;
                 }
                 _entries.Add((plugin, 0.0));
             }
@@ -156,6 +166,38 @@ public sealed class FieldDriverManager : IDisposable
         lock (_sync)
         {
             return _opcUaDriver?.GetAddressSpaceSnapshot() ?? [];
+        }
+    }
+
+    public IReadOnlyList<HardwareSdkDiagnosticSnapshot> GetHardwareSdkDiagnostics()
+    {
+        lock (_sync)
+        {
+            var list = new List<HardwareSdkDiagnosticSnapshot>();
+            foreach (var (drv, _) in _entries)
+            {
+                switch (drv)
+                {
+                    case AjinextekAxlFieldDriver axl:
+                        list.Add(axl.GetSdkDiagnostics());
+                        break;
+                    case AcsMotionFieldDriver acs:
+                        list.Add(acs.GetSdkDiagnostics());
+                        break;
+                    case EtherCatMasterFieldDriver ec:
+                        list.Add(ec.GetSdkDiagnostics());
+                        break;
+                }
+            }
+            return list;
+        }
+    }
+
+    public IReadOnlyList<EtherCatSlaveInfo> GetEtherCatSlaves()
+    {
+        lock (_sync)
+        {
+            return _etherCatDriver?.GetSlaveTopology() ?? [];
         }
     }
 

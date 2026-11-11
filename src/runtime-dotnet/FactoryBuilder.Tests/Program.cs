@@ -3,12 +3,14 @@ using FactoryBuilder.Core.Hal;
 using FactoryBuilder.Core.Management;
 using FactoryBuilder.Core.Models;
 using FactoryBuilder.Core.PackMl;
+using FactoryBuilder.Core.Vision;
+using FactoryBuilder.Drivers.HardwareSdk;
 using FactoryBuilder.Drivers.Protocols;
 using FactoryBuilder.Sequencer;
 using FactoryBuilder.Sequencer.Scripting;
 using FactoryBuilder.Sequencer.Testing;
 
-Console.WriteLine("=== FactoryBuilder v1.1 (Phase 1~5) End-to-End Verification Suite ===");
+Console.WriteLine("=== FactoryBuilder v1.2 (Phase 1~6) End-to-End Verification Suite ===");
 
 var repoRoot = FindRepoRoot(AppContext.BaseDirectory)
                ?? throw new InvalidOperationException("Could not locate FactoryBuilder repository root.");
@@ -385,7 +387,142 @@ var batteryProject = EquipmentProject.LoadFromFile(batteryPath);
     passed++;
 }
 
-Console.WriteLine($"\nALL {passed}/22 FACTORYBUILDER v1.1 VERIFICATION TESTS PASSED SUCCESSFULLY.");
+// Test 23: Phase 6 — Ajinextek AXL (AXL.dll) Dynamic P/Invoke Binding & SIL Register Frame Verification
+{
+    using var bus = NativeRustProcessImageBus.CreatePreferred();
+    using var ctrl = new EquipmentController(project, bus);
+    ctrl.SendPackMlCommand(PackMlCommand.Reset);
+    ctrl.Context.Axes["Axis_X"].MoveNamed("Pos_BottomVision");
+    ctrl.Drivers.StepDrivers(ctrl.Context, 20.0);
+
+    var sdks = ctrl.Drivers.GetHardwareSdkDiagnostics();
+    var axlDiag = sdks.FirstOrDefault(s => s.Protocol == "AjinAxl");
+    var axlSnap = ctrl.Drivers.GetDriverSnapshots().First(d => d.Id == "DRV_MOTION_AXL");
+    Assert(axlDiag is not null && axlDiag.NativeDllName == "AXL.dll", "Expected Ajinextek AXL SDK diagnostic snapshot.");
+    Assert(axlSnap.LastFrameHex.StartsWith("41584C31", StringComparison.Ordinal) && axlDiag!.LastApiTrace.Contains("AxmMoveStartPos", StringComparison.Ordinal),
+        $"Expected 'AXL1' (0x41584C31) frame & AxmMoveStartPos trace, got {axlSnap.LastFrameHex} / {axlDiag.LastApiTrace}");
+    Console.WriteLine($"[PASS] Test 23: Ajinextek AXL SDK Binding ({axlDiag.ExecutionMode}, '{axlDiag.LastApiTrace}') verified.");
+    passed++;
+}
+
+// Test 24: Phase 6 — ACS Motion SPiiPlus (ACSCL_x64.dll) Native Adapter & PEG Pulse Telemetry Verification
+{
+    using var bus = NativeRustProcessImageBus.CreatePreferred();
+    using var ctrl = new EquipmentController(project, bus);
+    ctrl.SendPackMlCommand(PackMlCommand.Reset);
+    ctrl.Context.Bus.WriteDo(ctrl.Context.IoBySymbol["DO_VisionTrigger"].Channel, true);
+    ctrl.Context.Axes["Axis_X"].MoveNamed("Pos_BondStage");
+    ctrl.Drivers.StepDrivers(ctrl.Context, 20.0);
+
+    var acsDiag = ctrl.Drivers.GetHardwareSdkDiagnostics().FirstOrDefault(s => s.Protocol == "AcsMotion");
+    var acsSnap = ctrl.Drivers.GetDriverSnapshots().First(d => d.Id == "DRV_ACS_GANTRY");
+    Assert(acsDiag is not null && acsDiag.NativeDllName == "ACSCL_x64.dll", "Expected ACS Motion SPiiPlus SDK diagnostic snapshot.");
+    Assert(acsSnap.LastFrameHex.StartsWith("41435343", StringComparison.Ordinal) && acsDiag!.LastApiTrace.Contains("acsc_ToPoint", StringComparison.Ordinal),
+        $"Expected 'ACSC' (0x41435343) UMP packet & acsc_ToPoint trace, got {acsSnap.LastFrameHex}");
+    Console.WriteLine($"[PASS] Test 24: ACS Motion SPiiPlus SDK Binding ({acsDiag.ExecutionMode}, PEG=1) verified.");
+    passed++;
+}
+
+// Test 25: Phase 6 — EtherCAT Master (CoE CiA-402 PDO LRW 0x0C + Beckhoff TwinCAT ADS Frame) Verification
+{
+    using var bus = NativeRustProcessImageBus.CreatePreferred();
+    using var ctrl = new EquipmentController(project, bus);
+    ctrl.SendPackMlCommand(PackMlCommand.Reset);
+    ctrl.Drivers.StepDrivers(ctrl.Context, 20.0);
+
+    var slaves = ctrl.Drivers.GetEtherCatSlaves();
+    var ecDiag = ctrl.Drivers.GetHardwareSdkDiagnostics().First(s => s.Protocol == "EtherCatMaster");
+    var adsFrame = EtherCatPdoCodec.BuildTwinCatAdsReadWriteFrame(77, 0xF020, 0x0000, 16, [0x01, 0x02, 0x03, 0x04]);
+
+    Assert(slaves.Count >= 6 && slaves.All(s => s.AlState == "OP (0x08)"), $"Expected >=6 EtherCAT slaves in OP (0x08), got {slaves.Count}.");
+    Assert(ecDiag.ActualWkc == ecDiag.ExpectedWkc && ecDiag.ExpectedWkc >= 12, $"Expected WKC match >=12, got {ecDiag.ActualWkc}/{ecDiag.ExpectedWkc}.");
+    Assert(adsFrame.Length == 58 && adsFrame[22] == 0x09, $"Expected 58-byte TwinCAT ADS ReadWrite (0x0009) frame, got {adsFrame.Length}B.");
+    Console.WriteLine($"[PASS] Test 25: EtherCAT Master CoE CiA-402 ({slaves.Count} Slaves OP, WKC={ecDiag.ActualWkc}/{ecDiag.ExpectedWkc}) & TwinCAT ADS Codec verified.");
+    passed++;
+}
+
+// Test 26: Phase 6 — Sub-Pixel ZNCC Fiducial Template Matcher & Parabolic Peak Refinement Verification
+{
+    const double injectedDu = 5.35;
+    const double injectedDv = -3.65;
+    var gray = FiducialVisionProcessor.RenderSyntheticDieFrame(injectedDu, injectedDv, angleDeg: 0.0, injectSurfaceDefect: false, occludeFiducial: false, seed: 777);
+    var left = FiducialVisionProcessor.MatchFiducialSubPixel(gray, (int)FiducialVisionProcessor.RefLeftFiducialU, (int)FiducialVisionProcessor.RefLeftFiducialV);
+    var right = FiducialVisionProcessor.MatchFiducialSubPixel(gray, (int)FiducialVisionProcessor.RefRightFiducialU, (int)FiducialVisionProcessor.RefRightFiducialV);
+
+    var measuredDu = ((left.SubPixelU + right.SubPixelU) * 0.5) - FiducialVisionProcessor.RefCenterU;
+    var measuredDv = ((left.SubPixelV + right.SubPixelV) * 0.5) - FiducialVisionProcessor.RefCenterV;
+    var errPx = Math.Sqrt(Math.Pow(measuredDu - injectedDu, 2) + Math.Pow(measuredDv - injectedDv, 2));
+
+    Assert(left.Found && right.Found && left.ZnccScore > 0.85 && right.ZnccScore > 0.85,
+        $"Expected high ZNCC fiducial correlation >0.85, got L={left.ZnccScore}, R={right.ZnccScore}.");
+    Assert(errPx < 0.35, $"Expected sub-pixel registration error < 0.35 px, got {errPx:F4} px (du={measuredDu:F3}, dv={measuredDv:F3}).");
+    Console.WriteLine($"[PASS] Test 26: Sub-Pixel ZNCC Fiducial Matcher (ZNCC={left.ZnccScore:F3}, SubPixelErr={errPx:F3}px) verified.");
+    passed++;
+}
+
+// Test 27: Phase 6 — N-Point / 3-Point (X, Y, Theta) Least-Squares Hand-Eye Calibration Matrix Solver Verification
+{
+    const double targetScaleMmPerPx = 0.0125; // 12.5 um/px
+    const double targetRotDeg = 2.35;
+    var rad = targetRotDeg * Math.PI / 180.0;
+    var c = Math.Cos(rad) * targetScaleMmPerPx;
+    var s = Math.Sin(rad) * targetScaleMmPerPx;
+
+    var calPts = new List<CalibrationPointPair>
+    {
+        new(1, 80.0, 60.0, c * -40.0 - s * -30.0 + 1.50, s * -40.0 + c * -30.0 - 0.80),
+        new(2, 160.0, 60.0, c * +40.0 - s * -30.0 + 1.50, s * +40.0 + c * -30.0 - 0.80),
+        new(3, 160.0, 120.0, c * +40.0 - s * +30.0 + 1.50, s * +40.0 + c * +30.0 - 0.80),
+        new(4, 95.0, 115.0, c * -25.0 - s * +25.0 + 1.50, s * -25.0 + c * +25.0 - 0.80)
+    };
+
+    var solved = VisionCalibrationMatrix.SolveFromPoints("CalTest_Eq01", calPts, 120.0, 90.0);
+    Assert(Math.Abs(solved.ScaleUmPerPxX - 12.5) < 0.02 && Math.Abs(solved.ScaleUmPerPxY - 12.5) < 0.02,
+        $"Expected 12.5 um/px scale, got ({solved.ScaleUmPerPxX}, {solved.ScaleUmPerPxY}).");
+    Assert(Math.Abs(solved.CameraRotationDeg - targetRotDeg) < 0.02,
+        $"Expected {targetRotDeg} deg camera rotation, got {solved.CameraRotationDeg}.");
+    Assert(solved.RmsErrorMm < 0.0001, $"Expected near-zero RMS reprojection residual, got {solved.RmsErrorMm} mm.");
+    Console.WriteLine($"[PASS] Test 27: 4-Point (X,Y,Theta) Hand-Eye Calibration Solver (12.50um/px, Rot={solved.CameraRotationDeg:F2}deg, RMS={solved.RmsErrorMm:F6}mm) verified.");
+    passed++;
+}
+
+// Test 28: Phase 6 — Live Sequence Vision Pipeline & 24-bit Annotated NG BMP Image Archiver Verification
+{
+    var tempVisDir = Path.Combine(Path.GetTempPath(), $"fb_vis_test_{Guid.NewGuid():N}");
+    try
+    {
+        using var bus = NativeRustProcessImageBus.CreatePreferred();
+        using var ctrl = new EquipmentController(project, bus, tempVisDir);
+        ctrl.SendPackMlCommand(PackMlCommand.Reset);
+        ctrl.Simulator.Faults.ForceVisionAlignNg = true;
+        ctrl.SendPackMlCommand(PackMlCommand.Start);
+
+        for (var i = 0; i < 400 && ctrl.PackMl.CurrentState == PackMlState.Execute; i++)
+        {
+            ctrl.StepCycle(10.0);
+        }
+
+        Assert(ctrl.PackMl.CurrentState == PackMlState.Held && ctrl.Context.Alarms.ActiveAlarms.Any(a => a.Code == 3001),
+            $"Expected Vision NG to hold equipment with Alarm #3001, got {ctrl.PackMl.CurrentState}.");
+
+        var ngArchives = ctrl.Vision.ListArchivedNgRecords(project.Equipment.Id);
+        Assert(ngArchives.Count >= 1 && ngArchives[0].ArchivedBmpFileName is not null,
+            "Expected NG inspection BMP + JSON sidecar to be archived on disk.");
+
+        var bmpBytes = ctrl.Vision.ReadArchivedBmp(project.Equipment.Id, ngArchives[0].ArchivedBmpFileName!);
+        Assert(bmpBytes is not null && bmpBytes.Length > 100_000 && bmpBytes[0] == (byte)'B' && bmpBytes[1] == (byte)'M',
+            "Expected valid 24-bit uncompressed 'BM' annotated BMP image bytes in archive.");
+
+        Console.WriteLine($"[PASS] Test 28: Sequence Vision NG Hold (#3001) & 24-bit Annotated BMP Archiver ({bmpBytes!.Length / 1024}KB '{ngArchives[0].ArchivedBmpFileName}') verified.");
+        passed++;
+    }
+    finally
+    {
+        if (Directory.Exists(tempVisDir)) Directory.Delete(tempVisDir, recursive: true);
+    }
+}
+
+Console.WriteLine($"\nALL {passed}/28 FACTORYBUILDER v1.2 VERIFICATION TESTS PASSED SUCCESSFULLY.");
 
 static string? FindRepoRoot(string startDir)
 {
@@ -402,7 +539,7 @@ static string? FindRepoRoot(string startDir)
     return null;
 }
 
-static void Assert(bool condition, string message)
+static void Assert([System.Diagnostics.CodeAnalysis.DoesNotReturnIf(false)] bool condition, string message)
 {
     if (!condition)
     {

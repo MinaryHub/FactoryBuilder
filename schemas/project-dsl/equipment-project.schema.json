@@ -6,7 +6,7 @@
   "type": "object",
   "required": ["schemaVersion", "equipment", "ioPoints", "axes", "devices", "interlocks", "alarms", "recipes", "units"],
   "properties": {
-    "schemaVersion": { "type": "string", "enum": ["1.0.0", "1.1.0", "1.2.0", "1.3.0"] },
+    "schemaVersion": { "type": "string", "enum": ["1.0.0", "1.1.0", "1.2.0", "1.3.0", "1.4.0"] },
     "fieldDrivers": {
       "type": "array",
       "items": {
@@ -17,7 +17,7 @@
           "name": { "type": "string" },
           "protocol": {
             "type": "string",
-            "enum": ["ModbusTcp", "MelsecMc3E", "SiemensS7", "LsXgtFenet", "OpcUa", "MotionBoardSdk", "SecsGemHsms"]
+            "enum": ["ModbusTcp", "MelsecMc3E", "SiemensS7", "LsXgtFenet", "OpcUa", "MotionBoardSdk", "AjinAxl", "AcsMotion", "EtherCatMaster", "SecsGemHsms"]
           },
           "endpoint": { "type": "string" },
           "enabled": { "type": "boolean" },

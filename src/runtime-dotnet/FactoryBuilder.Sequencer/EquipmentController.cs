@@ -3,6 +3,7 @@ using FactoryBuilder.Core.Management;
 using FactoryBuilder.Core.Models;
 using FactoryBuilder.Core.PackMl;
 using FactoryBuilder.Core.Safety;
+using FactoryBuilder.Core.Vision;
 using FactoryBuilder.Drivers;
 using FactoryBuilder.Sequencer.Diagnostics;
 using FactoryBuilder.Sequencer.Scripting;
@@ -25,6 +26,7 @@ public sealed class FsmUnitRunner
     private readonly RoslynScriptCompiler _scriptCompiler;
     private readonly Action<string> _scriptLogger;
     private readonly IReadOnlyDictionary<string, CustomSequenceHook> _hooks;
+    private readonly VisionPipelineService? _vision;
     private readonly Dictionary<string, FsmStateSpec> _states;
     private readonly HashSet<string> _breakpoints = new(StringComparer.OrdinalIgnoreCase);
     private readonly Dictionary<string, (double TotalMs, double LastMs, double MaxMs, int Hits)> _stepStats = new(StringComparer.OrdinalIgnoreCase);
@@ -55,7 +57,8 @@ public sealed class FsmUnitRunner
         VirtualPlantSimulator? sim,
         RoslynScriptCompiler scriptCompiler,
         Action<string> scriptLogger,
-        IReadOnlyDictionary<string, CustomSequenceHook> hooks)
+        IReadOnlyDictionary<string, CustomSequenceHook> hooks,
+        VisionPipelineService? vision = null)
     {
         _spec = spec;
         _ctx = ctx;
@@ -63,6 +66,7 @@ public sealed class FsmUnitRunner
         _scriptCompiler = scriptCompiler;
         _scriptLogger = scriptLogger;
         _hooks = hooks;
+        _vision = vision;
         _states = spec.States.ToDictionary(s => s.Id, StringComparer.OrdinalIgnoreCase);
         _currentState = _states[spec.InitialStateId];
         HasCycleCompleteNode = spec.States.Any(s => s.NodeType.Equals("CycleComplete", StringComparison.OrdinalIgnoreCase));
@@ -271,7 +275,7 @@ public sealed class FsmUnitRunner
 
                     try
                     {
-                        var execCtx = new ScriptExecutionContext(_ctx, _sim, _scriptLogger);
+                        var execCtx = new ScriptExecutionContext(_ctx, _sim, _scriptLogger, _vision);
                         var scriptRes = compiled.Execute(execCtx);
                         if (!scriptRes.Succeeded)
                         {
@@ -317,6 +321,7 @@ public sealed class EquipmentController : IDisposable
     public RoslynScriptCompiler ScriptCompiler { get; } = new();
     public FieldDriverManager Drivers { get; }
     public AuditHistoryStore AuditStore { get; }
+    public VisionPipelineService Vision { get; }
     public HighSpeedTraceBuffer TraceBuffer { get; } = new(500);
     public PackMlStateMachine PackMl { get; } = new();
     public IReadOnlyList<FsmUnitRunner> Units { get; private set; } = [];
@@ -329,6 +334,7 @@ public sealed class EquipmentController : IDisposable
         string? auditStorageDirectory = null)
     {
         AuditStore = new AuditHistoryStore(auditStorageDirectory);
+        Vision = new VisionPipelineService(project.Equipment.Id, auditStorageDirectory);
         Drivers = new FieldDriverManager(project.FieldDrivers);
         RegisterBuiltInHooks();
         Context = new EquipmentRuntimeContext(project, bus);
@@ -415,6 +421,7 @@ public sealed class EquipmentController : IDisposable
             ScriptCompiler.ResetAndUnloadCache();
             Context = new EquipmentRuntimeContext(updatedProject, Context.Bus);
             Simulator = new VirtualPlantSimulator(Context);
+            Vision.SwitchEquipment(updatedProject.Equipment.Id);
             Drivers.Rebuild(updatedProject.FieldDrivers);
             Context.Alarms.AlarmRaised += OnAlarmRaised;
             RebuildUnits();
@@ -598,7 +605,8 @@ public sealed class EquipmentController : IDisposable
                 Simulator,
                 ScriptCompiler,
                 msg => LogEvent($"Script:{u.Id}", msg),
-                _customHooks);
+                _customHooks,
+                Vision);
             runner.StateTransitioned += (unitId, from, to) =>
                 LogEvent($"Seq:{unitId}", $"{from} -> {to}");
             runners.Add(runner);
@@ -616,16 +624,25 @@ public sealed class EquipmentController : IDisposable
             }
 
             var tol = ctx.Recipes.GetParam(string.IsNullOrWhiteSpace(toleranceKey) ? "VisionToleranceMm" : toleranceKey, 0.15);
-            var simulatedDx = sim?.Faults.ForceVisionAlignNg == true ? 0.42 : 0.03;
+            var forceNg = sim?.Faults.ForceVisionAlignNg == true;
+            var rec = Vision.RunInspection(
+                ctx.Project.Equipment.Id,
+                "HookVisionAlign",
+                toleranceMm: tol,
+                shiftPxU: forceNg ? 24.5 : null,
+                shiftPxV: forceNg ? -18.0 : null,
+                angleDeg: forceNg ? 2.15 : null,
+                injectSurfaceDefect: forceNg);
 
             if (ctx.IoBySymbol.TryGetValue("DO_VisionTrigger", out var trigOff))
             {
                 ctx.Bus.WriteDo(trigOff.Channel, false);
             }
 
-            if (Math.Abs(simulatedDx) > tol)
+            if (!rec.Passed)
             {
-                return new CustomHookOutcome(false, 3001, $"Vision dx={simulatedDx:F3}mm > tol={tol:F3}mm");
+                AuditStore.Append("VisionNg", rec.InspectionId, $"{rec.VerdictCode}: {rec.VerdictDetail}");
+                return new CustomHookOutcome(false, 3001, rec.VerdictDetail);
             }
 
             if (ctx.Axes.TryGetValue("Axis_Theta", out var theta))
@@ -637,7 +654,7 @@ public sealed class EquipmentController : IDisposable
                 }
             }
 
-            return new CustomHookOutcome(true, null, $"Aligned dx={simulatedDx:F3}mm");
+            return new CustomHookOutcome(true, null, rec.VerdictDetail);
         };
     }
 

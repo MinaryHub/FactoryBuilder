@@ -13,6 +13,9 @@
   let twin3dEngine = null;
   let studioRole = 'Engineer';
   let studioToken = '';
+  let calPointsDraft = [];
+  let lastSeenVisionId = '';
+  let viewingArchivedBmp = false;
 
   const NODE_W = 215;
   const NODE_H = 74;
@@ -26,6 +29,7 @@
     await loadTemplates();
     await loadProject();
     await loadSnapshots();
+    await loadVisionState();
     await refreshCodegen();
     connectWebSocket();
     setInterval(pollOscilloscopeIfActive, 180);
@@ -108,19 +112,34 @@
     document.getElementById('compareSnapshotBtn')?.addEventListener('click', compareWithSnapshot);
     document.getElementById('restoreSnapshotBtn')?.addEventListener('click', restoreSelectedSnapshot);
 
-    // Tab 4 GEM / OPC-UA Toggle
-    document.getElementById('btnViewGem')?.addEventListener('click', () => {
-      document.getElementById('secsGemConsole')?.classList.remove('hidden');
-      document.getElementById('opcUaBrowserBox')?.classList.add('hidden');
-      document.getElementById('btnViewGem')?.classList.add('btn-reset');
-      document.getElementById('btnViewOpcUa')?.classList.remove('btn-reset');
-    });
-    document.getElementById('btnViewOpcUa')?.addEventListener('click', () => {
-      document.getElementById('secsGemConsole')?.classList.add('hidden');
-      document.getElementById('opcUaBrowserBox')?.classList.remove('hidden');
-      document.getElementById('btnViewOpcUa')?.classList.add('btn-reset');
-      document.getElementById('btnViewGem')?.classList.remove('btn-reset');
-    });
+    // Tab 4 SDK/EtherCAT / GEM / OPC-UA Toggle
+    const setDriverPane = mode => {
+      document.getElementById('etherCatBrowserBox')?.classList.toggle('hidden', mode !== 'ec');
+      document.getElementById('secsGemConsole')?.classList.toggle('hidden', mode !== 'gem');
+      document.getElementById('opcUaBrowserBox')?.classList.toggle('hidden', mode !== 'opc');
+      document.getElementById('btnViewEtherCat')?.classList.toggle('btn-reset', mode === 'ec');
+      document.getElementById('btnViewGem')?.classList.toggle('btn-reset', mode === 'gem');
+      document.getElementById('btnViewOpcUa')?.classList.toggle('btn-reset', mode === 'opc');
+    };
+    document.getElementById('btnViewEtherCat')?.addEventListener('click', () => setDriverPane('ec'));
+    document.getElementById('btnViewGem')?.addEventListener('click', () => setDriverPane('gem'));
+    document.getElementById('btnViewOpcUa')?.addEventListener('click', () => setDriverPane('opc'));
+
+    // Tab 8 Vision & Calibration Controls
+    document.getElementById('btnVisTrigOk')?.addEventListener('click', () =>
+      triggerManualVision({ triggerSource: 'Studio_OK', shiftPxU: 1.5, shiftPxV: -1.1, angleDeg: 0.18, archiveAlways: true }));
+    document.getElementById('btnVisTrigOffset')?.addEventListener('click', () =>
+      triggerManualVision({ triggerSource: 'Studio_Offset', shiftPxU: 6.2, shiftPxV: -4.4, angleDeg: 0.62, archiveAlways: true }));
+    document.getElementById('btnVisTrigOutTol')?.addEventListener('click', () =>
+      triggerManualVision({ triggerSource: 'Studio_OutOfTol', shiftPxU: 25.0, shiftPxV: -16.0, angleDeg: 1.95 }));
+    document.getElementById('btnVisTrigDefect')?.addEventListener('click', () =>
+      triggerManualVision({ triggerSource: 'Studio_SurfaceDefect', shiftPxU: 2.0, shiftPxV: 1.5, angleDeg: 0.25, injectDefect: true }));
+    document.getElementById('btnVisTrigMissing')?.addEventListener('click', () =>
+      triggerManualVision({ triggerSource: 'Studio_MissingMark', shiftPxU: 0.0, shiftPxV: 0.0, angleDeg: 0.0, occludeFiducial: true }));
+    document.getElementById('btnRefreshVisionArchive')?.addEventListener('click', loadVisionState);
+    document.getElementById('btnAddCalPoint')?.addEventListener('click', addCalibrationPointRow);
+    document.getElementById('btnSolveCalibration')?.addEventListener('click', solveAndSaveCalibration);
+    document.getElementById('btnResetCalibration')?.addEventListener('click', resetCalibrationToFactory);
 
     // Tab 7 100Hz Oscilloscope Controls
     document.getElementById('scopeFreezeBtn')?.addEventListener('click', async () => {
@@ -225,6 +244,7 @@
       selectedUnitIndex = 0;
       await loadProject();
       await loadSnapshots();
+      await loadVisionState();
       await refreshCodegen();
       const tbody = document.querySelector('#fatResultsTable tbody');
       if (tbody) tbody.innerHTML = '';
@@ -1058,7 +1078,7 @@
     const container = document.getElementById('driverCardsContainer');
     if (!project || !container) return;
     project.fieldDrivers = project.fieldDrivers || [];
-    const protocols = ['ModbusTcp', 'MelsecMc3E', 'SiemensS7', 'LsXgtFenet', 'OpcUa', 'MotionBoardSdk', 'SecsGemHsms'];
+    const protocols = ['ModbusTcp', 'MelsecMc3E', 'SiemensS7', 'LsXgtFenet', 'OpcUa', 'AjinAxl', 'AcsMotion', 'EtherCatMaster', 'MotionBoardSdk', 'SecsGemHsms'];
 
     container.innerHTML = project.fieldDrivers.map((d, idx) => `
       <div class="drv-card">
@@ -1220,6 +1240,194 @@
       showToast(res.message, true);
     } else {
       alert(res.message || '스냅샷 복원 실패');
+    }
+  }
+
+  // --- Tab 8: Machine Vision Fiducial Pipeline & 3-Point Hand-Eye Calibration ---
+  async function loadVisionState() {
+    try {
+      const resp = await fetch('/api/vision/state');
+      const data = await resp.json();
+      if (data.calibration) {
+        calPointsDraft = (data.calibration.calibrationPoints || []).map(p => ({ ...p }));
+        renderCalibrationEditor(data.calibration);
+      }
+      if (data.latest) {
+        viewingArchivedBmp = false;
+        renderVisionInspectionRecord(data.latest, data.stats);
+      }
+      renderVisionArchiveTable(data.archivedNg || []);
+    } catch {
+      // Ignore if server restarting
+    }
+  }
+
+  async function triggerManualVision(payload) {
+    viewingArchivedBmp = false;
+    const res = await postJson('/api/vision/inspect', payload);
+    if (res.accepted && res.record) {
+      await loadVisionState();
+      const img = document.getElementById('visionLiveImg');
+      if (img) img.src = `/api/vision/latest.bmp?t=${Date.now()}`;
+      showToast(`[${res.record.inspectionId}] ${res.record.verdictCode}: ${res.record.verdictDetail}`, res.record.passed);
+    }
+  }
+
+  function renderVisionInspectionRecord(rec, stats) {
+    if (!rec) return;
+    const yieldEl = document.getElementById('visionYieldBadge');
+    if (yieldEl && stats) {
+      const yPct = stats.total > 0 ? ((stats.pass / stats.total) * 100).toFixed(1) : '100.0';
+      yieldEl.textContent = `YIELD ${yPct}% (OK ${stats.pass} / NG ${stats.ng})`;
+      yieldEl.className = `mono ${stats.ng > 0 ? 'badge-err' : 'badge-ok'}`;
+    }
+
+    const banner = document.getElementById('visionVerdictBanner');
+    if (banner) {
+      banner.className = `validation-box ${rec.passed ? 'valid' : ''}`;
+      banner.style.borderColor = rec.passed ? '#22c55e' : '#f85149';
+      banner.innerHTML = `<strong>[${escapeHtml(rec.inspectionId)}] ${rec.passed ? 'PASS (정렬 양호)' : 'NG (불량 알람 #3001)'} — ${escapeHtml(rec.verdictCode)}</strong><br/>${escapeHtml(rec.verdictDetail)}`;
+    }
+
+    const grid = document.getElementById('visionMetricsGrid');
+    if (grid) {
+      grid.innerHTML = `
+        <div class="axis-mini"><div class="axis-mini-top"><span>보정 ΔX / ΔY</span></div><div class="axis-mini-pos">${rec.offsetDxMm >= 0 ? '+' : ''}${rec.offsetDxMm.toFixed(3)} / ${rec.offsetDyMm >= 0 ? '+' : ''}${rec.offsetDyMm.toFixed(3)} mm</div></div>
+        <div class="axis-mini"><div class="axis-mini-top"><span>회전 보정 Δθ</span></div><div class="axis-mini-pos">${rec.offsetDThetaDeg >= 0 ? '+' : ''}${rec.offsetDThetaDeg.toFixed(3)} °</div></div>
+        <div class="axis-mini"><div class="axis-mini-top"><span>ZNCC 일치율 (L/R)</span></div><div class="axis-mini-pos">${(rec.primaryScore * 100).toFixed(1)}% / ${(rec.secondaryScore * 100).toFixed(1)}%</div></div>
+        <div class="axis-mini"><div class="axis-mini-top"><span>표면 이물 / 연산시간</span></div><div class="axis-mini-pos">${rec.defectPixelCount} px | ${rec.processingTimeMs.toFixed(2)} ms</div></div>
+      `;
+    }
+
+    if (!viewingArchivedBmp && rec.inspectionId !== lastSeenVisionId) {
+      lastSeenVisionId = rec.inspectionId;
+      const img = document.getElementById('visionLiveImg');
+      if (img) img.src = `/api/vision/latest.bmp?id=${encodeURIComponent(rec.inspectionId)}&t=${Date.now()}`;
+      const cap = document.getElementById('visionImgCaption');
+      if (cap) cap.textContent = `실시간 뷰포트 [${rec.inspectionId}] 중심=(${rec.centerU.toFixed(2)}, ${rec.centerV.toFixed(2)})px | Sobel=${rec.sobelEdgeStrength}`;
+    }
+  }
+
+  function renderVisionArchiveTable(records) {
+    const tbody = document.querySelector('#visionArchiveTable tbody');
+    if (!tbody) return;
+    if (!records.length) {
+      tbody.innerHTML = '<tr><td colspan="5" style="color:#94a3b8;text-align:center;">저장된 아카이브 이미지가 없습니다. 상단 수동 촬상 또는 결함 주입을 실행해 보십시오.</td></tr>';
+      return;
+    }
+
+    tbody.innerHTML = records.map(r => {
+      const ts = new Date(r.timestampUtc).toLocaleTimeString('ko-KR', { hour12: false });
+      const pill = r.passed ? 'verdict-pass' : 'verdict-fail';
+      const bmpBtn = r.archivedBmpFileName
+        ? `<button class="btn btn-sm" data-view-bmp="${escapeHtml(r.archivedBmpFileName)}" data-vis-id="${escapeHtml(r.inspectionId)}">🖼️ BMP 열기</button>`
+        : '-';
+      return `
+        <tr>
+          <td class="mono">${escapeHtml(r.inspectionId)} (${ts})</td>
+          <td><span class="verdict-pill ${pill}">${escapeHtml(r.verdictCode)}</span></td>
+          <td class="mono">ΔX=${r.offsetDxMm.toFixed(3)}mm, ΔY=${r.offsetDyMm.toFixed(3)}mm, Δθ=${r.offsetDThetaDeg.toFixed(2)}°</td>
+          <td class="mono">ZNCC ${(Math.min(r.primaryScore, r.secondaryScore) * 100).toFixed(1)}% | 이물 ${r.defectPixelCount}px</td>
+          <td>${bmpBtn}</td>
+        </tr>
+      `;
+    }).join('');
+
+    tbody.querySelectorAll('[data-view-bmp]').forEach(btn => {
+      btn.addEventListener('click', () => {
+        viewingArchivedBmp = true;
+        const file = btn.dataset.viewBmp;
+        const img = document.getElementById('visionLiveImg');
+        if (img) img.src = `/api/vision/archive/${encodeURIComponent(file)}`;
+        const cap = document.getElementById('visionImgCaption');
+        if (cap) cap.textContent = `아카이브 원장 조회 중: ${file}`;
+      });
+    });
+  }
+
+  function renderCalibrationEditor(cal) {
+    const cards = document.getElementById('calSummaryCards');
+    if (cards) {
+      cards.innerHTML = `
+        <div class="axis-mini"><div class="axis-mini-top"><span>픽셀 분해능 (X / Y)</span></div><div class="axis-mini-pos">${cal.scaleUmPerPxX.toFixed(2)} / ${cal.scaleUmPerPxY.toFixed(2)} μm/px</div></div>
+        <div class="axis-mini"><div class="axis-mini-top"><span>카메라 장착 회전각</span></div><div class="axis-mini-pos">${cal.cameraRotationDeg >= 0 ? '+' : ''}${cal.cameraRotationDeg.toFixed(3)} °</div></div>
+        <div class="axis-mini"><div class="axis-mini-top"><span>RMS 재투영 잔차</span></div><div class="axis-mini-pos" style="color:${cal.rmsErrorMm < 0.01 ? '#4ade80' : '#fbbf24'}">${cal.rmsErrorMm.toFixed(5)} mm</div></div>
+      `;
+    }
+
+    const matBox = document.getElementById('calMatrixViewer');
+    if (matBox) {
+      matBox.textContent =
+        `[ X_mm ]   [ ${cal.m00.toFixed(6)}   ${cal.m01.toFixed(6)} ] [ u - ${cal.originPixelU.toFixed(1)} ]   [ ${cal.txMm.toFixed(4)} ]\n` +
+        `[ Y_mm ] = [ ${cal.m10.toFixed(6)}   ${cal.m11.toFixed(6)} ] [ v - ${cal.originPixelV.toFixed(1)} ] + [ ${cal.tyMm.toFixed(4)} ]`;
+    }
+
+    renderCalibrationPointsTable();
+  }
+
+  function renderCalibrationPointsTable() {
+    const tbody = document.querySelector('#calPointsTable tbody');
+    if (!tbody) return;
+    tbody.innerHTML = calPointsDraft.map((p, idx) => `
+      <tr>
+        <td class="mono">#${idx + 1}</td>
+        <td><input type="number" step="0.1" class="inline-input mono" data-cal="pixelU" data-idx="${idx}" value="${p.pixelU}" /></td>
+        <td><input type="number" step="0.1" class="inline-input mono" data-cal="pixelV" data-idx="${idx}" value="${p.pixelV}" /></td>
+        <td><input type="number" step="0.001" class="inline-input mono" data-cal="worldXMm" data-idx="${idx}" value="${p.worldXMm}" /></td>
+        <td><input type="number" step="0.001" class="inline-input mono" data-cal="worldYMm" data-idx="${idx}" value="${p.worldYMm}" /></td>
+        <td><button class="btn btn-sm btn-danger-outline" data-cal-del="${idx}">×</button></td>
+      </tr>
+    `).join('');
+
+    tbody.querySelectorAll('[data-cal]').forEach(inp => {
+      inp.addEventListener('change', () => {
+        const i = parseInt(inp.dataset.idx, 10);
+        calPointsDraft[i][inp.dataset.cal] = parseFloat(inp.value) || 0;
+      });
+    });
+
+    tbody.querySelectorAll('[data-cal-del]').forEach(btn => {
+      btn.addEventListener('click', () => {
+        if (calPointsDraft.length <= 3) {
+          alert('2D (X, Y, θ) 아핀 행렬 해를 구하려면 최소 3개 이상의 보정점이 유지되어야 합니다.');
+          return;
+        }
+        calPointsDraft.splice(parseInt(btn.dataset.calDel, 10), 1);
+        renderCalibrationPointsTable();
+      });
+    });
+  }
+
+  function addCalibrationPointRow() {
+    const n = calPointsDraft.length + 1;
+    calPointsDraft.push({ index: n, pixelU: 120.0 + n * 8, pixelV: 90.0 - n * 6, worldXMm: n * 0.08, worldYMm: -n * 0.06 });
+    renderCalibrationPointsTable();
+  }
+
+  async function solveAndSaveCalibration() {
+    const points = calPointsDraft.map((p, idx) => ({
+      index: idx + 1,
+      pixelU: Number(p.pixelU),
+      pixelV: Number(p.pixelV),
+      worldXMm: Number(p.worldXMm),
+      worldYMm: Number(p.worldYMm)
+    }));
+    const res = await postJson('/api/vision/calibrate', { points });
+    if (res.accepted && res.calibration) {
+      calPointsDraft = (res.calibration.calibrationPoints || []).map(p => ({ ...p }));
+      renderCalibrationEditor(res.calibration);
+      showToast(`캘리브레이션 행렬 저장 완료! (RMS 잔차 = ${res.calibration.rmsErrorMm.toFixed(5)} mm)`, true);
+    } else {
+      alert(res.message || '캘리브레이션 계산 실패');
+    }
+  }
+
+  async function resetCalibrationToFactory() {
+    const res = await postJson('/api/vision/calibrate/reset', {});
+    if (res.accepted && res.calibration) {
+      calPointsDraft = (res.calibration.calibrationPoints || []).map(p => ({ ...p }));
+      renderCalibrationEditor(res.calibration);
+      showToast('기본 4-Point 텔레센트릭 캘리브레이션 행렬로 초기화되었습니다.', true);
     }
   }
 
@@ -1472,6 +1680,41 @@
           <td><span class="badge-ok">${escapeHtml(n.quality)}</span></td>
         </tr>
       `).join('');
+    }
+
+    // Hardware SDK Native P/Invoke Adapter Cards & EtherCAT CiA-402 Slave Topology
+    const sdkBox = document.getElementById('sdkAdapterCards');
+    if (sdkBox && telemetry.hardwareSdks) {
+      sdkBox.innerHTML = telemetry.hardwareSdks.map(s => `
+        <div class="axis-mini" style="padding:8px 10px;">
+          <div style="display:flex;justify-content:space-between;align-items:center;">
+            <strong>${escapeHtml(s.vendorName)}</strong>
+            <span class="${s.nativeDllDetected ? 'badge-ok' : 'paused-tag'} mono" style="font-size:10px;">${escapeHtml(s.nativeDllName)}: ${s.nativeDllDetected ? 'HW BOUND' : 'SIL EMUL'}</span>
+          </div>
+          <div class="mono" style="font-size:11px;color:#38bdf8;margin-top:4px;">${escapeHtml(s.executionMode)} | WKC ${s.actualWkc}/${s.expectedWkc} | DC ${s.lastDcJitterNs}ns</div>
+          <div class="mono" style="font-size:10.5px;color:#94a3b8;margin-top:3px;word-break:break-all;">${escapeHtml(s.lastApiTrace)}</div>
+        </div>
+      `).join('');
+    }
+
+    const ecBody = document.querySelector('#etherCatSlavesTable tbody');
+    if (ecBody && telemetry.etherCatSlaves) {
+      ecBody.innerHTML = telemetry.etherCatSlaves.map(sl => `
+        <tr>
+          <td class="mono">#${sl.slavePosition}</td>
+          <td><strong>${escapeHtml(sl.modelName)}</strong></td>
+          <td style="font-size:11px;color:#94a3b8;">${escapeHtml(sl.deviceProfile)}</td>
+          <td><span class="${sl.alState.startsWith('OP') ? 'badge-ok' : 'badge-err'} mono">${escapeHtml(sl.alState)}</span></td>
+          <td class="mono">0x${sl.controlWord6040.toString(16).toUpperCase().padStart(4, '0')}</td>
+          <td class="mono">0x${sl.statusWord6041.toString(16).toUpperCase().padStart(4, '0')}</td>
+          <td class="mono" style="color:#4ade80;">${sl.actualPulses6064.toLocaleString()} pls</td>
+        </tr>
+      `).join('');
+    }
+
+    // Live Vision HUD auto-sync
+    if (telemetry.visionLatest) {
+      renderVisionInspectionRecord(telemetry.visionLatest, telemetry.visionStats);
     }
 
     // Oscilloscope Freeze button indicator

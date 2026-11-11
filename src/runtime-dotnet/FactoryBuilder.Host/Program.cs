@@ -6,6 +6,7 @@ using FactoryBuilder.Core.Hal;
 using FactoryBuilder.Core.Management;
 using FactoryBuilder.Core.Models;
 using FactoryBuilder.Core.PackMl;
+using FactoryBuilder.Core.Vision;
 using FactoryBuilder.Sequencer;
 using FactoryBuilder.Sequencer.Testing;
 using Microsoft.Extensions.FileProviders;
@@ -143,9 +144,18 @@ object BuildTelemetrySnapshot()
             breakpoints = u.Breakpoints
         }),
         drivers = controller.Drivers.GetDriverSnapshots(),
+        hardwareSdks = controller.Drivers.GetHardwareSdkDiagnostics(),
+        etherCatSlaves = controller.Drivers.GetEtherCatSlaves(),
         opcUaNodes = controller.Drivers.GetOpcUaNodes(),
         secsGemTraces = controller.Drivers.GetSecsGemTraces().Take(25),
         stepTimings = controller.GetAllStepTimings(),
+        visionLatest = controller.Vision.LatestRecord,
+        visionStats = new
+        {
+            total = controller.Vision.TotalInspected,
+            pass = controller.Vision.PassCount,
+            ng = controller.Vision.NgCount
+        },
         faults = controller.Simulator.Faults,
         activeAlarms = ctx.Alarms.ActiveAlarms,
         recentLogs = controller.RecentLogs.Take(35),
@@ -312,6 +322,102 @@ app.MapPost("/api/snapshots/restore", (HttpRequest req, SnapshotRestoreDto dto) 
 });
 
 app.MapGet("/api/drivers/opcua/nodes", () => Results.Json(controller.Drivers.GetOpcUaNodes(), EquipmentProject.JsonOptions));
+
+app.MapGet("/api/drivers/hardware-sdk", () => Results.Json(new
+{
+    sdks = controller.Drivers.GetHardwareSdkDiagnostics(),
+    etherCatSlaves = controller.Drivers.GetEtherCatSlaves()
+}, EquipmentProject.JsonOptions));
+
+app.MapGet("/api/vision/state", () =>
+{
+    var eqId = controller.Context.Project.Equipment.Id;
+    return Results.Json(new
+    {
+        calibration = controller.Vision.ActiveCalibration,
+        latest = controller.Vision.LatestRecord,
+        history = controller.Vision.GetRecentRecords(20),
+        archivedNg = controller.Vision.ListArchivedNgRecords(eqId, 24),
+        stats = new
+        {
+            total = controller.Vision.TotalInspected,
+            pass = controller.Vision.PassCount,
+            ng = controller.Vision.NgCount
+        }
+    }, EquipmentProject.JsonOptions);
+});
+
+app.MapGet("/api/vision/latest.bmp", (HttpContext ctx) =>
+{
+    ctx.Response.Headers.CacheControl = "no-store, no-cache";
+    var bmp = controller.Vision.GetLatestBmpBytes();
+    return bmp.Length > 0 ? Results.File(bmp, "image/bmp") : Results.NotFound();
+});
+
+app.MapGet("/api/vision/archive/{fileName}", (string fileName) =>
+{
+    var eqId = controller.Context.Project.Equipment.Id;
+    var bmp = controller.Vision.ReadArchivedBmp(eqId, fileName);
+    return bmp is not null ? Results.File(bmp, "image/bmp") : Results.NotFound();
+});
+
+app.MapPost("/api/vision/inspect", (VisionTriggerDto dto) =>
+{
+    var eqId = controller.Context.Project.Equipment.Id;
+    var tol = controller.Context.Recipes.GetParam("VisionToleranceMm", 0.150);
+    var rec = controller.Vision.RunInspection(
+        eqId,
+        dto.TriggerSource ?? "ManualStudioTrigger",
+        toleranceMm: tol,
+        shiftPxU: dto.ShiftPxU,
+        shiftPxV: dto.ShiftPxV,
+        angleDeg: dto.AngleDeg,
+        injectSurfaceDefect: dto.InjectDefect,
+        occludeFiducial: dto.OccludeFiducial,
+        archiveAlways: dto.ArchiveAlways);
+
+    controller.LogEvent("Vision", $"[{rec.InspectionId}] {rec.VerdictCode}: {rec.VerdictDetail} ({rec.ProcessingTimeMs:F2}ms)");
+    if (!rec.Passed)
+    {
+        controller.AuditStore.Append("VisionNg", rec.InspectionId, $"{rec.VerdictCode}: {rec.VerdictDetail} (Saved: {rec.ArchivedBmpFileName ?? "N/A"})");
+    }
+    return Results.Json(new { accepted = true, record = rec }, EquipmentProject.JsonOptions);
+});
+
+app.MapPost("/api/vision/calibrate", (HttpRequest req, VisionCalibrateDto dto) =>
+{
+    if (CheckRoleGuard(req, UserRole.Engineer, "VisionCalibrate") is { } denied) return denied;
+    if (dto.Points is null || dto.Points.Count < 3)
+    {
+        return Results.BadRequest(new { accepted = false, message = "최소 3개 이상의 비일직선(Non-collinear) 픽셀↔모션 좌표 쌍이 필요합니다." });
+    }
+
+    try
+    {
+        var eqId = controller.Context.Project.Equipment.Id;
+        var solved = controller.Vision.Recalibrate(eqId, dto.Points);
+        controller.AuditStore.Append(
+            "VisionCalibrated",
+            eqId,
+            $"Solved {dto.Points.Count}-Point Hand-Eye Matrix: Scale=({solved.ScaleUmPerPxX:F2}, {solved.ScaleUmPerPxY:F2}) um/px, Rot={solved.CameraRotationDeg:F3} deg, RMS={solved.RmsErrorMm:F5} mm");
+        controller.LogEvent("Vision", $"Hand-Eye Calibration updated (RMS={solved.RmsErrorMm:F5}mm, Rot={solved.CameraRotationDeg:F3}deg).");
+        return Results.Json(new { accepted = true, calibration = solved }, EquipmentProject.JsonOptions);
+    }
+    catch (Exception ex)
+    {
+        return Results.BadRequest(new { accepted = false, message = ex.Message });
+    }
+});
+
+app.MapPost("/api/vision/calibrate/reset", (HttpRequest req) =>
+{
+    if (CheckRoleGuard(req, UserRole.Engineer, "VisionCalibrateReset") is { } denied) return denied;
+    var eqId = controller.Context.Project.Equipment.Id;
+    var def = VisionCalibrationMatrix.CreateDefault(eqId);
+    var solved = controller.Vision.Recalibrate(eqId, def.CalibrationPoints);
+    controller.AuditStore.Append("VisionCalibrateReset", eqId, "Reset Hand-Eye calibration matrix to factory 4-point telecentric baseline.");
+    return Results.Json(new { accepted = true, calibration = solved }, EquipmentProject.JsonOptions);
+});
 
 app.MapGet("/api/trace/oscilloscope", (int? samples) =>
 {
@@ -535,3 +641,12 @@ public sealed record SnapshotCreateDto(string? Label);
 public sealed record SnapshotDiffDto(string SnapshotId, EquipmentProject? CandidateProject);
 public sealed record SnapshotRestoreDto(string SnapshotId);
 public sealed record TraceFreezeDto(bool Frozen, bool Clear = false);
+public sealed record VisionTriggerDto(
+    string? TriggerSource,
+    double? ShiftPxU,
+    double? ShiftPxV,
+    double? AngleDeg,
+    bool InjectDefect = false,
+    bool OccludeFiducial = false,
+    bool ArchiveAlways = false);
+public sealed record VisionCalibrateDto(List<CalibrationPointPair> Points);

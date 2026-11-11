@@ -4,6 +4,7 @@
   let twin3d = null;
   let currentRole = 'Operator';
   let authToken = '';
+  let lastHmiVisionId = '';
 
   async function init() {
     const canvas = document.getElementById('hmiTwin3d');
@@ -217,6 +218,26 @@
         <div class="mono" style="color:#94a3b8;font-size:11px;margin-top:4px;">경과: ${u.stepElapsedMs}ms | 완료: ${u.completedCycles}회</div>
       </div>
     `).join('');
+
+    if (telemetry.visionLatest) {
+      const v = telemetry.visionLatest;
+      const stv = telemetry.visionStats || { total: 1, pass: 1, ng: 0 };
+      const yPct = ((stv.pass / Math.max(1, stv.total)) * 100).toFixed(1);
+      const vdEl = document.getElementById('hmiVisionVerdict');
+      if (vdEl) {
+        vdEl.textContent = `[${v.inspectionId}] ${v.passed ? '✅ VISION PASS' : '🚨 VISION NG'} — ${v.verdictCode}`;
+        vdEl.style.color = v.passed ? '#4ade80' : '#f87171';
+      }
+      const offEl = document.getElementById('hmiVisionOffsets');
+      if (offEl) offEl.textContent = `ΔX: ${v.offsetDxMm.toFixed(3)}mm | ΔY: ${v.offsetDyMm.toFixed(3)}mm | Δθ: ${v.offsetDThetaDeg.toFixed(2)}°`;
+      const yldEl = document.getElementById('hmiVisionYield');
+      if (yldEl) yldEl.textContent = `ZNCC ${(Math.min(v.primaryScore, v.secondaryScore) * 100).toFixed(1)}% | 수율 ${yPct}% (OK ${stv.pass} / NG ${stv.ng})`;
+      if (v.inspectionId !== lastHmiVisionId) {
+        lastHmiVisionId = v.inspectionId;
+        const img = document.getElementById('hmiVisionImg');
+        if (img) img.src = `/api/vision/latest.bmp?id=${encodeURIComponent(v.inspectionId)}&t=${Date.now()}`;
+      }
+    }
   }
 
   async function apiPost(url, body) {

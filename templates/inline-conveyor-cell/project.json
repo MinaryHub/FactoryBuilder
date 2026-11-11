@@ -1,5 +1,5 @@
 {
-  "schemaVersion": "1.3.0",
+  "schemaVersion": "1.4.0",
   "equipment": {
     "id": "BatteryInline_Cell02",
     "name": "이차전지 모듈 인라인 컨베이어 & 로봇 조립 셀 #02",
@@ -8,6 +8,15 @@
     "sequenceScanCycleMs": 10
   },
   "fieldDrivers": [
+    {
+      "id": "DRV_ETHERCAT_ROBOT",
+      "name": "스태킹 로봇 다축 서보 링 (EtherCAT Master CoE CiA-402)",
+      "protocol": "EtherCatMaster",
+      "endpoint": "192.168.20.50.1.1:851",
+      "enabled": true,
+      "useLoopbackSimulation": true,
+      "pollIntervalMs": 10
+    },
     {
       "id": "DRV_MELSEC_MAIN",
       "name": "라인 마스터 PLC (Mitsubishi MELSEC QnA-3E)",

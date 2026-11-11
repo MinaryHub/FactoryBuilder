@@ -5,6 +5,7 @@ using System.Security.Cryptography;
 using System.Text;
 using FactoryBuilder.Core.Devices;
 using FactoryBuilder.Core.Safety;
+using FactoryBuilder.Core.Vision;
 using FactoryBuilder.SimEngine;
 using Microsoft.CodeAnalysis;
 using Microsoft.CodeAnalysis.CSharp;
@@ -22,21 +23,49 @@ public sealed class ScriptExecutionContext
     private readonly EquipmentRuntimeContext _ctx;
     private readonly VirtualPlantSimulator? _sim;
     private readonly Action<string>? _logger;
+    private readonly VisionPipelineService? _vision;
 
     public ScriptExecutionContext(
         EquipmentRuntimeContext ctx,
         VirtualPlantSimulator? sim,
-        Action<string>? logger = null)
+        Action<string>? logger = null,
+        VisionPipelineService? vision = null)
     {
         _ctx = ctx;
         _sim = sim;
         _logger = logger;
+        _vision = vision;
     }
 
     public IReadOnlyDictionary<string, ServoAxisDevice> Axes => _ctx.Axes;
     public IReadOnlyDictionary<string, DoubleActingCylinderDevice> Cylinders => _ctx.Cylinders;
     public IReadOnlyDictionary<string, VacuumPadDevice> Vacuums => _ctx.Vacuums;
     public bool IsVisionNgInjected => _sim?.Faults.ForceVisionAlignNg == true;
+
+    public VisionInspectionRecord CaptureAndAlignFiducial(double toleranceMm = 0.150)
+    {
+        var ng = IsVisionNgInjected;
+        if (_vision is not null)
+        {
+            return _vision.RunInspection(
+                _ctx.Project.Equipment.Id,
+                "SeqAutoAlign",
+                toleranceMm: toleranceMm,
+                shiftPxU: ng ? 24.5 : null,
+                shiftPxV: ng ? -18.0 : null,
+                angleDeg: ng ? 2.15 : null,
+                injectSurfaceDefect: ng);
+        }
+
+        // Fallback if invoked in minimal unit test without VisionPipelineService
+        var dx = ng ? 0.305 : 0.018;
+        return new VisionInspectionRecord(
+            "VIS-FALLBACK", DateTime.UtcNow, _ctx.Project.Equipment.Id, "SeqAutoAlign",
+            Passed: !ng && dx <= toleranceMm,
+            ng ? "NG_OFFSET_OUT_OF_TOL" : "OK_ALIGNED",
+            $"Fallback dx={dx:F3}mm",
+            76, 90, 0.98, 164, 90, 0.98, 120, 90, 0.0, dx, 0.0, 0.0, dx, toleranceMm, 0, 85.0, 0.5, null);
+    }
 
     public double GetRecipe(string key, double fallback = 0.0) => _ctx.Recipes.GetParam(key, fallback);
     public bool ReadDi(string symbol) => _ctx.ReadIoBit(symbol);
@@ -151,6 +180,7 @@ public sealed class RoslynScriptCompiler : IDisposable
             using System.Collections.Generic;
             using System.Linq;
             using FactoryBuilder.Core.Devices;
+            using FactoryBuilder.Core.Vision;
             using FactoryBuilder.Sequencer.Scripting;
 
             namespace FactoryBuilder.DynamicScriptHost;

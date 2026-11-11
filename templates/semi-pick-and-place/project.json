@@ -1,5 +1,5 @@
 {
-  "schemaVersion": "1.3.0",
+  "schemaVersion": "1.4.0",
   "equipment": {
     "id": "DieBonder_Cell01",
     "name": "3-유닛 병렬 비전 얼라인 다이본더 #01",
@@ -19,9 +19,27 @@
     },
     {
       "id": "DRV_MOTION_AXL",
-      "name": "다축 서보 모션 컨트롤러 (Ajin AXL / EtherCAT SDK Adapter)",
-      "protocol": "MotionBoardSdk",
-      "endpoint": "AXL://Board0/Ring0",
+      "name": "다축 서보 모션 보드 (Ajinextek AXL.dll P/Invoke)",
+      "protocol": "AjinAxl",
+      "endpoint": "AXL://Board0/IRQ7",
+      "enabled": true,
+      "useLoopbackSimulation": true,
+      "pollIntervalMs": 10
+    },
+    {
+      "id": "DRV_ACS_GANTRY",
+      "name": "초정밀 스테이지 모션 (ACS SPiiPlus ACSCL_x64.dll)",
+      "protocol": "AcsMotion",
+      "endpoint": "10.0.0.100:701",
+      "enabled": true,
+      "useLoopbackSimulation": true,
+      "pollIntervalMs": 10
+    },
+    {
+      "id": "DRV_ETHERCAT_MASTER",
+      "name": "실시간 서보·I/O 필드버스 (EtherCAT Master / TwinCAT ADS)",
+      "protocol": "EtherCatMaster",
+      "endpoint": "192.168.10.50.1.1:851",
       "enabled": true,
       "useLoopbackSimulation": true,
       "pollIntervalMs": 10
@@ -702,7 +720,7 @@
             "command": "InvokeCustomHook",
             "target": "RoslynDynamicScript",
             "argument": "VisionToleranceMm",
-            "scriptPreview": "// Live Roslyn C# Script — Edit & Compile directly in Studio!\nctx.WriteDo(\"DO_VisionTrigger\", true);\ndouble tol = ctx.GetRecipe(\"VisionToleranceMm\", 0.15);\ndouble measuredDx = ctx.IsVisionNgInjected ? 0.42 : 0.03;\nctx.WriteDo(\"DO_VisionTrigger\", false);\n\nif (Math.Abs(measuredDx) > tol)\n{\n    return ScriptResult.Alarm(3001, $\"Vision dx={measuredDx:F3}mm > tol={tol:F3}mm\");\n}\n\nvar move = ctx.Axes[\"Axis_Theta\"].MoveNamed(\"Pos_Aligned\");\nif (!move.Accepted)\n{\n    return ScriptResult.Alarm(move.AlarmCode ?? 3001, move.Message);\n}\nreturn ScriptResult.Ok($\"Roslyn Vision Aligned dx={measuredDx:F3}mm\");"
+            "scriptPreview": "// Live Roslyn C# Script — ZNCC Sub-Pixel Fiducial & 3-Point Hand-Eye Calibration!\nctx.WriteDo(\"DO_VisionTrigger\", true);\ndouble tol = ctx.GetRecipe(\"VisionToleranceMm\", 0.15);\nvar vis = ctx.CaptureAndAlignFiducial(tol);\nctx.WriteDo(\"DO_VisionTrigger\", false);\n\nif (!vis.Passed)\n{\n    return ScriptResult.Alarm(3001, $\"[{vis.VerdictCode}] {vis.VerdictDetail}\");\n}\n\nvar move = ctx.Axes[\"Axis_Theta\"].MoveNamed(\"Pos_Aligned\");\nif (!move.Accepted)\n{\n    return ScriptResult.Alarm(move.AlarmCode ?? 3001, move.Message);\n}\nreturn ScriptResult.Ok($\"ZNCC={vis.PrimaryScore:F2} Aligned dX={vis.OffsetDxMm:+0.000;-0.000}mm, dT={vis.OffsetDThetaDeg:+0.00;-0.00}deg\");"
           },
           "timeoutMs": 2000,
           "timeoutAlarmCode": 3001,
