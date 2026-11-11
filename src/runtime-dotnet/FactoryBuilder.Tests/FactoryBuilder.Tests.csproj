@@ -8,6 +8,7 @@
   <ItemGroup>
     <ProjectReference Include="..\FactoryBuilder.Core\FactoryBuilder.Core.csproj" />
     <ProjectReference Include="..\FactoryBuilder.SimEngine\FactoryBuilder.SimEngine.csproj" />
+    <ProjectReference Include="..\FactoryBuilder.Drivers\FactoryBuilder.Drivers.csproj" />
     <ProjectReference Include="..\FactoryBuilder.Sequencer\FactoryBuilder.Sequencer.csproj" />
     <ProjectReference Include="..\FactoryBuilder.Codegen\FactoryBuilder.Codegen.csproj" />
   </ItemGroup>

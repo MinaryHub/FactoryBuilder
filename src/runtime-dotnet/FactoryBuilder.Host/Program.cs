@@ -18,9 +18,9 @@ var app = builder.Build();
 app.UseCors();
 app.UseWebSockets();
 
-// Resolve workspace root & sample project path
 var repoRoot = FindRepoRoot(AppContext.BaseDirectory) ?? Directory.GetCurrentDirectory();
 var projectPath = Path.Combine(repoRoot, "templates", "semi-pick-and-place", "project.json");
+var auditDataDir = Path.Combine(repoRoot, "data");
 var studioStaticDir = Path.Combine(repoRoot, "src", "studio-app", "public");
 
 if (Directory.Exists(studioStaticDir))
@@ -32,9 +32,8 @@ if (Directory.Exists(studioStaticDir))
 
 var initialProject = EquipmentProject.LoadFromFile(projectPath);
 var halBus = NativeRustProcessImageBus.CreatePreferred();
-using var controller = new EquipmentController(initialProject, halBus);
+using var controller = new EquipmentController(initialProject, halBus, auditDataDir);
 
-// Deterministic cyclic runtime background loop (10ms tick)
 using var loopCts = new CancellationTokenSource();
 var runtimeLoop = Task.Run(async () =>
 {
@@ -58,9 +57,12 @@ object BuildTelemetrySnapshot()
         scanCount = ctx.Bus.ScanCount,
         estopLatched = ctx.Bus.IsEStopLatched,
         packMlState = controller.PackMl.CurrentState.ToString(),
+        singleStepMode = controller.SingleStepMode,
+        productionCount = controller.ProductionCount,
         activeRecipeId = ctx.Recipes.ActiveRecipe.Id,
         activeRecipeName = ctx.Recipes.ActiveRecipe.Name,
         recipeParams = ctx.Recipes.ActiveRecipe.Parameters,
+        handshakeSignals = ctx.GetSignalSnapshots(),
         diMask,
         doMask,
         ioStates = ctx.Project.IoPoints.Select(io => new
@@ -92,15 +94,22 @@ object BuildTelemetrySnapshot()
         units = controller.Units.Select(u => new
         {
             u.UnitId,
+            u.UnitName,
             u.ActiveStateId,
             u.ActiveStateName,
             u.StepElapsedMs,
             u.CompletedCycles,
-            u.LastCycleTimeMs
+            u.LastCycleTimeMs,
+            u.HasCycleCompleteNode,
+            u.IsStepPaused,
+            breakpoints = u.Breakpoints
         }),
+        drivers = controller.Drivers.GetDriverSnapshots(),
+        secsGemTraces = controller.Drivers.GetSecsGemTraces().Take(25),
         faults = controller.Simulator.Faults,
         activeAlarms = ctx.Alarms.ActiveAlarms,
-        recentLogs = controller.RecentLogs.Take(25)
+        recentLogs = controller.RecentLogs.Take(35),
+        auditRecords = controller.AuditStore.RecentRecords.Take(35)
     };
 }
 
@@ -114,18 +123,35 @@ app.MapPut("/api/project", async (HttpRequest req) =>
     var report = ProjectValidatorAndCodegen.ValidateAndGenerate(updated);
     if (!report.IsValid)
     {
-        return Results.BadRequest(new { accepted = false, message = "Static validation failed.", report });
+        var errMsg = string.Join(" | ", report.Issues.Where(i => i.Severity == "Error").Select(i => i.Message));
+        return Results.BadRequest(new { accepted = false, message = $"정적 검증 실패: {errMsg}", report });
     }
 
     updated.SaveToFile(projectPath);
     controller.ReloadProject(updated);
-    return Results.Json(new { accepted = true, message = "Project validated, saved, and hot-reloaded.", report }, EquipmentProject.JsonOptions);
+    return Results.Json(new { accepted = true, message = "프로젝트 정적 검증 완료, 파일 저장 및 런타임 핫리로드 성공!", report }, EquipmentProject.JsonOptions);
 });
 
 app.MapPost("/api/codegen/preview", () =>
 {
     var report = ProjectValidatorAndCodegen.ValidateAndGenerate(controller.Context.Project);
     return Results.Json(report, EquipmentProject.JsonOptions);
+});
+
+app.MapPost("/api/script/compile", (ScriptCompileRequestDto dto) =>
+{
+    var report = controller.ScriptCompiler.VerifyOnly(dto.ScriptCode ?? "");
+    return Results.Json(report, EquipmentProject.JsonOptions);
+});
+
+app.MapPost("/api/drivers/secsgem", (SecsGemTriggerDto dto) =>
+{
+    var ok = controller.Drivers.TriggerManualGemMessage(
+        dto.MessageKind,
+        controller.Context.Recipes.ActiveRecipe.Id,
+        controller.PackMl.CurrentState.ToString(),
+        controller.ProductionCount);
+    return Results.Json(new { accepted = ok, message = ok ? $"SECS/GEM {dto.MessageKind} transmitted." : "SECS/GEM driver unavailable." });
 });
 
 app.MapGet("/api/status", () => Results.Json(BuildTelemetrySnapshot(), EquipmentProject.JsonOptions));
@@ -163,11 +189,46 @@ app.MapPost("/api/command/manual", (ManualCommandDto dto) =>
     return Results.Json(res, EquipmentProject.JsonOptions);
 });
 
+app.MapPost("/api/command/signal", (SignalToggleDto dto) =>
+{
+    var ok = controller.Context.WriteSignal(dto.SignalId, dto.Value);
+    if (ok) controller.LogEvent("Signal", $"Handshake signal '{dto.SignalId}' manually set to {dto.Value}");
+    return Results.Json(new { accepted = ok, message = ok ? $"{dto.SignalId} = {dto.Value}" : "Signal not found." });
+});
+
 app.MapPost("/api/command/recipe", (RecipeSelectDto dto) =>
 {
     var ok = controller.Context.Recipes.SelectRecipe(dto.RecipeId);
-    if (ok) controller.LogEvent("Recipe", $"Switched active recipe to '{dto.RecipeId}'.");
+    if (ok)
+    {
+        controller.AuditStore.Append("RecipeSelected", dto.RecipeId, $"Switched active process recipe to '{dto.RecipeId}'.");
+        controller.LogEvent("Recipe", $"Switched active recipe to '{dto.RecipeId}'.");
+    }
     return Results.Json(new { accepted = ok, message = ok ? $"Active recipe: {dto.RecipeId}" : "Recipe not found." });
+});
+
+app.MapPost("/api/debug/mode", (DebugModeDto dto) =>
+{
+    controller.SetSingleStepMode(dto.SingleStep);
+    return Results.Json(new { accepted = true, singleStepMode = controller.SingleStepMode });
+});
+
+app.MapPost("/api/debug/step", (DebugStepDto dto) =>
+{
+    controller.StepNext(dto.UnitId);
+    return Results.Json(new { accepted = true });
+});
+
+app.MapPost("/api/debug/breakpoint", (BreakpointDto dto) =>
+{
+    var added = controller.ToggleBreakpoint(dto.UnitId, dto.StateId);
+    return Results.Json(new { accepted = true, breakpointActive = added });
+});
+
+app.MapGet("/api/audit/export.csv", () =>
+{
+    var csv = controller.AuditStore.ExportCsv();
+    return Results.File(Encoding.UTF8.GetBytes(csv), "text/csv; charset=utf-8", "equipment_audit_history.csv");
 });
 
 app.MapPost("/api/sim/fault", (FaultToggleDto dto) =>
@@ -195,7 +256,7 @@ app.Map("/ws/telemetry", async context =>
     }
 
     using var ws = await context.WebSockets.AcceptWebSocketAsync();
-    using var timer = new PeriodicTimer(TimeSpan.FromMilliseconds(50)); // 20Hz live telemetry stream
+    using var timer = new PeriodicTimer(TimeSpan.FromMilliseconds(50));
     while (ws.State == WebSocketState.Open && await timer.WaitForNextTickAsync(context.RequestAborted))
     {
         var json = JsonSerializer.Serialize(BuildTelemetrySnapshot(), EquipmentProject.JsonOptions);
@@ -227,5 +288,11 @@ static string? FindRepoRoot(string startDir)
 
 public sealed record PackMlCommandDto(string Command);
 public sealed record ManualCommandDto(string Kind, string Target, string Argument);
+public sealed record SignalToggleDto(string SignalId, bool Value);
 public sealed record RecipeSelectDto(string RecipeId);
+public sealed record DebugModeDto(bool SingleStep);
+public sealed record DebugStepDto(string? UnitId);
+public sealed record BreakpointDto(string UnitId, string StateId);
 public sealed record FaultToggleDto(string FaultName, bool Enabled);
+public sealed record ScriptCompileRequestDto(string ScriptCode);
+public sealed record SecsGemTriggerDto(string MessageKind);

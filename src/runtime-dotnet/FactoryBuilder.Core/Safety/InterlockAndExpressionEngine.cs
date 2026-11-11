@@ -6,13 +6,19 @@ using FactoryBuilder.Core.Models;
 
 namespace FactoryBuilder.Core.Safety;
 
+public sealed record HandshakeSignalSnapshot(string Id, string Description, bool Value);
+
 public sealed class EquipmentRuntimeContext
 {
+    private readonly Dictionary<string, bool> _signalStates = new(StringComparer.OrdinalIgnoreCase);
+    private readonly Lock _signalSync = new();
+
     public EquipmentProject Project { get; }
     public IProcessImageBus Bus { get; }
     public AlarmManager Alarms { get; }
     public RecipeManager Recipes { get; }
 
+    public IReadOnlyDictionary<string, HandshakeSignalSpec> SignalsBySymbol { get; }
     public IReadOnlyDictionary<string, IoPointSpec> IoBySymbol { get; }
     public IReadOnlyDictionary<string, ServoAxisDevice> Axes { get; }
     public IReadOnlyDictionary<string, DoubleActingCylinderDevice> Cylinders { get; }
@@ -25,6 +31,7 @@ public sealed class EquipmentRuntimeContext
         Bus = bus;
         Alarms = new AlarmManager(project.Alarms);
         Recipes = new RecipeManager(project.Recipes);
+        SignalsBySymbol = project.HandshakeSignals.ToDictionary(s => s.Id, StringComparer.OrdinalIgnoreCase);
         IoBySymbol = project.IoPoints.ToDictionary(io => io.Id, StringComparer.OrdinalIgnoreCase);
 
         Interlocks = new InterlockEngine(this);
@@ -53,6 +60,7 @@ public sealed class EquipmentRuntimeContext
         Vacuums = vacs;
 
         InitializeDefaultIo();
+        ResetSignalsToDefault();
     }
 
     public void InitializeDefaultIo()
@@ -62,6 +70,46 @@ public sealed class EquipmentRuntimeContext
             var isHigh = io.DefaultSimValue >= 0.5;
             if (io.Direction == "DI") Bus.WriteDi(io.Channel, isHigh);
             else if (io.Direction == "DO") Bus.WriteDo(io.Channel, isHigh);
+        }
+    }
+
+    public void ResetSignalsToDefault()
+    {
+        lock (_signalSync)
+        {
+            _signalStates.Clear();
+            foreach (var sig in Project.HandshakeSignals)
+            {
+                _signalStates[sig.Id] = sig.InitialValue;
+            }
+        }
+    }
+
+    public bool ReadSignal(string id)
+    {
+        lock (_signalSync)
+        {
+            return _signalStates.GetValueOrDefault(id, false);
+        }
+    }
+
+    public bool WriteSignal(string id, bool value)
+    {
+        lock (_signalSync)
+        {
+            if (!SignalsBySymbol.ContainsKey(id)) return false;
+            _signalStates[id] = value;
+            return true;
+        }
+    }
+
+    public IReadOnlyList<HandshakeSignalSnapshot> GetSignalSnapshots()
+    {
+        lock (_signalSync)
+        {
+            return Project.HandshakeSignals
+                .Select(s => new HandshakeSignalSnapshot(s.Id, s.Description, _signalStates.GetValueOrDefault(s.Id, s.InitialValue)))
+                .ToList();
         }
     }
 
@@ -81,9 +129,6 @@ public sealed class InterlockEngine
         _ctx = ctx;
     }
 
-    /// <summary>
-    /// L2 Command Gatekeeper: Prevents unsafe axis/device commands before actuation.
-    /// </summary>
     public CommandResult CheckCommandAllowed(string targetId, string operation)
     {
         foreach (var rule in _ctx.Project.Interlocks)
@@ -105,10 +150,6 @@ public sealed class InterlockEngine
         return CommandResult.Ok();
     }
 
-    /// <summary>
-    /// L1 Cyclic Watchdog: Evaluates master safety & active motion interlocks every fast scan cycle.
-    /// Returns tripped emergency interlocks if any.
-    /// </summary>
     public InterlockSpec? EvaluateCyclicSafetyWatchdog()
     {
         foreach (var rule in _ctx.Project.Interlocks)
@@ -126,7 +167,6 @@ public sealed class InterlockEngine
                      _ctx.Axes.TryGetValue(rule.TargetDeviceOrAxis, out var axis) &&
                      axis.IsBusy)
             {
-                // Mid-motion safety violation check!
                 if (!EquipmentExpressionEvaluator.EvaluateBoolean(rule.GuardExpression, _ctx))
                 {
                     axis.Stop();
@@ -149,14 +189,12 @@ public static class EquipmentExpressionEvaluator
     {
         if (string.IsNullOrWhiteSpace(expression)) return true;
 
-        // Support OR ('||')
         var orParts = expression.Split("||", StringSplitOptions.TrimEntries | StringSplitOptions.RemoveEmptyEntries);
         if (orParts.Length > 1)
         {
             return orParts.Any(p => EvaluateBoolean(p, ctx, stepDwellCompleted, customHookCompleted));
         }
 
-        // Support AND ('&&')
         var andParts = expression.Split("&&", StringSplitOptions.TrimEntries | StringSplitOptions.RemoveEmptyEntries);
         if (andParts.Length > 1)
         {
@@ -174,7 +212,6 @@ public static class EquipmentExpressionEvaluator
         if (atom.Equals("StepDwellCompleted", StringComparison.OrdinalIgnoreCase)) return stepDwellCompleted;
         if (atom.Equals("CustomHookCompleted", StringComparison.OrdinalIgnoreCase)) return customHookCompleted;
 
-        // Axis_X.InPos(Pos_PickTray)
         var inPosIdx = atom.IndexOf(".InPos(", StringComparison.OrdinalIgnoreCase);
         if (inPosIdx > 0 && atom.EndsWith(')'))
         {
@@ -183,7 +220,6 @@ public static class EquipmentExpressionEvaluator
             return ctx.Axes.TryGetValue(axisId, out var axis) && axis.IsInNamedPosition(posId);
         }
 
-        // Cyl_StageClamp.IsFwd / IsBwd
         if (atom.EndsWith(".IsFwd", StringComparison.OrdinalIgnoreCase))
         {
             var cylId = atom[..^6].Trim();
@@ -195,14 +231,12 @@ public static class EquipmentExpressionEvaluator
             return ctx.Cylinders.TryGetValue(cylId, out var cyl) && cyl.IsBwd;
         }
 
-        // Vac_HeadNozzle.IsVacuumOk
         if (atom.EndsWith(".IsVacuumOk", StringComparison.OrdinalIgnoreCase))
         {
             var vacId = atom[..^11].Trim();
             return ctx.Vacuums.TryGetValue(vacId, out var vac) && vac.IsVacuumOk;
         }
 
-        // Numeric / equality comparisons: <=, >=, ==, !=, <, >
         ReadOnlySpan<string> ops = ["<=", ">=", "==", "!=", "<", ">"];
         foreach (var op in ops)
         {
@@ -224,7 +258,15 @@ public static class EquipmentExpressionEvaluator
             }
         }
 
-        // Direct boolean IO symbol
+        if (atom.StartsWith("Signal.", StringComparison.OrdinalIgnoreCase))
+        {
+            return ctx.ReadSignal(atom[7..].Trim());
+        }
+        if (ctx.SignalsBySymbol.ContainsKey(atom))
+        {
+            return ctx.ReadSignal(atom);
+        }
+
         return ctx.ReadIoBit(atom);
     }
 
@@ -244,6 +286,16 @@ public static class EquipmentExpressionEvaluator
         if (token.StartsWith("Recipe.", StringComparison.OrdinalIgnoreCase))
         {
             return ctx.Recipes.GetParam(token[7..].Trim());
+        }
+
+        if (token.StartsWith("Signal.", StringComparison.OrdinalIgnoreCase))
+        {
+            return ctx.ReadSignal(token[7..].Trim()) ? 1.0 : 0.0;
+        }
+
+        if (ctx.SignalsBySymbol.ContainsKey(token))
+        {
+            return ctx.ReadSignal(token) ? 1.0 : 0.0;
         }
 
         if (ctx.IoBySymbol.ContainsKey(token))

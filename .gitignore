@@ -25,6 +25,7 @@ TestResults/
 *.sqlite
 *.sqlite-wal
 *.sqlite-shm
+data/
 
 # OS
 .DS_Store

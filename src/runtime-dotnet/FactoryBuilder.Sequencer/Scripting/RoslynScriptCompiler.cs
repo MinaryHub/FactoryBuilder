@@ -1,0 +1,230 @@
+using System.Collections.Concurrent;
+using System.Diagnostics;
+using System.Runtime.Loader;
+using System.Security.Cryptography;
+using System.Text;
+using FactoryBuilder.Core.Devices;
+using FactoryBuilder.Core.Safety;
+using FactoryBuilder.SimEngine;
+using Microsoft.CodeAnalysis;
+using Microsoft.CodeAnalysis.CSharp;
+
+namespace FactoryBuilder.Sequencer.Scripting;
+
+public sealed record ScriptResult(bool Succeeded, int? AlarmCode, string Message)
+{
+    public static ScriptResult Ok(string message = "OK") => new(true, null, message);
+    public static ScriptResult Alarm(int alarmCode, string message) => new(false, alarmCode, message);
+}
+
+public sealed class ScriptExecutionContext
+{
+    private readonly EquipmentRuntimeContext _ctx;
+    private readonly VirtualPlantSimulator? _sim;
+    private readonly Action<string>? _logger;
+
+    public ScriptExecutionContext(
+        EquipmentRuntimeContext ctx,
+        VirtualPlantSimulator? sim,
+        Action<string>? logger = null)
+    {
+        _ctx = ctx;
+        _sim = sim;
+        _logger = logger;
+    }
+
+    public IReadOnlyDictionary<string, ServoAxisDevice> Axes => _ctx.Axes;
+    public IReadOnlyDictionary<string, DoubleActingCylinderDevice> Cylinders => _ctx.Cylinders;
+    public IReadOnlyDictionary<string, VacuumPadDevice> Vacuums => _ctx.Vacuums;
+    public bool IsVisionNgInjected => _sim?.Faults.ForceVisionAlignNg == true;
+
+    public double GetRecipe(string key, double fallback = 0.0) => _ctx.Recipes.GetParam(key, fallback);
+    public bool ReadDi(string symbol) => _ctx.ReadIoBit(symbol);
+
+    public bool WriteDo(string symbol, bool value)
+    {
+        if (!_ctx.IoBySymbol.TryGetValue(symbol, out var spec) || spec.Direction != "DO") return false;
+        return _ctx.Bus.WriteDo(spec.Channel, value);
+    }
+
+    public bool ReadSignal(string signalId) => _ctx.ReadSignal(signalId);
+    public bool WriteSignal(string signalId, bool value) => _ctx.WriteSignal(signalId, value);
+    public void Log(string message) => _logger?.Invoke(message);
+}
+
+public interface ICompiledStepScript
+{
+    ScriptResult Execute(ScriptExecutionContext ctx);
+}
+
+public sealed record ScriptDiagnosticItem(
+    string Severity,
+    string Code,
+    int Line,
+    int Column,
+    string Message);
+
+public sealed record ScriptCompileReport(
+    bool Succeeded,
+    double CompileTimeMs,
+    IReadOnlyList<ScriptDiagnosticItem> Diagnostics);
+
+public sealed class RoslynScriptCompiler : IDisposable
+{
+    private static readonly Lazy<IReadOnlyList<MetadataReference>> PlatformReferences = new(BuildMetadataReferences);
+
+    private readonly ConcurrentDictionary<string, ICompiledStepScript> _cache = new();
+    private AssemblyLoadContext _loadContext = new("FactoryBuilderDynamicScripts", isCollectible: true);
+    private readonly Lock _sync = new();
+
+    public ScriptCompileReport VerifyOnly(string scriptBody)
+    {
+        var sw = Stopwatch.StartNew();
+        using var peStream = new MemoryStream();
+        var compilation = CreateCompilation(scriptBody);
+        var emitResult = compilation.Emit(peStream);
+        sw.Stop();
+
+        var diags = ExtractDiagnostics(emitResult.Diagnostics);
+        return new ScriptCompileReport(emitResult.Success, Math.Round(sw.Elapsed.TotalMilliseconds, 2), diags);
+    }
+
+    public (ICompiledStepScript? Script, ScriptCompileReport Report) GetOrCompile(string scriptBody)
+    {
+        var hash = Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(scriptBody)));
+        if (_cache.TryGetValue(hash, out var cached))
+        {
+            return (cached, new ScriptCompileReport(true, 0.0, []));
+        }
+
+        lock (_sync)
+        {
+            if (_cache.TryGetValue(hash, out cached))
+            {
+                return (cached, new ScriptCompileReport(true, 0.0, []));
+            }
+
+            var sw = Stopwatch.StartNew();
+            using var peStream = new MemoryStream();
+            var compilation = CreateCompilation(scriptBody);
+            var emitResult = compilation.Emit(peStream);
+            sw.Stop();
+
+            var diags = ExtractDiagnostics(emitResult.Diagnostics);
+            var report = new ScriptCompileReport(emitResult.Success, Math.Round(sw.Elapsed.TotalMilliseconds, 2), diags);
+            if (!emitResult.Success)
+            {
+                return (null, report);
+            }
+
+            peStream.Position = 0;
+            var asm = _loadContext.LoadFromStream(peStream);
+            var scriptType = asm.GetType("FactoryBuilder.DynamicScriptHost.UserStepScriptImpl")
+                             ?? throw new InvalidOperationException("Generated script type not found.");
+            var instance = (ICompiledStepScript)Activator.CreateInstance(scriptType)!;
+            _cache[hash] = instance;
+            return (instance, report);
+        }
+    }
+
+    public void ResetAndUnloadCache()
+    {
+        lock (_sync)
+        {
+            _cache.Clear();
+            var oldCtx = _loadContext;
+            _loadContext = new AssemblyLoadContext("FactoryBuilderDynamicScripts", isCollectible: true);
+            oldCtx.Unload();
+        }
+    }
+
+    public void Dispose()
+    {
+        _cache.Clear();
+        _loadContext.Unload();
+    }
+
+    private static CSharpCompilation CreateCompilation(string scriptBody)
+    {
+        var wrappedSource = $$"""
+            using System;
+            using System.Collections.Generic;
+            using System.Linq;
+            using FactoryBuilder.Core.Devices;
+            using FactoryBuilder.Sequencer.Scripting;
+
+            namespace FactoryBuilder.DynamicScriptHost;
+
+            public sealed class UserStepScriptImpl : ICompiledStepScript
+            {
+                public ScriptResult Execute(ScriptExecutionContext ctx)
+                {
+            #line 1 "UserStepScript.cs"
+            {{scriptBody}}
+            #line default
+                }
+            }
+            """;
+
+        var syntaxTree = CSharpSyntaxTree.ParseText(
+            wrappedSource,
+            new CSharpParseOptions(LanguageVersion.Latest));
+
+        return CSharpCompilation.Create(
+            assemblyName: $"FB_StepScript_{Guid.NewGuid():N}",
+            syntaxTrees: [syntaxTree],
+            references: PlatformReferences.Value,
+            options: new CSharpCompilationOptions(
+                OutputKind.DynamicallyLinkedLibrary,
+                optimizationLevel: OptimizationLevel.Release));
+    }
+
+    private static List<ScriptDiagnosticItem> ExtractDiagnostics(IEnumerable<Diagnostic> diagnostics)
+    {
+        return diagnostics
+            .Where(d => d.Severity is DiagnosticSeverity.Error or DiagnosticSeverity.Warning)
+            .Select(d =>
+            {
+                var span = d.Location.GetMappedLineSpan();
+                var line = span.StartLinePosition.Line + 1;
+                var col = span.StartLinePosition.Character + 1;
+                return new ScriptDiagnosticItem(
+                    d.Severity.ToString(),
+                    d.Id,
+                    line,
+                    col,
+                    d.GetMessage());
+            })
+            .ToList();
+    }
+
+    private static IReadOnlyList<MetadataReference> BuildMetadataReferences()
+    {
+        var refs = new List<MetadataReference>();
+        var trustedPaths = (AppContext.GetData("TRUSTED_PLATFORM_ASSEMBLIES") as string)?
+            .Split(Path.PathSeparator, StringSplitOptions.RemoveEmptyEntries) ?? [];
+
+        var neededPrefixes = new[]
+        {
+            "System.Private.CoreLib",
+            "System.Runtime",
+            "System.Console",
+            "System.Collections",
+            "System.Linq",
+            "netstandard"
+        };
+
+        foreach (var path in trustedPaths)
+        {
+            var fileName = Path.GetFileNameWithoutExtension(path);
+            if (neededPrefixes.Any(p => fileName.StartsWith(p, StringComparison.OrdinalIgnoreCase)))
+            {
+                refs.Add(MetadataReference.CreateFromFile(path));
+            }
+        }
+
+        refs.Add(MetadataReference.CreateFromFile(typeof(EquipmentRuntimeContext).Assembly.Location));
+        refs.Add(MetadataReference.CreateFromFile(typeof(RoslynScriptCompiler).Assembly.Location));
+        return refs;
+    }
+}

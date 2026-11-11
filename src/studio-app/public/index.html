@@ -3,7 +3,7 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>FactoryBuilder Studio — Equipment Control IDE &amp; Digital Twin</title>
+  <title>FactoryBuilder Studio v0.2 — Multi-Unit Authoring IDE &amp; Digital Twin</title>
   <link rel="stylesheet" href="/styles.css" />
 </head>
 <body>
@@ -11,7 +11,7 @@
     <div class="brand-block">
       <div class="brand-logo">FB</div>
       <div>
-        <div class="brand-title">FactoryBuilder Studio <span class="version-tag">v0.1 MVP</span></div>
+        <div class="brand-title">FactoryBuilder Studio <span class="version-tag">v0.3 Phase 3</span></div>
         <div class="brand-sub" id="equipTitle">Loading Equipment Project...</div>
       </div>
     </div>
@@ -22,8 +22,8 @@
         <span class="metric-val" id="halBackendBadge">Connecting...</span>
       </div>
       <div class="metric-chip">
-        <span class="metric-label">SCAN COUNT</span>
-        <span class="metric-val mono" id="scanCountVal">0</span>
+        <span class="metric-label">LOT COUNT</span>
+        <span class="metric-val mono" id="lotCountVal">0 / 0 pcs</span>
       </div>
       <div class="metric-chip">
         <span class="metric-label">E-STOP</span>
@@ -42,8 +42,9 @@
       <button class="btn btn-hold" data-packml="Hold">HOLD</button>
       <button class="btn btn-unhold" data-packml="Unhold">UNHOLD</button>
       <button class="btn btn-stop" data-packml="Stop">STOP</button>
-      <button class="btn btn-abort" data-packml="Abort">EMO / ABORT</button>
+      <button class="btn btn-abort" data-packml="Abort">EMO</button>
       <button class="btn btn-clear" data-packml="Clear">CLEAR</button>
+      <button class="btn btn-save" id="globalSaveBtn" title="정적 검증 후 project.json 저장 및 핫리로드 (Ctrl+S)">저장 &amp; 핫리로드</button>
     </div>
   </header>
 
@@ -56,53 +57,69 @@
   </div>
 
   <nav class="tabbar">
-    <button class="tab-btn active" data-tab="tab-twin">1. 시각적 FSM 시퀀스 &amp; 디지털 트윈 (SIL)</button>
-    <button class="tab-btn" data-tab="tab-hal">2. 하드웨어·티칭·인터락 구성 빌더</button>
+    <button class="tab-btn active" data-tab="tab-twin">1. 다중 유닛 FSM 저작 &amp; 스텝 디버거</button>
+    <button class="tab-btn" data-tab="tab-hal">2. 하드웨어·티칭·인터락·레시피 빌더</button>
     <button class="tab-btn" data-tab="tab-codegen">3. C# Partial Class 코드 생성기 (*.g.cs)</button>
-    <button class="tab-btn" data-tab="tab-logs">4. 알람 상세 &amp; 이벤트 트레이스</button>
+    <button class="tab-btn" data-tab="tab-drivers">4. 필드 드라이버 &amp; SECS/GEM 관제</button>
+    <button class="tab-btn" data-tab="tab-logs">5. 영구 감사(Audit) 이력 &amp; 이벤트 로그</button>
     <div class="tabbar-right">
+      <span id="dirtyIndicator" class="dirty-badge hidden">● 미저장 변경사항 있음</span>
       <span id="wsStatusDot" class="ws-dot offline"></span>
       <span id="wsStatusText" class="ws-text">Disconnected</span>
     </div>
   </nav>
 
   <main class="workspace">
-    <!-- TAB 1: Visual FSM & Live Digital Twin -->
+    <!-- TAB 1: Multi-Unit Visual FSM Authoring, Step Debugger & Digital Twin -->
     <section id="tab-twin" class="tab-panel active">
       <div class="split-grid">
         <div class="card fsm-panel">
-          <div class="card-header">
-            <div>
-              <h2>유닛 상태 머신 (FSM / SFC) 라이브 캔버스</h2>
-              <span class="subtext" id="unitProgressText">Unit: BondHeadUnit | Cycle: 0 pcs</span>
+          <!-- Parallel Units Live Strip -->
+          <div class="unit-strip-bar">
+            <div class="unit-cards" id="unitSelectorStrip"></div>
+            <button class="btn btn-sm" id="addUnitBtn">+ 유닛 추가</button>
+          </div>
+
+          <!-- Authoring & Step Debugger Toolbar -->
+          <div class="canvas-toolbar">
+            <div class="toolbar-group">
+              <button class="btn btn-sm" id="addStateBtn">+ 상태 노드 추가</button>
+              <button class="btn btn-sm" id="connectEdgeBtn">전이선 연결 모드: OFF</button>
+              <button class="btn btn-sm" id="toggleBpBtn">● 브레이크포인트 토글</button>
+              <button class="btn btn-sm btn-danger-outline" id="deleteStateBtn">선택 노드 삭제</button>
             </div>
-            <button class="btn btn-sm" id="saveProjectBtn">프로젝트 저장 &amp; 핫리로드</button>
+            <div class="toolbar-group debug-group">
+              <button class="btn btn-sm" id="toggleStepModeBtn">디버그: 연속 실행</button>
+              <button class="btn btn-sm btn-unhold" id="stepUnitBtn">▶ 현재 유닛 1스텝</button>
+              <button class="btn btn-sm btn-reset" id="stepAllBtn">▶▶ 전체 1스텝</button>
+            </div>
           </div>
+
           <div class="fsm-canvas-wrap">
-            <svg id="fsmSvg" viewBox="0 0 1120 660" preserveAspectRatio="xMidYMid meet"></svg>
+            <svg id="fsmSvg" viewBox="0 0 1120 680" preserveAspectRatio="xMidYMid meet"></svg>
           </div>
-          <div class="node-inspector" id="nodeInspector">
-            <div class="inspector-title">노드를 클릭하면 액션·전이 조건·C# 스크립트를 검사 및 편집할 수 있습니다.</div>
-          </div>
+
+          <!-- Full Bidirectional Node & Transitions Editor -->
+          <div class="node-inspector" id="nodeInspector"></div>
         </div>
 
         <div class="right-column">
           <div class="card twin-panel">
             <div class="card-header">
               <div>
-                <h2>기구학 디지털 트윈 뷰어 (Process Image SIL)</h2>
-                <span class="subtext">제어 코드 수정 없이 공유메모리 I/O·모션 루프백으로 구동</span>
+                <h2>기구학 디지털 트윈 &amp; 유닛 간 핸드셰이크 버스</h2>
+                <span class="subtext">핸드셰이크 신호 클릭 시 수동 강제 토글 가능 (병렬 유닛 동기화 검증)</span>
               </div>
             </div>
-            <svg id="twinSvg" viewBox="0 0 540 270" class="twin-svg"></svg>
+            <div class="handshake-bar" id="handshakeBar"></div>
+            <svg id="twinSvg" viewBox="0 0 540 245" class="twin-svg"></svg>
             <div class="axis-bars" id="liveAxisReadout"></div>
           </div>
 
           <div class="card fault-panel">
             <div class="card-header">
               <div>
-                <h2>결함 주입 테스트 (Fault Injection / 인터락 검증)</h2>
-                <span class="subtext">운전 중 센서 고장·도어 개방을 강제 주입하여 안전 아키텍처 검증</span>
+                <h2>결함 주입 테스트 (Fault Injection / 안전 검증)</h2>
               </div>
             </div>
             <div class="fault-grid" id="faultGrid">
@@ -116,7 +133,7 @@
               </label>
               <label class="fault-toggle">
                 <input type="checkbox" data-fault="stageClampSensorStuck" />
-                <span>스테이지 클램프 센서 고장/끼임 (Timeout Hold #2001)</span>
+                <span>스테이지 클램프 센서 끼임/고장 (Timeout Hold #2001)</span>
               </label>
               <label class="fault-toggle">
                 <input type="checkbox" data-fault="nozzleVacuumLeak" />
@@ -132,41 +149,51 @@
       </div>
     </section>
 
-    <!-- TAB 2: HAL, Teaching & Interlock Matrix -->
+    <!-- TAB 2: Full Hardware, Teaching, Interlock & Recipe CRUD Builder -->
     <section id="tab-hal" class="tab-panel">
+      <div id="manualFeedbackToast" class="toast hidden" style="margin-bottom:10px;"></div>
       <div class="hal-grid">
         <div class="card">
           <div class="card-header">
             <div>
-              <h2>서보축 티칭 테이블 &amp; 매뉴얼 운전 (L2 인터락 보호)</h2>
-              <span class="subtext">팁: Axis_Z를 Pos_PickDown(42mm)으로 내린 뒤 Axis_X 이동을 누르면 충돌 방지 인터락(#1010)이 즉시 차단합니다.</span>
+              <h2>서보축 티칭 포지션 편집기 &amp; 매뉴얼 운전</h2>
+              <span class="subtext">목표 좌표/속도 수정, 현재 엔코더 위치 티칭(Teach), 신규 포지션 추가 지원</span>
             </div>
           </div>
-          <div id="manualFeedbackToast" class="toast hidden"></div>
           <div id="axesConfigContainer" class="config-scroll"></div>
         </div>
 
         <div class="card">
           <div class="card-header">
-            <h2>복합 공압 디바이스 (실린더·진공) &amp; 실시간 I/O 맵</h2>
+            <div>
+              <h2>복합 디바이스 · 레시피 파라미터 · I/O 접점 구성</h2>
+            </div>
+            <button class="btn btn-sm" id="addIoPointBtn">+ I/O 접점 추가</button>
           </div>
           <div id="devicesManualContainer" class="devices-manual"></div>
+          <div class="recipe-editor-box" id="recipeEditorContainer"></div>
           <div class="io-matrix-grid" id="ioMatrixContainer"></div>
         </div>
 
         <div class="card full-span">
           <div class="card-header">
-            <h2>3중 방어 선언형 인터락 매트릭스 (Safety Interlock Rules)</h2>
+            <div>
+              <h2>3중 방어 선언형 인터락 매트릭스 편집기 (Safety Interlock CRUD)</h2>
+              <span class="subtext">수식 예: Axis_Z.ActualPos &lt;= 5.0, DI_SafetyDoorClosed == 1, HS_StageEmpty == 1</span>
+            </div>
+            <button class="btn btn-sm" id="addInterlockBtn">+ 인터락 규칙 추가</button>
           </div>
           <table class="data-table" id="interlockTable">
             <thead>
               <tr>
                 <th>Interlock ID</th>
+                <th>설명</th>
                 <th>보호 대상</th>
                 <th>차단 동작</th>
                 <th>안전 허용 조건식 (Guard Expression)</th>
                 <th>알람 코드</th>
-                <th>비상 차단(L1 E-Stop)</th>
+                <th>L1 E-Stop</th>
+                <th>관리</th>
               </tr>
             </thead>
             <tbody></tbody>
@@ -181,7 +208,7 @@
         <div class="card-header">
           <div>
             <h2>선언형 설비 모델 정적 검증 &amp; C# Partial Class 생성기</h2>
-            <span class="subtext">블랙박스 런타임 한계를 극복하기 위해 모든 장비 구성을 타입 안전한 C# 코드로 실시간 변환합니다.</span>
+            <span class="subtext">다중 유닛 및 핸드셰이크 신호를 포함한 전체 C# 코드를 실시간 생성합니다.</span>
           </div>
           <button class="btn btn-start btn-sm" id="refreshCodegenBtn">정적 검증 &amp; 코드 재생성</button>
         </div>
@@ -191,20 +218,59 @@
       </div>
     </section>
 
-    <!-- TAB 4: Alarms & Logs -->
+    <!-- TAB 4: Field Drivers & SECS/GEM Console -->
+    <section id="tab-drivers" class="tab-panel">
+      <div class="split-grid">
+        <div class="card">
+          <div class="card-header">
+            <div>
+              <h2>실물 통신 · 모션 필드 드라이버 매니저 (Modbus / MELSEC 3E / Motion SDK / HSMS)</h2>
+              <span class="subtext">Loopback 체크 해제 시 지정된 실제 IP:Port 하드웨어 소켓/보드에 연결합니다.</span>
+            </div>
+            <button class="btn btn-sm" id="addDriverBtn">+ 드라이버 추가</button>
+          </div>
+          <div id="driverCardsContainer" class="driver-cards-list"></div>
+        </div>
+
+        <div class="card">
+          <div class="card-header">
+            <div>
+              <h2>SEMI E5 / E30 / E37 SECS/GEM 실시간 SML 텔레그램 모니터</h2>
+              <span class="subtext">알람(S5F1), PackML 상태 전이 및 Lot 완료(S6F11) 자동 발행 내역</span>
+            </div>
+            <div style="display:flex;gap:5px;">
+              <button class="btn btn-sm" data-gem-test="S1F1">S1F1 전송</button>
+              <button class="btn btn-sm" data-gem-test="S1F13">S1F13 재연결</button>
+              <button class="btn btn-sm btn-reset" data-gem-test="S6F11">S6F11 보고</button>
+            </div>
+          </div>
+          <div class="sml-console" id="secsGemConsole"></div>
+        </div>
+      </div>
+    </section>
+
+    <!-- TAB 5: Persistent Audit Trail & Alarms -->
     <section id="tab-logs" class="tab-panel">
       <div class="split-grid">
         <div class="card">
-          <div class="card-header"><h2>등록 알람 카탈로그 및 조치 가이드</h2></div>
-          <table class="data-table" id="alarmCatalogTable">
-            <thead>
-              <tr><th>코드</th><th>등급</th><th>알람명 / 메시지</th><th>점검 가이드</th></tr>
-            </thead>
-            <tbody></tbody>
-          </table>
+          <div class="card-header">
+            <div>
+              <h2>영구 감사(Audit) &amp; 생산/알람 이력 저장소 (JSONL)</h2>
+              <span class="subtext">런타임 재시작 후에도 유지되는 공정·레시피·알람 감사 기록</span>
+            </div>
+            <a class="btn btn-reset btn-sm" href="/api/audit/export.csv" download="equipment_audit_history.csv" style="text-decoration:none;">CSV 리포트 다운로드</a>
+          </div>
+          <div class="audit-scroll">
+            <table class="data-table" id="auditHistoryTable">
+              <thead>
+                <tr><th>시각</th><th>분류</th><th>대상</th><th>상세 내용</th></tr>
+              </thead>
+              <tbody></tbody>
+            </table>
+          </div>
         </div>
         <div class="card">
-          <div class="card-header"><h2>실시간 런타임 이벤트 트레이스</h2></div>
+          <div class="card-header"><h2>실시간 시퀀스 전이 &amp; 이벤트 콘솔</h2></div>
           <div class="log-console" id="eventLogConsole"></div>
         </div>
       </div>

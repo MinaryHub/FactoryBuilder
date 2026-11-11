@@ -15,6 +15,8 @@ Project("{FAE04EC0-301F-11D3-BF4B-00C04F79EFBC}") = "FactoryBuilder.Host", "Fact
 EndProject
 Project("{FAE04EC0-301F-11D3-BF4B-00C04F79EFBC}") = "FactoryBuilder.Tests", "FactoryBuilder.Tests\FactoryBuilder.Tests.csproj", "{F8FFCCF8-1C96-4406-8DBF-C70BBE747A2F}"
 EndProject
+Project("{FAE04EC0-301F-11D3-BF4B-00C04F79EFBC}") = "FactoryBuilder.Drivers", "FactoryBuilder.Drivers\FactoryBuilder.Drivers.csproj", "{D1E3ECD4-763C-47DB-8062-5C24F539794D}"
+EndProject
 Global
 	GlobalSection(SolutionConfigurationPlatforms) = preSolution
 		Debug|Any CPU = Debug|Any CPU
@@ -97,6 +99,18 @@ Global
 		{F8FFCCF8-1C96-4406-8DBF-C70BBE747A2F}.Release|x64.Build.0 = Release|Any CPU
 		{F8FFCCF8-1C96-4406-8DBF-C70BBE747A2F}.Release|x86.ActiveCfg = Release|Any CPU
 		{F8FFCCF8-1C96-4406-8DBF-C70BBE747A2F}.Release|x86.Build.0 = Release|Any CPU
+		{D1E3ECD4-763C-47DB-8062-5C24F539794D}.Debug|Any CPU.ActiveCfg = Debug|Any CPU
+		{D1E3ECD4-763C-47DB-8062-5C24F539794D}.Debug|Any CPU.Build.0 = Debug|Any CPU
+		{D1E3ECD4-763C-47DB-8062-5C24F539794D}.Debug|x64.ActiveCfg = Debug|Any CPU
+		{D1E3ECD4-763C-47DB-8062-5C24F539794D}.Debug|x64.Build.0 = Debug|Any CPU
+		{D1E3ECD4-763C-47DB-8062-5C24F539794D}.Debug|x86.ActiveCfg = Debug|Any CPU
+		{D1E3ECD4-763C-47DB-8062-5C24F539794D}.Debug|x86.Build.0 = Debug|Any CPU
+		{D1E3ECD4-763C-47DB-8062-5C24F539794D}.Release|Any CPU.ActiveCfg = Release|Any CPU
+		{D1E3ECD4-763C-47DB-8062-5C24F539794D}.Release|Any CPU.Build.0 = Release|Any CPU
+		{D1E3ECD4-763C-47DB-8062-5C24F539794D}.Release|x64.ActiveCfg = Release|Any CPU
+		{D1E3ECD4-763C-47DB-8062-5C24F539794D}.Release|x64.Build.0 = Release|Any CPU
+		{D1E3ECD4-763C-47DB-8062-5C24F539794D}.Release|x86.ActiveCfg = Release|Any CPU
+		{D1E3ECD4-763C-47DB-8062-5C24F539794D}.Release|x86.Build.0 = Release|Any CPU
 	EndGlobalSection
 	GlobalSection(SolutionProperties) = preSolution
 		HideSolutionNode = FALSE

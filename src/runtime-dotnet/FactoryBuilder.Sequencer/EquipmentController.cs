@@ -1,7 +1,10 @@
 using FactoryBuilder.Core.Devices;
+using FactoryBuilder.Core.Management;
 using FactoryBuilder.Core.Models;
 using FactoryBuilder.Core.PackMl;
 using FactoryBuilder.Core.Safety;
+using FactoryBuilder.Drivers;
+using FactoryBuilder.Sequencer.Scripting;
 using FactoryBuilder.SimEngine;
 
 namespace FactoryBuilder.Sequencer;
@@ -18,36 +21,76 @@ public sealed class FsmUnitRunner
     private readonly UnitSpec _spec;
     private readonly EquipmentRuntimeContext _ctx;
     private readonly VirtualPlantSimulator? _sim;
+    private readonly RoslynScriptCompiler _scriptCompiler;
+    private readonly Action<string> _scriptLogger;
     private readonly IReadOnlyDictionary<string, CustomSequenceHook> _hooks;
     private readonly Dictionary<string, FsmStateSpec> _states;
+    private readonly HashSet<string> _breakpoints = new(StringComparer.OrdinalIgnoreCase);
 
     private FsmStateSpec _currentState;
     private bool _entryExecuted;
     private bool _customHookCompleted;
     private double _stepElapsedMs;
     private double _cycleElapsedMs;
+    private bool _stepGateGranted;
 
     public string UnitId => _spec.Id;
+    public string UnitName => _spec.Name;
     public string ActiveStateId => _currentState.Id;
     public string ActiveStateName => _currentState.Name;
     public double StepElapsedMs => Math.Round(_stepElapsedMs, 1);
     public int CompletedCycles { get; private set; }
     public double LastCycleTimeMs { get; private set; }
+    public bool HasCycleCompleteNode { get; }
+    public bool IsStepPaused { get; private set; }
+    public IReadOnlyCollection<string> Breakpoints => _breakpoints;
 
-    public event Action<string, string, string>? StateTransitioned; // (unitId, fromId, toId)
+    public event Action<string, string, string>? StateTransitioned;
 
     public FsmUnitRunner(
         UnitSpec spec,
         EquipmentRuntimeContext ctx,
         VirtualPlantSimulator? sim,
+        RoslynScriptCompiler scriptCompiler,
+        Action<string> scriptLogger,
         IReadOnlyDictionary<string, CustomSequenceHook> hooks)
     {
         _spec = spec;
         _ctx = ctx;
         _sim = sim;
+        _scriptCompiler = scriptCompiler;
+        _scriptLogger = scriptLogger;
         _hooks = hooks;
         _states = spec.States.ToDictionary(s => s.Id, StringComparer.OrdinalIgnoreCase);
         _currentState = _states[spec.InitialStateId];
+        HasCycleCompleteNode = spec.States.Any(s => s.NodeType.Equals("CycleComplete", StringComparison.OrdinalIgnoreCase));
+    }
+
+    public bool ToggleBreakpoint(string stateId)
+    {
+        if (!_states.ContainsKey(stateId)) return false;
+        if (!_breakpoints.Add(stateId))
+        {
+            _breakpoints.Remove(stateId);
+            if (ActiveStateId.Equals(stateId, StringComparison.OrdinalIgnoreCase))
+            {
+                IsStepPaused = false;
+            }
+            return false;
+        }
+        return true;
+    }
+
+    public void GrantSingleStepAdvance()
+    {
+        _stepGateGranted = true;
+        IsStepPaused = false;
+    }
+
+    public void ClearStepPause()
+    {
+        IsStepPaused = false;
+        _stepGateGranted = false;
     }
 
     public void ResetToInitial(bool resetCounters = false)
@@ -57,6 +100,8 @@ public sealed class FsmUnitRunner
         _customHookCompleted = false;
         _stepElapsedMs = 0;
         _cycleElapsedMs = 0;
+        IsStepPaused = false;
+        _stepGateGranted = false;
         if (resetCounters)
         {
             CompletedCycles = 0;
@@ -68,12 +113,10 @@ public sealed class FsmUnitRunner
     {
         _entryExecuted = false;
         _stepElapsedMs = 0;
+        IsStepPaused = false;
     }
 
-    /// <summary>
-    /// Steps the FSM by dtMs. Returns true if an alarm paused/halted execution.
-    /// </summary>
-    public bool Tick(double dtMs, out int? raisedAlarmCode)
+    public bool Tick(double dtMs, bool globalSingleStepMode, out int? raisedAlarmCode)
     {
         raisedAlarmCode = null;
         _cycleElapsedMs += dtMs;
@@ -102,22 +145,29 @@ public sealed class FsmUnitRunner
                 _cycleElapsedMs = 0;
             }
         }
-        else
+        else if (!IsStepPaused)
         {
             _stepElapsedMs += dtMs;
         }
 
-        // Check dwell completion if this state is a recipe dwell
         var dwellTargetMs = _currentState.Action.Command == "DwellRecipeParam"
             ? _ctx.Recipes.GetParam(_currentState.Action.Argument, 50.0)
             : 0.0;
         var dwellDone = _stepElapsedMs >= dwellTargetMs;
 
-        // Evaluate outgoing transitions
         foreach (var tr in _currentState.Transitions)
         {
             if (EquipmentExpressionEvaluator.EvaluateBoolean(tr.Condition, _ctx, dwellDone, _customHookCompleted))
             {
+                var hitBreakpoint = _breakpoints.Contains(_currentState.Id);
+                if ((globalSingleStepMode || hitBreakpoint) && !_stepGateGranted)
+                {
+                    IsStepPaused = true;
+                    return false;
+                }
+
+                _stepGateGranted = false;
+                IsStepPaused = false;
                 var prevId = _currentState.Id;
                 _currentState = _states[tr.ToStateId];
                 _entryExecuted = false;
@@ -128,8 +178,7 @@ public sealed class FsmUnitRunner
             }
         }
 
-        // Evaluate state timeout
-        if (_currentState.TimeoutMs > 0 && _stepElapsedMs >= _currentState.TimeoutMs)
+        if (!IsStepPaused && _currentState.TimeoutMs > 0 && _stepElapsedMs >= _currentState.TimeoutMs)
         {
             var code = _currentState.TimeoutAlarmCode > 0 ? _currentState.TimeoutAlarmCode : 9999;
             _ctx.Alarms.Raise(code, $"{UnitId}.{_currentState.Id}", $"Step timeout ({_currentState.TimeoutMs}ms)");
@@ -148,6 +197,12 @@ public sealed class FsmUnitRunner
             case "DwellRecipeParam":
             case "IncrementCycleCount":
                 return CommandResult.Ok();
+
+            case "SetSignal":
+                var val = action.Argument.Equals("true", StringComparison.OrdinalIgnoreCase) || action.Argument == "1";
+                return _ctx.WriteSignal(action.Target, val)
+                    ? CommandResult.Ok($"Signal {action.Target} = {val}")
+                    : CommandResult.Rejected($"Handshake signal '{action.Target}' is undefined.");
 
             case "MoveAxisNamed":
                 if (!_ctx.Axes.TryGetValue(action.Target, out var axis))
@@ -169,13 +224,49 @@ public sealed class FsmUnitRunner
                     : vac.ReleaseWithBlow();
 
             case "InvokeCustomHook":
-                if (!_hooks.TryGetValue(action.Target, out var hook))
-                    return CommandResult.Rejected($"Custom C# hook '{action.Target}' is not registered.");
-                var res = hook(_ctx, _sim, action.Argument);
-                if (!res.Succeeded)
-                    return CommandResult.Rejected(res.Detail ?? "Custom hook failed", res.AlarmCode);
-                _customHookCompleted = true;
-                return CommandResult.Ok(res.Detail ?? "Hook OK");
+                // Priority 1: Dynamic Roslyn C# Script if ScriptPreview contains executable C# code
+                if (!string.IsNullOrWhiteSpace(action.ScriptPreview) &&
+                    (action.Target.Equals("RoslynDynamicScript", StringComparison.OrdinalIgnoreCase) ||
+                     !_hooks.ContainsKey(action.Target)))
+                {
+                    var (compiled, report) = _scriptCompiler.GetOrCompile(action.ScriptPreview);
+                    if (compiled is null)
+                    {
+                        var firstErr = report.Diagnostics.FirstOrDefault();
+                        var errMsg = firstErr is not null
+                            ? $"Roslyn Error (L{firstErr.Line}:{firstErr.Column}) {firstErr.Code}: {firstErr.Message}"
+                            : "Roslyn compilation failed.";
+                        return CommandResult.Rejected(errMsg, _currentState.TimeoutAlarmCode > 0 ? _currentState.TimeoutAlarmCode : 3001);
+                    }
+
+                    try
+                    {
+                        var execCtx = new ScriptExecutionContext(_ctx, _sim, _scriptLogger);
+                        var scriptRes = compiled.Execute(execCtx);
+                        if (!scriptRes.Succeeded)
+                        {
+                            return CommandResult.Rejected(scriptRes.Message, scriptRes.AlarmCode);
+                        }
+                        _customHookCompleted = true;
+                        return CommandResult.Ok(scriptRes.Message);
+                    }
+                    catch (Exception ex)
+                    {
+                        return CommandResult.Rejected($"Script runtime exception: {ex.Message}", 3001);
+                    }
+                }
+
+                // Priority 2: Pre-registered native C# delegate hook
+                if (_hooks.TryGetValue(action.Target, out var hook))
+                {
+                    var res = hook(_ctx, _sim, action.Argument);
+                    if (!res.Succeeded)
+                        return CommandResult.Rejected(res.Detail ?? "Custom hook failed", res.AlarmCode);
+                    _customHookCompleted = true;
+                    return CommandResult.Ok(res.Detail ?? "Hook OK");
+                }
+
+                return CommandResult.Rejected($"Custom C# hook '{action.Target}' is not registered and no script body was provided.");
 
             default:
                 return CommandResult.Ok();
@@ -193,24 +284,87 @@ public sealed class EquipmentController : IDisposable
 
     public EquipmentRuntimeContext Context { get; private set; }
     public VirtualPlantSimulator Simulator { get; private set; }
+    public RoslynScriptCompiler ScriptCompiler { get; } = new();
+    public FieldDriverManager Drivers { get; }
+    public AuditHistoryStore AuditStore { get; }
     public PackMlStateMachine PackMl { get; } = new();
     public IReadOnlyList<FsmUnitRunner> Units { get; private set; } = [];
     public bool SimulationEnabled { get; set; } = true;
+    public bool SingleStepMode { get; private set; }
 
-    public EquipmentController(EquipmentProject project, FactoryBuilder.Core.Hal.IProcessImageBus bus)
+    public EquipmentController(
+        EquipmentProject project,
+        FactoryBuilder.Core.Hal.IProcessImageBus bus,
+        string? auditStorageDirectory = null)
     {
+        AuditStore = new AuditHistoryStore(auditStorageDirectory);
+        Drivers = new FieldDriverManager(project.FieldDrivers);
         RegisterBuiltInHooks();
         Context = new EquipmentRuntimeContext(project, bus);
         Simulator = new VirtualPlantSimulator(Context);
         RebuildUnits();
 
-        PackMl.StateChanged += (from, to) => LogEvent("PackML", $"State transition: {from} -> {to}");
-        Context.Alarms.AlarmRaised += alm => LogEvent("ALARM", $"[{alm.Code}] {alm.Name}: {alm.Message}");
+        PackMl.StateChanged += (from, to) =>
+        {
+            LogEvent("PackML", $"State transition: {from} -> {to}");
+            Drivers.NotifyPackMlStateChanged(from.ToString(), to.ToString(), Context.Recipes.ActiveRecipe.Id, ProductionCount);
+        };
+        Context.Alarms.AlarmRaised += OnAlarmRaised;
     }
 
     public IReadOnlyList<RuntimeEventLog> RecentLogs
     {
-        get { lock (_sync) return _logs.TakeLast(80).Reverse().ToList(); }
+        get { lock (_sync) return _logs.TakeLast(100).Reverse().ToList(); }
+    }
+
+    public int ProductionCount
+    {
+        get
+        {
+            var countingUnits = Units.Where(u => u.HasCycleCompleteNode).ToList();
+            return countingUnits.Count > 0 ? countingUnits.Min(u => u.CompletedCycles) : 0;
+        }
+    }
+
+    public void SetSingleStepMode(bool enabled)
+    {
+        lock (_sync)
+        {
+            SingleStepMode = enabled;
+            if (!enabled)
+            {
+                foreach (var u in Units) u.ClearStepPause();
+            }
+            LogEvent("Debug", $"Single-Step debug mode {(enabled ? "ENABLED" : "DISABLED")}.");
+        }
+    }
+
+    public void StepNext(string? unitId = null)
+    {
+        lock (_sync)
+        {
+            var targets = string.IsNullOrWhiteSpace(unitId)
+                ? Units
+                : Units.Where(u => u.UnitId.Equals(unitId, StringComparison.OrdinalIgnoreCase));
+
+            foreach (var u in targets)
+            {
+                u.GrantSingleStepAdvance();
+            }
+            LogEvent("Debug", $"Granted single-step advance ({unitId ?? "All Units"}).");
+        }
+    }
+
+    public bool ToggleBreakpoint(string unitId, string stateId)
+    {
+        lock (_sync)
+        {
+            var unit = Units.FirstOrDefault(u => u.UnitId.Equals(unitId, StringComparison.OrdinalIgnoreCase));
+            if (unit is null) return false;
+            var added = unit.ToggleBreakpoint(stateId);
+            LogEvent("Debug", $"Breakpoint {(added ? "SET" : "CLEARED")} on {unitId}.{stateId}");
+            return added;
+        }
     }
 
     public void ReloadProject(EquipmentProject updatedProject)
@@ -219,10 +373,13 @@ public sealed class EquipmentController : IDisposable
         {
             PackMl.TryApplyCommand(PackMlCommand.Stop, out _);
             Context.Bus.ClearEStop();
+            ScriptCompiler.ResetAndUnloadCache();
             Context = new EquipmentRuntimeContext(updatedProject, Context.Bus);
             Simulator = new VirtualPlantSimulator(Context);
-            Context.Alarms.AlarmRaised += alm => LogEvent("ALARM", $"[{alm.Code}] {alm.Name}: {alm.Message}");
+            Drivers.Rebuild(updatedProject.FieldDrivers);
+            Context.Alarms.AlarmRaised += OnAlarmRaised;
             RebuildUnits();
+            AuditStore.Append("ProjectReload", updatedProject.Equipment.Id, $"Hot-reloaded {updatedProject.Units.Count} units, {updatedProject.FieldDrivers.Count} drivers.");
             LogEvent("System", $"Reloaded equipment project '{updatedProject.Equipment.Id}'.");
         }
     }
@@ -233,7 +390,6 @@ public sealed class EquipmentController : IDisposable
         {
             if (cmd == PackMlCommand.Start)
             {
-                // Pre-start master safety check
                 var guard = Context.Interlocks.CheckCommandAllowed("*", "SystemExecute");
                 if (!guard.Accepted) return guard;
             }
@@ -259,7 +415,9 @@ public sealed class EquipmentController : IDisposable
                 Simulator.StepPhysics(dtMs / 1000.0);
             }
 
-            // Always run L1 Safety Watchdog when active
+            // Cyclic Fieldbus / PLC / Motion / SECS-GEM Driver Poll
+            Drivers.StepDrivers(Context, dtMs);
+
             if (PackMl.CurrentState is PackMlState.Execute or PackMlState.Starting or PackMlState.Unholding)
             {
                 var tripped = Context.Interlocks.EvaluateCyclicSafetyWatchdog();
@@ -283,7 +441,7 @@ public sealed class EquipmentController : IDisposable
             {
                 foreach (var unit in Units)
                 {
-                    var haltedByAlarm = unit.Tick(dtMs, out _);
+                    var haltedByAlarm = unit.Tick(dtMs, SingleStepMode, out _);
                     if (haltedByAlarm)
                     {
                         if (Context.Alarms.HasCriticalAbort)
@@ -299,13 +457,16 @@ public sealed class EquipmentController : IDisposable
                     }
                 }
 
-                // Check Lot Target completion
                 var targetLot = (int)Context.Recipes.GetParam("TargetLotQuantity", 0);
-                if (targetLot > 0 && Units.Count > 0 && Units.All(u => u.CompletedCycles >= targetLot))
+                var countingUnits = Units.Where(u => u.HasCycleCompleteNode).ToList();
+                if (targetLot > 0 && countingUnits.Count > 0 && countingUnits.All(u => u.CompletedCycles >= targetLot))
                 {
                     SetTowerLampGreen(false);
                     PackMl.NotifyLotCompleted();
-                    LogEvent("Lot", $"Target Lot Quantity ({targetLot} pcs) completed!");
+                    Drivers.NotifyLotCompleted(Context.Recipes.ActiveRecipe.Id, targetLot);
+                    var summary = $"Completed {targetLot} pcs under recipe '{Context.Recipes.ActiveRecipe.Id}'.";
+                    AuditStore.Append("LotCompleted", Context.Recipes.ActiveRecipe.Id, summary);
+                    LogEvent("Lot", summary);
                 }
             }
         }
@@ -321,6 +482,7 @@ public sealed class EquipmentController : IDisposable
                     Context.Bus.ClearEStop();
                 }
                 Context.Alarms.ClearAll();
+                Context.ResetSignalsToDefault();
                 foreach (var axis in Context.Axes.Values)
                 {
                     axis.HomeImmediate(0.0);
@@ -338,31 +500,31 @@ public sealed class EquipmentController : IDisposable
                     unit.ResetToInitial(resetCounters: true);
                 }
                 SetTowerLampGreen(false);
-                PackMl.CompleteTransientState(); // -> Idle
+                PackMl.CompleteTransientState();
                 break;
 
             case PackMlState.Starting:
                 SetTowerLampGreen(true);
-                PackMl.CompleteTransientState(); // -> Execute
+                PackMl.CompleteTransientState();
                 break;
 
             case PackMlState.Holding:
                 foreach (var axis in Context.Axes.Values) axis.Stop();
                 SetTowerLampGreen(false);
-                PackMl.CompleteTransientState(); // -> Held
+                PackMl.CompleteTransientState();
                 break;
 
             case PackMlState.Unholding:
                 Context.Alarms.ClearAll();
                 foreach (var unit in Units) unit.ReenterCurrentState();
                 SetTowerLampGreen(true);
-                PackMl.CompleteTransientState(); // -> Execute
+                PackMl.CompleteTransientState();
                 break;
 
             case PackMlState.Aborting:
                 Context.Bus.TripEStop();
                 SetTowerLampGreen(false);
-                PackMl.CompleteTransientState(); // -> Aborted
+                PackMl.CompleteTransientState();
                 break;
 
             case PackMlState.Clearing:
@@ -371,9 +533,16 @@ public sealed class EquipmentController : IDisposable
                     Context.Bus.ClearEStop();
                 }
                 Context.Alarms.ClearAll();
-                PackMl.CompleteTransientState(); // -> Stopped
+                PackMl.CompleteTransientState();
                 break;
         }
+    }
+
+    private void OnAlarmRaised(ActiveAlarmEntry alm)
+    {
+        Drivers.NotifyAlarmRaised(alm);
+        AuditStore.Append("AlarmRaised", $"#{alm.Code} {alm.Name}", $"{alm.Severity}: {alm.Message} ({alm.SourceContext})");
+        LogEvent("ALARM", $"[{alm.Code}] {alm.Name}: {alm.Message}");
     }
 
     private void RebuildUnits()
@@ -381,7 +550,13 @@ public sealed class EquipmentController : IDisposable
         var runners = new List<FsmUnitRunner>();
         foreach (var u in Context.Project.Units)
         {
-            var runner = new FsmUnitRunner(u, Context, Simulator, _customHooks);
+            var runner = new FsmUnitRunner(
+                u,
+                Context,
+                Simulator,
+                ScriptCompiler,
+                msg => LogEvent($"Script:{u.Id}", msg),
+                _customHooks);
             runner.StateTransitioned += (unitId, from, to) =>
                 LogEvent($"Seq:{unitId}", $"{from} -> {to}");
             runners.Add(runner);
@@ -443,6 +618,8 @@ public sealed class EquipmentController : IDisposable
 
     public void Dispose()
     {
+        Drivers.Dispose();
+        ScriptCompiler.Dispose();
         Context.Bus.Dispose();
     }
 }

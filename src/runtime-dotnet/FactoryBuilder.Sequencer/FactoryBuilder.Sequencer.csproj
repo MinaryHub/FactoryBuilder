@@ -7,5 +7,16 @@
   <ItemGroup>
     <ProjectReference Include="..\FactoryBuilder.Core\FactoryBuilder.Core.csproj" />
     <ProjectReference Include="..\FactoryBuilder.SimEngine\FactoryBuilder.SimEngine.csproj" />
+    <ProjectReference Include="..\FactoryBuilder.Drivers\FactoryBuilder.Drivers.csproj" />
+  </ItemGroup>
+  <ItemGroup>
+    <Reference Include="Microsoft.CodeAnalysis">
+      <HintPath>$(MSBuildBinPath)\Roslyn\bincore\Microsoft.CodeAnalysis.dll</HintPath>
+      <Private>true</Private>
+    </Reference>
+    <Reference Include="Microsoft.CodeAnalysis.CSharp">
+      <HintPath>$(MSBuildBinPath)\Roslyn\bincore\Microsoft.CodeAnalysis.CSharp.dll</HintPath>
+      <Private>true</Private>
+    </Reference>
   </ItemGroup>
 </Project>

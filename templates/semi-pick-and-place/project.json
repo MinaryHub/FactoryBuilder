@@ -1,12 +1,55 @@
 {
-  "schemaVersion": "1.0.0",
+  "schemaVersion": "1.2.0",
   "equipment": {
     "id": "DieBonder_Cell01",
-    "name": "정밀 비전 얼라인 픽앤플레이스 본더 #01",
+    "name": "3-유닛 병렬 비전 얼라인 다이본더 #01",
     "domain": "Semiconductor",
     "fastScanCycleMs": 2,
     "sequenceScanCycleMs": 10
   },
+  "fieldDrivers": [
+    {
+      "id": "DRV_SECSGEM_HOST",
+      "name": "상위 MES / EAP SECS/GEM (SEMI E37 HSMS)",
+      "protocol": "SecsGemHsms",
+      "endpoint": "127.0.0.1:5000",
+      "enabled": true,
+      "useLoopbackSimulation": true,
+      "pollIntervalMs": 100
+    },
+    {
+      "id": "DRV_MOTION_AXL",
+      "name": "다축 서보 모션 컨트롤러 (Ajin AXL / EtherCAT SDK Adapter)",
+      "protocol": "MotionBoardSdk",
+      "endpoint": "AXL://Board0/Ring0",
+      "enabled": true,
+      "useLoopbackSimulation": true,
+      "pollIntervalMs": 10
+    },
+    {
+      "id": "DRV_MELSEC_PLC",
+      "name": "인라인 물류 PLC 링크 (Mitsubishi MELSEC QnA-3E Binary)",
+      "protocol": "MelsecMc3E",
+      "endpoint": "192.168.10.20:5002",
+      "enabled": true,
+      "useLoopbackSimulation": true,
+      "pollIntervalMs": 50
+    },
+    {
+      "id": "DRV_MODBUS_IO",
+      "name": "원격 공압 밸브 아일랜드 (Modbus TCP Master FC02/FC0F)",
+      "protocol": "ModbusTcp",
+      "endpoint": "192.168.10.30:502",
+      "enabled": true,
+      "useLoopbackSimulation": true,
+      "pollIntervalMs": 50
+    }
+  ],
+  "handshakeSignals": [
+    { "id": "HS_PartReady", "description": "Loader -> BondHead: 공급 트레이 픽업 포켓 자재 준비 완료", "initialValue": false },
+    { "id": "HS_StageEmpty", "description": "Unloader -> BondHead: 본딩 스테이지 비어 있음 (기판 안착 가능)", "initialValue": true },
+    { "id": "HS_StageBonded", "description": "BondHead -> Unloader: 다이 합착 완료 (언로딩 배출 요청)", "initialValue": false }
+  ],
   "ioPoints": [
     { "id": "DI_EmoOk", "direction": "DI", "channel": 0, "description": "비상정지(EMO) B접점 정상 신호", "defaultSimValue": 1 },
     { "id": "DI_SafetyDoorClosed", "direction": "DI", "channel": 1, "description": "전면 안전 도어 닫힘 감지", "defaultSimValue": 1 },
@@ -218,8 +261,10 @@
       "id": "RCP_QFN_8x8_STD",
       "name": "표준 QFN 8x8mm 고속 본딩 레시피",
       "parameters": {
+        "TrayIndexDwellMs": 40,
         "PickDwellMs": 60,
         "BondPressDwellMs": 100,
+        "UnloadTransferMs": 50,
         "VisionToleranceMm": 0.15,
         "TargetLotQuantity": 5
       }
@@ -228,8 +273,10 @@
       "id": "RCP_WLCSP_ULTRA_THIN",
       "name": "초박형 WLCSP 저충격 정밀 레시피",
       "parameters": {
+        "TrayIndexDwellMs": 60,
         "PickDwellMs": 120,
         "BondPressDwellMs": 220,
+        "UnloadTransferMs": 80,
         "VisionToleranceMm": 0.05,
         "TargetLotQuantity": 10
       }
@@ -239,25 +286,25 @@
     {
       "id": "BondHeadUnit",
       "name": "메인 픽앤플레이스 본딩 헤드 유닛",
-      "initialStateId": "S00_WaitReady",
+      "initialStateId": "S00_WaitHandshake",
       "states": [
         {
-          "id": "S00_WaitReady",
-          "name": "자재 감지 및 안전높이 확인",
+          "id": "S00_WaitHandshake",
+          "name": "로더 자재 & 스테이지 공석 대기",
           "nodeType": "Initial",
-          "position": { "x": 60, "y": 80 },
+          "position": { "x": 50, "y": 60 },
           "action": { "command": "MoveAxisNamed", "target": "Axis_Z", "argument": "Pos_SafeUp" },
-          "timeoutMs": 3000,
+          "timeoutMs": 5000,
           "timeoutAlarmCode": 1010,
           "transitions": [
-            { "toStateId": "S10_ClampStage", "condition": "Axis_Z.InPos(Pos_SafeUp) && DI_InTrayPartExist == 1", "label": "자재 준비 완료" }
+            { "toStateId": "S10_ClampStage", "condition": "Axis_Z.InPos(Pos_SafeUp) && HS_PartReady == 1 && HS_StageEmpty == 1", "label": "핸드셰이크 준비됨" }
           ]
         },
         {
           "id": "S10_ClampStage",
           "name": "본딩 스테이지 기판 클램핑",
           "nodeType": "Action",
-          "position": { "x": 320, "y": 80 },
+          "position": { "x": 310, "y": 60 },
           "action": { "command": "CylinderActuate", "target": "Cyl_StageClamp", "argument": "Fwd" },
           "timeoutMs": 1500,
           "timeoutAlarmCode": 2001,
@@ -269,7 +316,7 @@
           "id": "S20_MovePickX",
           "name": "트레이 픽업 위치 X축 이동",
           "nodeType": "Action",
-          "position": { "x": 580, "y": 80 },
+          "position": { "x": 570, "y": 60 },
           "action": { "command": "MoveAxisNamed", "target": "Axis_X", "argument": "Pos_PickTray" },
           "timeoutMs": 3000,
           "timeoutAlarmCode": 1010,
@@ -281,7 +328,7 @@
           "id": "S30_PickDownZ",
           "name": "픽업 Z축 하강",
           "nodeType": "Action",
-          "position": { "x": 840, "y": 80 },
+          "position": { "x": 830, "y": 60 },
           "action": { "command": "MoveAxisNamed", "target": "Axis_Z", "argument": "Pos_PickDown" },
           "timeoutMs": 2500,
           "timeoutAlarmCode": 1010,
@@ -293,7 +340,7 @@
           "id": "S40_VacuumSuction",
           "name": "노즐 진공 흡착 ON",
           "nodeType": "Action",
-          "position": { "x": 840, "y": 230 },
+          "position": { "x": 830, "y": 210 },
           "action": { "command": "VacuumActuate", "target": "Vac_HeadNozzle", "argument": "Suction" },
           "timeoutMs": 1000,
           "timeoutAlarmCode": 2003,
@@ -303,9 +350,9 @@
         },
         {
           "id": "S45_PickDwell",
-          "name": "흡착 안정화 대기 (레시피)",
+          "name": "흡착 안정화 대기",
           "nodeType": "Wait",
-          "position": { "x": 580, "y": 230 },
+          "position": { "x": 570, "y": 210 },
           "action": { "command": "DwellRecipeParam", "target": "Recipe", "argument": "PickDwellMs" },
           "timeoutMs": 2000,
           "transitions": [
@@ -316,19 +363,30 @@
           "id": "S50_PickUpZ",
           "name": "픽업 후 Z축 안전 상승",
           "nodeType": "Action",
-          "position": { "x": 320, "y": 230 },
+          "position": { "x": 310, "y": 210 },
           "action": { "command": "MoveAxisNamed", "target": "Axis_Z", "argument": "Pos_SafeUp" },
           "timeoutMs": 2500,
           "timeoutAlarmCode": 1010,
           "transitions": [
-            { "toStateId": "S60_MoveVisionX", "condition": "Axis_Z.InPos(Pos_SafeUp)", "label": "Z 안전높이 복귀" }
+            { "toStateId": "S55_AckLoaderPick", "condition": "Axis_Z.InPos(Pos_SafeUp)", "label": "Z 안전높이 복귀" }
+          ]
+        },
+        {
+          "id": "S55_AckLoaderPick",
+          "name": "로더 픽업완료 통보 (병렬 인덱싱 개시)",
+          "nodeType": "Action",
+          "position": { "x": 50, "y": 210 },
+          "action": { "command": "SetSignal", "target": "HS_PartReady", "argument": "false" },
+          "timeoutMs": 1000,
+          "transitions": [
+            { "toStateId": "S60_MoveVisionX", "condition": "HS_PartReady == 0", "label": "로더 해제됨" }
           ]
         },
         {
           "id": "S60_MoveVisionX",
           "name": "하부 비전 카메라 X축 이동",
           "nodeType": "Action",
-          "position": { "x": 60, "y": 230 },
+          "position": { "x": 50, "y": 360 },
           "action": { "command": "MoveAxisNamed", "target": "Axis_X", "argument": "Pos_BottomVision" },
           "timeoutMs": 3000,
           "timeoutAlarmCode": 1010,
@@ -338,14 +396,14 @@
         },
         {
           "id": "S70_VisionAlignScript",
-          "name": "비전 촬상 및 ΔX·Δθ 보정 스크립트",
+          "name": "비전 촬상 및 ΔX·Δθ 보정 (Roslyn C#)",
           "nodeType": "CustomScript",
-          "position": { "x": 60, "y": 390 },
+          "position": { "x": 310, "y": 360 },
           "action": {
             "command": "InvokeCustomHook",
-            "target": "VisionAlignCorrection",
+            "target": "RoslynDynamicScript",
             "argument": "VisionToleranceMm",
-            "scriptPreview": "// C# Custom Hook: Trigger camera, verify offset <= Recipe.VisionToleranceMm, rotate Axis_Theta\nvar offset = VisionSim.CaptureDieOffset();\nif (Math.Abs(offset.DxMm) > ctx.Recipe[\"VisionToleranceMm\"])\n    return HookResult.RaiseAlarm(3001);\nctx.Axes[\"Axis_Theta\"].MoveNamed(\"Pos_Aligned\");\nreturn HookResult.Completed();"
+            "scriptPreview": "// Live Roslyn C# Script — Edit & Compile directly in Studio!\nctx.WriteDo(\"DO_VisionTrigger\", true);\ndouble tol = ctx.GetRecipe(\"VisionToleranceMm\", 0.15);\ndouble measuredDx = ctx.IsVisionNgInjected ? 0.42 : 0.03;\nctx.WriteDo(\"DO_VisionTrigger\", false);\n\nif (Math.Abs(measuredDx) > tol)\n{\n    return ScriptResult.Alarm(3001, $\"Vision dx={measuredDx:F3}mm > tol={tol:F3}mm\");\n}\n\nvar move = ctx.Axes[\"Axis_Theta\"].MoveNamed(\"Pos_Aligned\");\nif (!move.Accepted)\n{\n    return ScriptResult.Alarm(move.AlarmCode ?? 3001, move.Message);\n}\nreturn ScriptResult.Ok($\"Roslyn Vision Aligned dx={measuredDx:F3}mm\");"
           },
           "timeoutMs": 2000,
           "timeoutAlarmCode": 3001,
@@ -357,7 +415,7 @@
           "id": "S80_MoveBondX",
           "name": "본딩 스테이지 X축 이동",
           "nodeType": "Action",
-          "position": { "x": 320, "y": 390 },
+          "position": { "x": 570, "y": 360 },
           "action": { "command": "MoveAxisNamed", "target": "Axis_X", "argument": "Pos_BondStage" },
           "timeoutMs": 3000,
           "timeoutAlarmCode": 1010,
@@ -369,7 +427,7 @@
           "id": "S90_BondDownZ",
           "name": "본딩 합착 Z축 하강",
           "nodeType": "Action",
-          "position": { "x": 580, "y": 390 },
+          "position": { "x": 830, "y": 360 },
           "action": { "command": "MoveAxisNamed", "target": "Axis_Z", "argument": "Pos_BondDown" },
           "timeoutMs": 2500,
           "timeoutAlarmCode": 1010,
@@ -381,7 +439,7 @@
           "id": "S95_BondDwell",
           "name": "본딩 가압 유지 (레시피)",
           "nodeType": "Wait",
-          "position": { "x": 840, "y": 390 },
+          "position": { "x": 830, "y": 510 },
           "action": { "command": "DwellRecipeParam", "target": "Recipe", "argument": "BondPressDwellMs" },
           "timeoutMs": 2000,
           "transitions": [
@@ -390,9 +448,9 @@
         },
         {
           "id": "S100_ReleaseVacuum",
-          "name": "진공 파기(Blow) 및 언클램프",
+          "name": "진공 파기(Blow) 해제",
           "nodeType": "Action",
-          "position": { "x": 840, "y": 540 },
+          "position": { "x": 570, "y": 510 },
           "action": { "command": "VacuumActuate", "target": "Vac_HeadNozzle", "argument": "Release" },
           "timeoutMs": 1000,
           "timeoutAlarmCode": 2003,
@@ -402,26 +460,139 @@
         },
         {
           "id": "S110_ReturnSafeZ",
-          "name": "본딩 완료 후 Z축 안전 복귀",
+          "name": "본딩 후 Z축 안전 상승",
           "nodeType": "Action",
-          "position": { "x": 580, "y": 540 },
+          "position": { "x": 310, "y": 510 },
           "action": { "command": "MoveAxisNamed", "target": "Axis_Z", "argument": "Pos_SafeUp" },
           "timeoutMs": 2500,
           "timeoutAlarmCode": 1010,
           "transitions": [
-            { "toStateId": "S120_UnclampAndCount", "condition": "Axis_Z.InPos(Pos_SafeUp)", "label": "안전 높이 복귀" }
+            { "toStateId": "S120_RequestUnload", "condition": "Axis_Z.InPos(Pos_SafeUp)", "label": "안전 높이 복귀" }
           ]
         },
         {
-          "id": "S120_UnclampAndCount",
-          "name": "스테이지 언클램프 및 생산 수량 집계",
-          "nodeType": "CycleComplete",
-          "position": { "x": 320, "y": 540 },
+          "id": "S120_RequestUnload",
+          "name": "언로더에 배출 요청 신호 전달",
+          "nodeType": "Action",
+          "position": { "x": 50, "y": 510 },
+          "action": { "command": "SetSignal", "target": "HS_StageEmpty", "argument": "false" },
+          "timeoutMs": 1000,
+          "transitions": [
+            { "toStateId": "S125_TriggerUnload", "condition": "HS_StageEmpty == 0", "label": "스테이지 점유 마킹" }
+          ]
+        },
+        {
+          "id": "S125_TriggerUnload",
+          "name": "HS_StageBonded 신호 ON",
+          "nodeType": "Action",
+          "position": { "x": 50, "y": 605 },
+          "action": { "command": "SetSignal", "target": "HS_StageBonded", "argument": "true" },
+          "timeoutMs": 1000,
+          "transitions": [
+            { "toStateId": "S00_WaitHandshake", "condition": "HS_StageBonded == 1", "label": "다음 픽업 대기" }
+          ]
+        }
+      ]
+    },
+    {
+      "id": "LoaderUnit",
+      "name": "공급 트레이 포켓 인덱서 유닛",
+      "initialStateId": "L00_WaitNeedPart",
+      "states": [
+        {
+          "id": "L00_WaitNeedPart",
+          "name": "픽업 포켓 공석 및 자재 감지 확인",
+          "nodeType": "Initial",
+          "position": { "x": 80, "y": 140 },
+          "action": { "command": "None", "target": "", "argument": "" },
+          "timeoutMs": 0,
+          "transitions": [
+            { "toStateId": "L10_IndexNextPocket", "condition": "DI_InTrayPartExist == 1 && HS_PartReady == 0", "label": "차기 자재 피딩 요청" }
+          ]
+        },
+        {
+          "id": "L10_IndexNextPocket",
+          "name": "트레이 차기 포켓 인덱싱 이송",
+          "nodeType": "Wait",
+          "position": { "x": 400, "y": 140 },
+          "action": { "command": "DwellRecipeParam", "target": "Recipe", "argument": "TrayIndexDwellMs" },
+          "timeoutMs": 2000,
+          "transitions": [
+            { "toStateId": "L20_SetPartReady", "condition": "StepDwellCompleted", "label": "포켓 정위치 도달" }
+          ]
+        },
+        {
+          "id": "L20_SetPartReady",
+          "name": "본드헤드에 자재 준비(HS_PartReady) 통보",
+          "nodeType": "Action",
+          "position": { "x": 720, "y": 140 },
+          "action": { "command": "SetSignal", "target": "HS_PartReady", "argument": "true" },
+          "timeoutMs": 0,
+          "transitions": [
+            { "toStateId": "L00_WaitNeedPart", "condition": "HS_PartReady == 0", "label": "헤드 픽업 완료 확인" }
+          ]
+        }
+      ]
+    },
+    {
+      "id": "UnloaderUnit",
+      "name": "완성 기판 언로딩 및 수량 집계 유닛",
+      "initialStateId": "U00_WaitBonded",
+      "states": [
+        {
+          "id": "U00_WaitBonded",
+          "name": "본딩 합착 완료 신호 대기",
+          "nodeType": "Initial",
+          "position": { "x": 80, "y": 140 },
+          "action": { "command": "None", "target": "", "argument": "" },
+          "timeoutMs": 0,
+          "transitions": [
+            { "toStateId": "U10_UnclampStage", "condition": "HS_StageBonded == 1 && Axis_Z.InPos(Pos_SafeUp)", "label": "배출 요청 수신" }
+          ]
+        },
+        {
+          "id": "U10_UnclampStage",
+          "name": "본딩 스테이지 기판 언클램프",
+          "nodeType": "Action",
+          "position": { "x": 380, "y": 140 },
           "action": { "command": "CylinderActuate", "target": "Cyl_StageClamp", "argument": "Bwd" },
           "timeoutMs": 1500,
           "timeoutAlarmCode": 2001,
           "transitions": [
-            { "toStateId": "S00_WaitReady", "condition": "Cyl_StageClamp.IsBwd", "label": "다음 사이클 반복" }
+            { "toStateId": "U20_UnloadTransfer", "condition": "Cyl_StageClamp.IsBwd", "label": "언클램프 완료" }
+          ]
+        },
+        {
+          "id": "U20_UnloadTransfer",
+          "name": "매거진 배출 컨베이어 이송",
+          "nodeType": "Wait",
+          "position": { "x": 680, "y": 140 },
+          "action": { "command": "DwellRecipeParam", "target": "Recipe", "argument": "UnloadTransferMs" },
+          "timeoutMs": 2000,
+          "transitions": [
+            { "toStateId": "U30_ClearBondedFlag", "condition": "StepDwellCompleted", "label": "배출 완료" }
+          ]
+        },
+        {
+          "id": "U30_ClearBondedFlag",
+          "name": "HS_StageBonded 신호 초기화",
+          "nodeType": "Action",
+          "position": { "x": 680, "y": 310 },
+          "action": { "command": "SetSignal", "target": "HS_StageBonded", "argument": "false" },
+          "timeoutMs": 1000,
+          "transitions": [
+            { "toStateId": "U40_CountAndReadyNext", "condition": "HS_StageBonded == 0", "label": "신호 클리어" }
+          ]
+        },
+        {
+          "id": "U40_CountAndReadyNext",
+          "name": "양품 수량 집계 및 스테이지 공석 통보",
+          "nodeType": "CycleComplete",
+          "position": { "x": 380, "y": 310 },
+          "action": { "command": "SetSignal", "target": "HS_StageEmpty", "argument": "true" },
+          "timeoutMs": 1000,
+          "transitions": [
+            { "toStateId": "U00_WaitBonded", "condition": "HS_StageEmpty == 1", "label": "차기 기판 대기" }
           ]
         }
       ]

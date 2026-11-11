@@ -23,6 +23,16 @@ public static class ProjectValidatorAndCodegen
     public static List<ValidationIssue> Validate(EquipmentProject project)
     {
         var issues = new List<ValidationIssue>();
+
+        var signalIds = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        foreach (var sig in project.HandshakeSignals)
+        {
+            if (!signalIds.Add(sig.Id))
+            {
+                issues.Add(new("Error", "VAL_DUP_SIGNAL", $"handshakeSignals.{sig.Id}", $"중복된 핸드셰이크 신호 ID입니다: '{sig.Id}'"));
+            }
+        }
+
         var ioIds = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
         var diChannels = new HashSet<int>();
         var doChannels = new HashSet<int>();
@@ -76,8 +86,14 @@ public static class ProjectValidatorAndCodegen
             }
         }
 
+        var unitIds = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
         foreach (var unit in project.Units)
         {
+            if (!unitIds.Add(unit.Id))
+            {
+                issues.Add(new("Error", "VAL_DUP_UNIT", $"units.{unit.Id}", $"중복된 유닛 ID입니다: '{unit.Id}'"));
+            }
+
             var stateSet = unit.States.Select(s => s.Id).ToHashSet(StringComparer.OrdinalIgnoreCase);
             if (!stateSet.Contains(unit.InitialStateId))
             {
@@ -87,6 +103,11 @@ public static class ProjectValidatorAndCodegen
             var reachable = new HashSet<string>(StringComparer.OrdinalIgnoreCase) { unit.InitialStateId };
             foreach (var st in unit.States)
             {
+                if (st.Action.Command == "SetSignal" && !signalIds.Contains(st.Action.Target))
+                {
+                    issues.Add(new("Error", "VAL_MISSING_SIGNAL", $"units.{unit.Id}.{st.Id}", $"존재하지 않는 핸드셰이크 신호 '{st.Action.Target}'를 참조합니다."));
+                }
+
                 foreach (var tr in st.Transitions)
                 {
                     if (!stateSet.Contains(tr.ToStateId))
@@ -151,6 +172,20 @@ public static class ProjectValidatorAndCodegen
         sb.AppendLine("        _ctx = ctx;");
         sb.AppendLine("    }");
         sb.AppendLine();
+        if (project.HandshakeSignals.Count > 0)
+        {
+            sb.AppendLine("    // --- Inter-Unit Handshake Signals ---");
+            foreach (var sig in project.HandshakeSignals)
+            {
+                sb.AppendLine($"    /// <summary>{sig.Description}</summary>");
+                sb.AppendLine($"    public bool {SanitizeIdentifier(sig.Id)}");
+                sb.AppendLine("    {");
+                sb.AppendLine($"        get => _ctx.ReadSignal(\"{sig.Id}\");");
+                sb.AppendLine($"        set => _ctx.WriteSignal(\"{sig.Id}\", value);");
+                sb.AppendLine("    }");
+            }
+            sb.AppendLine();
+        }
         sb.AppendLine("    // --- Strongly-Typed Servo Axes ---");
         foreach (var ax in project.Axes)
         {

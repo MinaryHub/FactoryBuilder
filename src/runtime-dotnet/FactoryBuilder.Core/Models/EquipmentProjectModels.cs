@@ -5,8 +5,10 @@ namespace FactoryBuilder.Core.Models;
 
 public sealed class EquipmentProject
 {
-    public string SchemaVersion { get; set; } = "1.0.0";
+    public string SchemaVersion { get; set; } = "1.2.0";
     public EquipmentMetadata Equipment { get; set; } = new();
+    public List<FieldDriverSpec> FieldDrivers { get; set; } = [];
+    public List<HandshakeSignalSpec> HandshakeSignals { get; set; } = [];
     public List<IoPointSpec> IoPoints { get; set; } = [];
     public List<AxisSpec> Axes { get; set; } = [];
     public List<DeviceSpec> Devices { get; set; } = [];
@@ -44,6 +46,24 @@ public sealed class EquipmentMetadata
     public string Domain { get; set; } = "Semiconductor";
     public int FastScanCycleMs { get; set; } = 2;
     public int SequenceScanCycleMs { get; set; } = 10;
+}
+
+public sealed class HandshakeSignalSpec
+{
+    public string Id { get; set; } = "";
+    public string Description { get; set; } = "";
+    public bool InitialValue { get; set; }
+}
+
+public sealed class FieldDriverSpec
+{
+    public string Id { get; set; } = "";
+    public string Name { get; set; } = "";
+    public string Protocol { get; set; } = "ModbusTcp"; // ModbusTcp | MelsecMc3E | MotionBoardSdk | SecsGemHsms
+    public string Endpoint { get; set; } = "127.0.0.1:502";
+    public bool Enabled { get; set; } = true;
+    public bool UseLoopbackSimulation { get; set; } = true;
+    public int PollIntervalMs { get; set; } = 50;
 }
 
 public sealed class IoPointSpec

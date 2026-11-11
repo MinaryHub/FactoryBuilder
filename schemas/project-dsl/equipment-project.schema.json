@@ -2,11 +2,27 @@
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "$id": "https://factorybuilder.local/schemas/equipment-project.schema.json",
   "title": "FactoryBuilder Equipment Project DSL",
-  "description": "Declarative hardware topology, safety interlocks, PackML units, FSM sequences, alarms, and recipes for FactoryBuilder.",
+  "description": "Declarative hardware topology, handshake signals, safety interlocks, PackML multi-units, FSM sequences, alarms, and recipes.",
   "type": "object",
   "required": ["schemaVersion", "equipment", "ioPoints", "axes", "devices", "interlocks", "alarms", "recipes", "units"],
   "properties": {
-    "schemaVersion": { "type": "string", "const": "1.0.0" },
+    "schemaVersion": { "type": "string", "enum": ["1.0.0", "1.1.0", "1.2.0"] },
+    "fieldDrivers": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": ["id", "name", "protocol", "endpoint", "enabled"],
+        "properties": {
+          "id": { "type": "string" },
+          "name": { "type": "string" },
+          "protocol": { "type": "string", "enum": ["ModbusTcp", "MelsecMc3E", "MotionBoardSdk", "SecsGemHsms"] },
+          "endpoint": { "type": "string" },
+          "enabled": { "type": "boolean" },
+          "useLoopbackSimulation": { "type": "boolean" },
+          "pollIntervalMs": { "type": "integer", "minimum": 1 }
+        }
+      }
+    },
     "equipment": {
       "type": "object",
       "required": ["id", "name", "domain", "fastScanCycleMs", "sequenceScanCycleMs"],
@@ -19,6 +35,18 @@
         },
         "fastScanCycleMs": { "type": "integer", "minimum": 1, "maximum": 20 },
         "sequenceScanCycleMs": { "type": "integer", "minimum": 1, "maximum": 100 }
+      }
+    },
+    "handshakeSignals": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": ["id", "description", "initialValue"],
+        "properties": {
+          "id": { "type": "string", "pattern": "^[A-Za-z_][A-Za-z0-9_]*$" },
+          "description": { "type": "string" },
+          "initialValue": { "type": "boolean", "default": false }
+        }
       }
     },
     "ioPoints": {
@@ -172,7 +200,7 @@
                   "properties": {
                     "command": {
                       "type": "string",
-                      "enum": ["None", "MoveAxisNamed", "CylinderActuate", "VacuumActuate", "DwellRecipeParam", "InvokeCustomHook", "IncrementCycleCount"]
+                      "enum": ["None", "MoveAxisNamed", "CylinderActuate", "VacuumActuate", "DwellRecipeParam", "InvokeCustomHook", "SetSignal", "IncrementCycleCount"]
                     },
                     "target": { "type": "string" },
                     "argument": { "type": "string" },
