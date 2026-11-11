@@ -9,12 +9,19 @@
   let isDirty = false;
   let codegenReport = null;
   let selectedCodeFileIndex = 0;
+  let twinMode = '3d';
+  let twin3dEngine = null;
 
   const NODE_W = 215;
   const NODE_H = 74;
 
   async function init() {
+    const canvas3d = document.getElementById('twin3dCanvas');
+    if (canvas3d && window.FactoryTwin3D) {
+      twin3dEngine = new window.FactoryTwin3D(canvas3d);
+    }
     bindGlobalControls();
+    await loadTemplates();
     await loadProject();
     await refreshCodegen();
     connectWebSocket();
@@ -48,10 +55,23 @@
       });
     });
 
+    document.getElementById('templateSelect').addEventListener('change', async e => {
+      await switchTemplate(e.target.value);
+    });
+
     document.getElementById('recipeSelect').addEventListener('change', async e => {
       await postJson('/api/command/recipe', { recipeId: e.target.value });
       renderRecipeEditor();
     });
+
+    document.getElementById('btnTwin3d').addEventListener('click', () => setTwinViewMode('3d'));
+    document.getElementById('btnTwin2d').addEventListener('click', () => setTwinViewMode('2d'));
+    document.getElementById('btnTwinResetCam').addEventListener('click', () => {
+      twin3dEngine?.resetCamera();
+      renderDigitalTwin();
+    });
+
+    document.getElementById('runFatSuiteBtn').addEventListener('click', runFatQualificationSuite);
 
     document.getElementById('globalSaveBtn').addEventListener('click', saveAndHotReloadProject);
     window.addEventListener('keydown', e => {
@@ -118,6 +138,94 @@
     const svg = document.getElementById('fsmSvg');
     svg.addEventListener('pointermove', onSvgPointerMove);
     window.addEventListener('pointerup', onSvgPointerUp);
+  }
+
+  async function loadTemplates() {
+    try {
+      const resp = await fetch('/api/templates');
+      const data = await resp.json();
+      const sel = document.getElementById('templateSelect');
+      if (!sel || !data.templates) return;
+      sel.innerHTML = data.templates
+        .map(t => `<option value="${escapeHtml(t.templateId)}" ${t.templateId === data.activeTemplateId ? 'selected' : ''}>[${escapeHtml(t.domain)}] ${escapeHtml(t.name)}</option>`)
+        .join('');
+    } catch {
+      // Ignore if template endpoint unavailable
+    }
+  }
+
+  async function switchTemplate(templateId) {
+    if (!templateId) return;
+    if (isDirty && !confirm('저장하지 않은 변경사항이 있습니다. 템플릿을 전환하시겠습니까?')) {
+      await loadTemplates();
+      return;
+    }
+    const res = await postJson('/api/templates/load', { templateId });
+    if (res.accepted) {
+      selectedUnitIndex = 0;
+      await loadProject();
+      await refreshCodegen();
+      const tbody = document.querySelector('#fatResultsTable tbody');
+      if (tbody) tbody.innerHTML = '';
+      const fatBox = document.getElementById('fatSummaryBox');
+      if (fatBox) {
+        fatBox.className = 'validation-box';
+        fatBox.innerHTML = `설비 템플릿이 <strong>${escapeHtml(project.equipment.name)}</strong>로 전환되었습니다. [▶ 전체 FAT 시나리오 일괄 검증 실행]을 클릭하여 품질 인증을 수행하십시오.`;
+      }
+      showToast(res.message, true);
+    } else {
+      alert(res.message || '템플릿 전환 실패');
+    }
+  }
+
+  function setTwinViewMode(mode) {
+    twinMode = mode === '2d' ? '2d' : '3d';
+    const c3d = document.getElementById('twin3dCanvas');
+    const s2d = document.getElementById('twinSvg');
+    const b3d = document.getElementById('btnTwin3d');
+    const b2d = document.getElementById('btnTwin2d');
+    c3d?.classList.toggle('hidden', twinMode !== '3d');
+    s2d?.classList.toggle('hidden', twinMode !== '2d');
+    b3d?.classList.toggle('btn-reset', twinMode === '3d');
+    b2d?.classList.toggle('btn-reset', twinMode === '2d');
+    renderDigitalTwin();
+  }
+
+  async function runFatQualificationSuite() {
+    const btn = document.getElementById('runFatSuiteBtn');
+    const summary = document.getElementById('fatSummaryBox');
+    const tbody = document.querySelector('#fatResultsTable tbody');
+    if (!btn || !summary || !tbody) return;
+
+    btn.disabled = true;
+    btn.textContent = '⏳ FAT 시나리오 검증 실행 중...';
+    summary.className = 'validation-box';
+    summary.textContent = '격리된 SIL 가상 플랜트 샌드박스에서 6대 FAT 시나리오를 고속 실행 중입니다...';
+
+    try {
+      const rep = await postJson('/api/scenarios/run', {});
+      const passCount = rep.results.filter(r => r.passed).length;
+      summary.className = `validation-box ${rep.allPassed ? 'valid' : 'invalid'}`;
+      summary.innerHTML = `
+        <strong>[${rep.allPassed ? 'PASS — QUALIFIED FOR FAB DELIVERY' : 'FAIL — ACTION REQUIRED'}]</strong>
+        설비: <span class="mono">${escapeHtml(rep.equipmentId)}</span> (${escapeHtml(rep.equipmentName)})
+        | 통과: <strong>${passCount} / ${rep.results.length}</strong> 시나리오
+        | 총 소요 시간: <span class="mono">${rep.totalDurationMs.toFixed(1)} ms</span>
+      `;
+
+      tbody.innerHTML = rep.results.map(r => `
+        <tr>
+          <td class="mono" style="font-weight:700;color:#38bdf8">${escapeHtml(r.scenarioId)}</td>
+          <td><strong>${escapeHtml(r.name)}</strong></td>
+          <td><span class="verdict-pill ${r.passed ? 'verdict-pass' : 'verdict-fail'}">${r.passed ? 'PASS' : 'FAIL'}</span></td>
+          <td class="mono">${r.durationMs.toFixed(2)} ms</td>
+          <td class="mono" style="color:#cbd5e1">${escapeHtml(r.detail)}</td>
+        </tr>
+      `).join('');
+    } finally {
+      btn.disabled = false;
+      btn.textContent = '▶ 전체 FAT 시나리오 일괄 검증 실행';
+    }
   }
 
   async function saveAndHotReloadProject() {
@@ -592,6 +700,10 @@
     const svg = document.getElementById('twinSvg');
     if (!telemetry) return;
 
+    if (twinMode === '3d' && twin3dEngine) {
+      twin3dEngine.render(telemetry, project);
+    } else if (svg) {
+
     const axX = telemetry.axes.find(a => a.id === 'Axis_X') || { actualPos: 0 };
     const axZ = telemetry.axes.find(a => a.id === 'Axis_Z') || { actualPos: 0 };
     const axT = telemetry.axes.find(a => a.id === 'Axis_Theta') || { actualPos: 0 };
@@ -638,6 +750,7 @@
         <text x="0" y="-4" fill="#e0f2fe" font-size="9" text-anchor="middle" font-family="Consolas">θ:${axT.actualPos.toFixed(2)}° | ${vac.pressureKpa}kPa</text>
       </g>
     `;
+    }
 
     document.getElementById('liveAxisReadout').innerHTML = telemetry.axes.map(ax => `
       <div class="axis-mini">

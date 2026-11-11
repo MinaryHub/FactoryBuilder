@@ -6,8 +6,9 @@ using FactoryBuilder.Core.PackMl;
 using FactoryBuilder.Drivers.Protocols;
 using FactoryBuilder.Sequencer;
 using FactoryBuilder.Sequencer.Scripting;
+using FactoryBuilder.Sequencer.Testing;
 
-Console.WriteLine("=== FactoryBuilder Phase 3 End-to-End Verification Suite ===");
+Console.WriteLine("=== FactoryBuilder v1.0 (Phase 1~4) End-to-End Verification Suite ===");
 
 var repoRoot = FindRepoRoot(AppContext.BaseDirectory)
                ?? throw new InvalidOperationException("Could not locate FactoryBuilder repository root.");
@@ -241,7 +242,52 @@ var passed = 0;
     passed++;
 }
 
-Console.WriteLine($"\nALL {passed}/13 PHASE 3 VERIFICATION TESTS PASSED SUCCESSFULLY.");
+// Test 14: Phase 4 — Multi-Domain Secondary Battery Inline Conveyor & Robot Cell Template Verification
+var batteryPath = Path.Combine(repoRoot, "templates", "inline-conveyor-cell", "project.json");
+var batteryProject = EquipmentProject.LoadFromFile(batteryPath);
+{
+    var batteryCodegen = ProjectValidatorAndCodegen.ValidateAndGenerate(batteryProject);
+    Assert(batteryCodegen.IsValid, $"Inline conveyor cell template must validate cleanly: {string.Join(", ", batteryCodegen.Issues.Select(i => i.Message))}");
+
+    using var bus = NativeRustProcessImageBus.CreatePreferred();
+    using var ctrl = new EquipmentController(batteryProject, bus);
+    Assert(ctrl.SendPackMlCommand(PackMlCommand.Reset).Accepted, "Battery cell Reset accepted.");
+    Assert(ctrl.SendPackMlCommand(PackMlCommand.Start).Accepted, "Battery cell Start accepted.");
+
+    for (var step = 0; step < 4000 && ctrl.PackMl.CurrentState == PackMlState.Execute; step++)
+    {
+        ctrl.StepCycle(10.0);
+    }
+
+    Assert(ctrl.ProductionCount == 5 && ctrl.PackMl.CurrentState == PackMlState.Complete,
+        $"Expected 5 assembled battery cells & PackML Complete, got {ctrl.ProductionCount} ({ctrl.PackMl.CurrentState}).");
+    Console.WriteLine("[PASS] Test 14: Secondary Battery Inline Conveyor & Robot Cell (5/5 cells -> Complete) verified.");
+    passed++;
+}
+
+// Test 15: Phase 4 — Automated FAT Qualification Suite & Markdown Certificate (Semiconductor Die Bonder)
+{
+    var cg = ProjectValidatorAndCodegen.ValidateAndGenerate(project);
+    var fatSemi = ScenarioQualificationRunner.RunFullSuite(project, cg.IsValid, cg.GeneratedFiles.Count);
+    Assert(fatSemi.AllPassed && fatSemi.Results.Count == 6,
+        $"Expected 6/6 FAT scenarios PASS for Semiconductor template, failed: {string.Join(", ", fatSemi.Results.Where(r => !r.Passed).Select(r => $"{r.ScenarioId}:{r.Detail}"))}");
+    var certMd = fatSemi.ToMarkdownCertificate();
+    Assert(certMd.Contains("PASS (QUALIFIED)", StringComparison.Ordinal), "Expected Markdown FAT certificate to contain PASS (QUALIFIED).");
+    Console.WriteLine($"[PASS] Test 15: Automated FAT Qualification Suite for {project.Equipment.Id} (6/6 PASS in {fatSemi.TotalDurationMs:F1}ms) verified.");
+    passed++;
+}
+
+// Test 16: Phase 4 — Automated FAT Qualification Suite (Secondary Battery Inline Conveyor Cell)
+{
+    var cg = ProjectValidatorAndCodegen.ValidateAndGenerate(batteryProject);
+    var fatBat = ScenarioQualificationRunner.RunFullSuite(batteryProject, cg.IsValid, cg.GeneratedFiles.Count);
+    Assert(fatBat.AllPassed && fatBat.Results.Count == 6,
+        $"Expected 6/6 FAT scenarios PASS for Battery template, failed: {string.Join(", ", fatBat.Results.Where(r => !r.Passed).Select(r => $"{r.ScenarioId}:{r.Detail}"))}");
+    Console.WriteLine($"[PASS] Test 16: Automated FAT Qualification Suite for {batteryProject.Equipment.Id} (6/6 PASS in {fatBat.TotalDurationMs:F1}ms) verified.");
+    passed++;
+}
+
+Console.WriteLine($"\nALL {passed}/16 FACTORYBUILDER v1.0 VERIFICATION TESTS PASSED SUCCESSFULLY.");
 
 static string? FindRepoRoot(string startDir)
 {

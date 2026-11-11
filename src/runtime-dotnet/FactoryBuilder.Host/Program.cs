@@ -6,6 +6,7 @@ using FactoryBuilder.Core.Hal;
 using FactoryBuilder.Core.Models;
 using FactoryBuilder.Core.PackMl;
 using FactoryBuilder.Sequencer;
+using FactoryBuilder.Sequencer.Testing;
 using Microsoft.Extensions.FileProviders;
 
 var builder = WebApplication.CreateBuilder(args);
@@ -19,9 +20,12 @@ app.UseCors();
 app.UseWebSockets();
 
 var repoRoot = FindRepoRoot(AppContext.BaseDirectory) ?? Directory.GetCurrentDirectory();
-var projectPath = Path.Combine(repoRoot, "templates", "semi-pick-and-place", "project.json");
+var templatesRoot = Path.Combine(repoRoot, "templates");
+var activeTemplateId = "semi-pick-and-place";
+var currentProjectPath = Path.Combine(templatesRoot, activeTemplateId, "project.json");
 var auditDataDir = Path.Combine(repoRoot, "data");
 var studioStaticDir = Path.Combine(repoRoot, "src", "studio-app", "public");
+FatQualificationReport? latestFatReport = null;
 
 if (Directory.Exists(studioStaticDir))
 {
@@ -30,7 +34,7 @@ if (Directory.Exists(studioStaticDir))
     app.UseStaticFiles(new StaticFileOptions { FileProvider = provider });
 }
 
-var initialProject = EquipmentProject.LoadFromFile(projectPath);
+var initialProject = EquipmentProject.LoadFromFile(currentProjectPath);
 var halBus = NativeRustProcessImageBus.CreatePreferred();
 using var controller = new EquipmentController(initialProject, halBus, auditDataDir);
 
@@ -53,6 +57,7 @@ object BuildTelemetrySnapshot()
     return new
     {
         timestampUtc = DateTime.UtcNow,
+        activeTemplateId,
         halBackend = ctx.Bus.BackendName,
         scanCount = ctx.Bus.ScanCount,
         estopLatched = ctx.Bus.IsEStopLatched,
@@ -113,6 +118,72 @@ object BuildTelemetrySnapshot()
     };
 }
 
+app.MapGet("/api/templates", () =>
+{
+    var list = new List<object>();
+    if (Directory.Exists(templatesRoot))
+    {
+        foreach (var dir in Directory.GetDirectories(templatesRoot).OrderBy(d => d))
+        {
+            var candidate = Path.Combine(dir, "project.json");
+            if (!File.Exists(candidate)) continue;
+            try
+            {
+                var p = EquipmentProject.LoadFromFile(candidate);
+                var tplId = Path.GetFileName(dir);
+                list.Add(new
+                {
+                    templateId = tplId,
+                    equipmentId = p.Equipment.Id,
+                    name = p.Equipment.Name,
+                    domain = p.Equipment.Domain,
+                    unitCount = p.Units.Count,
+                    isActive = string.Equals(tplId, activeTemplateId, StringComparison.OrdinalIgnoreCase)
+                });
+            }
+            catch
+            {
+                // Ignore malformed custom template folders
+            }
+        }
+    }
+    return Results.Json(new { activeTemplateId, templates = list }, EquipmentProject.JsonOptions);
+});
+
+app.MapPost("/api/templates/load", (TemplateLoadDto dto) =>
+{
+    if (string.IsNullOrWhiteSpace(dto.TemplateId))
+    {
+        return Results.BadRequest(new { accepted = false, message = "TemplateId is required." });
+    }
+    var safeName = Path.GetFileName(dto.TemplateId.Trim());
+    var targetPath = Path.Combine(templatesRoot, safeName, "project.json");
+    if (!File.Exists(targetPath))
+    {
+        return Results.NotFound(new { accepted = false, message = $"Template '{safeName}' not found." });
+    }
+
+    var loaded = EquipmentProject.LoadFromFile(targetPath);
+    var validation = ProjectValidatorAndCodegen.ValidateAndGenerate(loaded);
+    if (!validation.IsValid)
+    {
+        return Results.BadRequest(new { accepted = false, message = "Selected template failed static validation.", report = validation });
+    }
+
+    activeTemplateId = safeName;
+    currentProjectPath = targetPath;
+    latestFatReport = null;
+    controller.ReloadProject(loaded);
+    controller.AuditStore.Append("TemplateLoaded", loaded.Equipment.Id, $"Switched active domain template to '{safeName}' ({loaded.Equipment.Domain}).");
+    return Results.Json(new
+    {
+        accepted = true,
+        templateId = activeTemplateId,
+        message = $"도메인 템플릿 전환 완료: {loaded.Equipment.Name}",
+        project = loaded
+    }, EquipmentProject.JsonOptions);
+});
+
 app.MapGet("/api/project", () => Results.Json(controller.Context.Project, EquipmentProject.JsonOptions));
 
 app.MapPut("/api/project", async (HttpRequest req) =>
@@ -127,9 +198,36 @@ app.MapPut("/api/project", async (HttpRequest req) =>
         return Results.BadRequest(new { accepted = false, message = $"정적 검증 실패: {errMsg}", report });
     }
 
-    updated.SaveToFile(projectPath);
+    updated.SaveToFile(currentProjectPath);
     controller.ReloadProject(updated);
     return Results.Json(new { accepted = true, message = "프로젝트 정적 검증 완료, 파일 저장 및 런타임 핫리로드 성공!", report }, EquipmentProject.JsonOptions);
+});
+
+app.MapPost("/api/scenarios/run", () =>
+{
+    var currentProj = controller.Context.Project;
+    var codegen = ProjectValidatorAndCodegen.ValidateAndGenerate(currentProj);
+    var fatReport = ScenarioQualificationRunner.RunFullSuite(currentProj, codegen.IsValid, codegen.GeneratedFiles.Count);
+    latestFatReport = fatReport;
+    controller.AuditStore.Append(
+        "FATQualification",
+        currentProj.Equipment.Id,
+        $"FAT Automated Suite: {(fatReport.AllPassed ? "ALL PASS" : "FAIL")} ({fatReport.Results.Count(r => r.Passed)}/{fatReport.Results.Count}) in {fatReport.TotalDurationMs:F1}ms");
+    controller.LogEvent("FAT", $"Automated FAT Qualification completed: {(fatReport.AllPassed ? "PASS" : "FAIL")} ({fatReport.TotalDurationMs:F1}ms)");
+    return Results.Json(fatReport, EquipmentProject.JsonOptions);
+});
+
+app.MapGet("/api/scenarios/report.md", () =>
+{
+    if (latestFatReport is null)
+    {
+        var currentProj = controller.Context.Project;
+        var codegen = ProjectValidatorAndCodegen.ValidateAndGenerate(currentProj);
+        latestFatReport = ScenarioQualificationRunner.RunFullSuite(currentProj, codegen.IsValid, codegen.GeneratedFiles.Count);
+    }
+    var md = latestFatReport.ToMarkdownCertificate();
+    var fileName = $"FAT_Certificate_{latestFatReport.EquipmentId}.md";
+    return Results.File(Encoding.UTF8.GetBytes(md), "text/markdown; charset=utf-8", fileName);
 });
 
 app.MapPost("/api/codegen/preview", () =>
@@ -296,3 +394,4 @@ public sealed record BreakpointDto(string UnitId, string StateId);
 public sealed record FaultToggleDto(string FaultName, bool Enabled);
 public sealed record ScriptCompileRequestDto(string ScriptCode);
 public sealed record SecsGemTriggerDto(string MessageKind);
+public sealed record TemplateLoadDto(string TemplateId);
