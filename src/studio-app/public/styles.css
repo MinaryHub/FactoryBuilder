@@ -423,3 +423,71 @@ body {
   border-radius: 6px; padding: 10px 12px; display: flex; flex-direction: column; gap: 6px;
 }
 
+/* Smart Easy-Help Floating Tooltip Bubble */
+.fb-smart-tooltip {
+  position: fixed;
+  z-index: 9999;
+  max-width: 340px;
+  min-width: 220px;
+  pointer-events: none;
+  background: rgba(11, 18, 32, 0.97);
+  border: 1px solid #38bdf8;
+  border-radius: 10px;
+  padding: 10px 13px;
+  box-shadow: 0 12px 28px rgba(0, 0, 0, 0.65), 0 0 0 1px rgba(56, 189, 248, 0.22);
+  color: #f1f5f9;
+  font-size: 12px;
+  line-height: 1.5;
+  opacity: 0;
+  transform: translateY(4px);
+  transition: opacity 0.12s ease, transform 0.12s ease;
+}
+.fb-smart-tooltip.visible {
+  opacity: 1;
+  transform: translateY(0);
+}
+.fb-tt-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  margin-bottom: 5px;
+  padding-bottom: 5px;
+  border-bottom: 1px solid rgba(148, 163, 184, 0.2);
+}
+.fb-tt-title {
+  font-weight: 800;
+  font-size: 12.5px;
+  color: #7dd3fc;
+}
+.fb-tt-badge {
+  font-size: 10px;
+  font-weight: 700;
+  padding: 1px 6px;
+  border-radius: 999px;
+  background: rgba(56, 189, 248, 0.18);
+  color: #bae6fd;
+  white-space: nowrap;
+}
+.fb-tt-desc {
+  color: #e2e8f0;
+  font-size: 12px;
+  word-break: keep-all;
+}
+.fb-tt-tip {
+  margin-top: 6px;
+  padding: 5px 8px;
+  border-radius: 6px;
+  background: rgba(34, 197, 94, 0.12);
+  border-left: 3px solid #22c55e;
+  color: #bbf7d0;
+  font-size: 11px;
+  word-break: keep-all;
+}
+.help-toggle-btn.off {
+  opacity: 0.62;
+  border-color: #475569;
+  color: #94a3b8;
+}
+
+
