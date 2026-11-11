@@ -11,6 +11,8 @@
   let selectedCodeFileIndex = 0;
   let twinMode = '3d';
   let twin3dEngine = null;
+  let studioRole = 'Engineer';
+  let studioToken = '';
 
   const NODE_W = 215;
   const NODE_H = 74;
@@ -23,8 +25,10 @@
     bindGlobalControls();
     await loadTemplates();
     await loadProject();
+    await loadSnapshots();
     await refreshCodegen();
     connectWebSocket();
+    setInterval(pollOscilloscopeIfActive, 180);
   }
 
   function markDirty(flag = true) {
@@ -72,6 +76,62 @@
     });
 
     document.getElementById('runFatSuiteBtn').addEventListener('click', runFatQualificationSuite);
+
+    // RBAC Role Switcher in Studio
+    document.getElementById('studioRoleSelect')?.addEventListener('change', async e => {
+      const target = e.target.value;
+      if (target === 'Operator') {
+        studioRole = 'Operator';
+        studioToken = '';
+        showToast('Operator(운전자) 보호 잠금 모드로 전환되었습니다. 설정 저장 및 매뉴얼 조그가 차단됩니다.', true);
+        return;
+      }
+      const defaultHint = target === 'Admin' ? '9999' : '1234';
+      const pin = prompt(`${target} 보안 PIN을 입력하십시오 (기본값: ${defaultHint}):`, defaultHint);
+      if (pin === null) {
+        e.target.value = studioRole;
+        return;
+      }
+      const res = await postJson('/api/auth/login', { role: target, pin });
+      if (res.accepted) {
+        studioRole = res.role;
+        studioToken = res.token;
+        showToast(res.message, true);
+      } else {
+        alert(res.message || 'PIN 인증 실패');
+        e.target.value = studioRole;
+      }
+    });
+
+    // Tab 3 Snapshot & Diff Controls
+    document.getElementById('createSnapshotBtn')?.addEventListener('click', createNewSnapshot);
+    document.getElementById('compareSnapshotBtn')?.addEventListener('click', compareWithSnapshot);
+    document.getElementById('restoreSnapshotBtn')?.addEventListener('click', restoreSelectedSnapshot);
+
+    // Tab 4 GEM / OPC-UA Toggle
+    document.getElementById('btnViewGem')?.addEventListener('click', () => {
+      document.getElementById('secsGemConsole')?.classList.remove('hidden');
+      document.getElementById('opcUaBrowserBox')?.classList.add('hidden');
+      document.getElementById('btnViewGem')?.classList.add('btn-reset');
+      document.getElementById('btnViewOpcUa')?.classList.remove('btn-reset');
+    });
+    document.getElementById('btnViewOpcUa')?.addEventListener('click', () => {
+      document.getElementById('secsGemConsole')?.classList.add('hidden');
+      document.getElementById('opcUaBrowserBox')?.classList.remove('hidden');
+      document.getElementById('btnViewOpcUa')?.classList.add('btn-reset');
+      document.getElementById('btnViewGem')?.classList.remove('btn-reset');
+    });
+
+    // Tab 7 100Hz Oscilloscope Controls
+    document.getElementById('scopeFreezeBtn')?.addEventListener('click', async () => {
+      const nextFrozen = !(telemetry?.traceFrozen);
+      await postJson('/api/trace/freeze', { frozen: nextFrozen, clear: false });
+      await pollOscilloscopeIfActive(true);
+    });
+    document.getElementById('scopeClearBtn')?.addEventListener('click', async () => {
+      await postJson('/api/trace/freeze', { frozen: false, clear: true });
+      await pollOscilloscopeIfActive(true);
+    });
 
     document.getElementById('globalSaveBtn').addEventListener('click', saveAndHotReloadProject);
     window.addEventListener('keydown', e => {
@@ -164,6 +224,7 @@
     if (res.accepted) {
       selectedUnitIndex = 0;
       await loadProject();
+      await loadSnapshots();
       await refreshCodegen();
       const tbody = document.querySelector('#fatResultsTable tbody');
       if (tbody) tbody.innerHTML = '';
@@ -230,9 +291,11 @@
 
   async function saveAndHotReloadProject() {
     if (!project) return;
+    const headers = { 'Content-Type': 'application/json', 'X-FB-Role': studioRole };
+    if (studioToken) headers['X-FB-Token'] = studioToken;
     const resp = await fetch('/api/project', {
       method: 'PUT',
-      headers: { 'Content-Type': 'application/json' },
+      headers,
       body: JSON.stringify(project)
     });
     const data = await resp.json();
@@ -995,7 +1058,7 @@
     const container = document.getElementById('driverCardsContainer');
     if (!project || !container) return;
     project.fieldDrivers = project.fieldDrivers || [];
-    const protocols = ['ModbusTcp', 'MelsecMc3E', 'MotionBoardSdk', 'SecsGemHsms'];
+    const protocols = ['ModbusTcp', 'MelsecMc3E', 'SiemensS7', 'LsXgtFenet', 'OpcUa', 'MotionBoardSdk', 'SecsGemHsms'];
 
     container.innerHTML = project.fieldDrivers.map((d, idx) => `
       <div class="drv-card">
@@ -1092,6 +1155,190 @@
 
     document.getElementById('codeViewerContent').textContent =
       codegenReport.generatedFiles[selectedCodeFileIndex]?.content || '';
+  }
+
+  // --- Tab 3: Project Version Snapshots & Semantic Diff ---
+  async function loadSnapshots() {
+    const sel = document.getElementById('snapshotSelect');
+    if (!sel) return;
+    const resp = await fetch('/api/snapshots');
+    const list = await resp.json();
+    sel.innerHTML = list.map(s => {
+      const dt = new Date(s.createdAtUtc).toLocaleTimeString('ko-KR', { hour12: false });
+      return `<option value="${escapeHtml(s.snapshotId)}">${escapeHtml(s.label)} (${dt} | ${escapeHtml(s.authorRole)})</option>`;
+    }).join('');
+  }
+
+  async function createNewSnapshot() {
+    const lbl = prompt('저장할 스냅샷 버전 이름 (예: Pre_Tune_v1):', 'Engineer_Checkpoint');
+    if (!lbl) return;
+    const res = await postJson('/api/snapshots', { label: lbl.trim() });
+    if (res.accepted) {
+      await loadSnapshots();
+      showToast(`버전 스냅샷 '${lbl}'이 저장되었습니다.`, true);
+    } else {
+      alert(res.message || '스냅샷 저장 실패');
+    }
+  }
+
+  async function compareWithSnapshot() {
+    const snapId = document.getElementById('snapshotSelect')?.value;
+    if (!snapId || !project) return;
+    const diff = await postJson('/api/snapshots/diff', { snapshotId: snapId, candidateProject: project });
+    const summaryBox = document.getElementById('diffSemanticSummary');
+    const tbody = document.querySelector('#semanticDiffTable tbody');
+    const uniBox = document.getElementById('unifiedDiffViewer');
+
+    if (summaryBox) {
+      summaryBox.className = `validation-box ${diff.totalChanges === 0 ? 'valid' : ''}`;
+      summaryBox.innerHTML = `<strong>${escapeHtml(diff.baselineLabel)}</strong> 대비 총 <strong>${diff.totalChanges}건</strong>의 엔지니어링 구성 변경점이 감지되었습니다.`;
+    }
+    if (tbody) {
+      tbody.innerHTML = (diff.semanticChanges || []).map(c => `
+        <tr>
+          <td><strong>${escapeHtml(c.category)}</strong></td>
+          <td><span class="verdict-pill ${c.changeType === 'Removed' ? 'verdict-fail' : 'verdict-pass'}">${escapeHtml(c.changeType)}</span></td>
+          <td class="mono">${escapeHtml(c.path)}</td>
+          <td class="mono" style="color:#fca5a5">${escapeHtml(c.beforeValue)}</td>
+          <td class="mono" style="color:#86efac">${escapeHtml(c.afterValue)}</td>
+        </tr>
+      `).join('');
+    }
+    if (uniBox) {
+      uniBox.textContent = diff.unifiedDiffText || '';
+    }
+  }
+
+  async function restoreSelectedSnapshot() {
+    const snapId = document.getElementById('snapshotSelect')?.value;
+    if (!snapId) return;
+    if (!confirm('선택한 스냅샷으로 설비 프로젝트 전체를 복원하시겠습니까?')) return;
+    const res = await postJson('/api/snapshots/restore', { snapshotId: snapId });
+    if (res.accepted) {
+      await loadProject();
+      await refreshCodegen();
+      showToast(res.message, true);
+    } else {
+      alert(res.message || '스냅샷 복원 실패');
+    }
+  }
+
+  // --- Tab 7: 100Hz Digital Storage Oscilloscope & Tact-Time Bottleneck Profiler ---
+  async function pollOscilloscopeIfActive(force = false) {
+    const tab = document.getElementById('tab-scope');
+    if (!force && (!tab || !tab.classList.contains('active'))) return;
+    try {
+      const resp = await fetch('/api/trace/oscilloscope?samples=240');
+      const data = await resp.json();
+      drawOscilloscopeCanvas(data.samples || []);
+      renderStepBottleneckProfiler(data.stepTimings || []);
+    } catch {
+      // Ignore transient poll errors
+    }
+  }
+
+  function drawOscilloscopeCanvas(samples) {
+    const canvas = document.getElementById('oscilloscopeCanvas');
+    if (!canvas) return;
+    const dpr = window.devicePixelRatio || 1;
+    const rect = canvas.getBoundingClientRect();
+    const w = Math.max(320, Math.floor(rect.width));
+    const h = Math.max(220, Math.floor(rect.height));
+    if (canvas.width !== Math.floor(w * dpr) || canvas.height !== Math.floor(h * dpr)) {
+      canvas.width = Math.floor(w * dpr);
+      canvas.height = Math.floor(h * dpr);
+    }
+
+    const ctx = canvas.getContext('2d');
+    ctx.save();
+    ctx.scale(dpr, dpr);
+    ctx.fillStyle = '#060a12';
+    ctx.fillRect(0, 0, w, h);
+
+    // Oscilloscope Graticule Grid
+    ctx.strokeStyle = 'rgba(56, 189, 248, 0.12)';
+    ctx.lineWidth = 1;
+    for (let gx = 0; gx <= w; gx += w / 10) {
+      ctx.beginPath(); ctx.moveTo(gx, 0); ctx.lineTo(gx, h); ctx.stroke();
+    }
+    for (let gy = 0; gy <= h; gy += h / 6) {
+      ctx.beginPath(); ctx.moveTo(0, gy); ctx.lineTo(w, gy); ctx.stroke();
+    }
+
+    if (samples.length < 2) {
+      ctx.fillStyle = '#64748b';
+      ctx.font = '12px Consolas, monospace';
+      ctx.fillText('Waiting for 100Hz scan samples...', 16, 26);
+      ctx.restore();
+      return;
+    }
+
+    const plotChannel = (color, getter, minVal, maxVal) => {
+      ctx.strokeStyle = color;
+      ctx.lineWidth = 1.8;
+      ctx.beginPath();
+      samples.forEach((s, idx) => {
+        const px = (idx / Math.max(1, samples.length - 1)) * (w - 20) + 10;
+        const norm = (getter(s) - minVal) / Math.max(1e-6, maxVal - minVal);
+        const py = h - 18 - Math.max(0, Math.min(1, norm)) * (h - 36);
+        if (idx === 0) ctx.moveTo(px, py);
+        else ctx.lineTo(px, py);
+      });
+      ctx.stroke();
+    };
+
+    plotChannel('#38bdf8', s => s.axisXPos, -15, 420);     // Ch1: Axis_X Pos (mm)
+    plotChannel('#f59e0b', s => s.axisZPos, -5, 60);       // Ch2: Axis_Z Pos (mm)
+    plotChannel('#22c55e', s => Math.abs(s.axisXVel), 0, 1200); // Ch3: |Axis_X Vel| (mm/s)
+    plotChannel('#a855f7', s => Math.abs(s.vacuumKpa), 0, 95);  // Ch4: |Vacuum| (kPa)
+
+    ctx.font = '11px Consolas, monospace';
+    ctx.fillStyle = '#38bdf8'; ctx.fillText('■ CH1 Axis_X Pos (mm)', 12, 16);
+    ctx.fillStyle = '#f59e0b'; ctx.fillText('■ CH2 Axis_Z Pos (mm)', 175, 16);
+    ctx.fillStyle = '#22c55e'; ctx.fillText('■ CH3 |Axis_X Vel|', 338, 16);
+    ctx.fillStyle = '#a855f7'; ctx.fillText('■ CH4 |Vacuum kPa|', 485, 16);
+    ctx.restore();
+
+    const peakVel = Math.max(...samples.map(s => Math.abs(s.axisXVel)));
+    const peakVac = Math.min(...samples.map(s => s.vacuumKpa));
+    const latest = samples[samples.length - 1];
+    const peakBox = document.getElementById('scopePeakReadout');
+    if (peakBox) {
+      peakBox.innerHTML = `
+        <div class="axis-mini"><div class="axis-mini-top"><span>PEAK |X-VEL|</span></div><div class="axis-mini-pos">${peakVel.toFixed(1)} mm/s</div></div>
+        <div class="axis-mini"><div class="axis-mini-top"><span>PEAK VACUUM</span></div><div class="axis-mini-pos">${peakVac.toFixed(1)} kPa</div></div>
+        <div class="axis-mini"><div class="axis-mini-top"><span>WINDOW SAMPLES</span></div><div class="axis-mini-pos">${samples.length} pts (${latest.timeSec.toFixed(1)}s)</div></div>
+      `;
+    }
+  }
+
+  function renderStepBottleneckProfiler(stepTimings) {
+    const box = document.getElementById('stepBottleneckContainer');
+    if (!box) return;
+    if (!stepTimings.length) {
+      box.innerHTML = '<div style="color:#94a3b8;padding:12px;">자동운전(START)을 실행하면 각 유닛 스텝별 실측 소요 시간 및 병목 순위가 실시간 집계됩니다.</div>';
+      return;
+    }
+
+    const sorted = [...stepTimings].sort((a, b) => b.avgDurationMs - a.avgDurationMs);
+    const maxAvg = Math.max(1, sorted[0].avgDurationMs);
+
+    box.innerHTML = sorted.map((st, idx) => {
+      const pct = Math.min(100, Math.round((st.avgDurationMs / maxAvg) * 100));
+      const barColor = idx === 0 ? '#f59e0b' : (idx < 3 ? '#38bdf8' : '#22c55e');
+      const rankTag = idx === 0 ? '<span class="paused-tag">병목 #1</span>' : `#${idx + 1}`;
+      return `
+        <div class="axis-mini" style="padding:8px 10px;">
+          <div style="display:flex;justify-content:space-between;align-items:center;font-size:11.5px;">
+            <span><strong>${rankTag} ${escapeHtml(st.unitId)}.${escapeHtml(st.stateId)}</strong> — ${escapeHtml(st.stateName)}</span>
+            <span class="mono" style="color:${barColor};font-weight:700;">평균 ${st.avgDurationMs} ms (최대 ${st.maxDurationMs} ms | ${st.hitCount}회)</span>
+          </div>
+          <div style="width:100%;height:7px;background:#1e293b;border-radius:4px;margin-top:5px;overflow:hidden;">
+            <div style="width:${pct}%;height:100%;background:${barColor};"></div>
+          </div>
+        </div>
+      `;
+    }).join('');
   }
 
   // --- Live Telemetry ---
@@ -1213,6 +1460,27 @@
       }).join('');
     }
 
+    // OPC-UA Live AddressSpace Node Table
+    const opcBody = document.querySelector('#opcUaNodesTable tbody');
+    if (opcBody && telemetry.opcUaNodes) {
+      opcBody.innerHTML = telemetry.opcUaNodes.map(n => `
+        <tr>
+          <td class="mono" style="color:#a5f3fc;font-size:11px;">${escapeHtml(n.nodeId)}</td>
+          <td><strong>${escapeHtml(n.browseName)}</strong></td>
+          <td class="mono">${escapeHtml(n.dataType)}</td>
+          <td class="mono" style="color:#4ade80;font-weight:700;">${escapeHtml(n.value)}</td>
+          <td><span class="badge-ok">${escapeHtml(n.quality)}</span></td>
+        </tr>
+      `).join('');
+    }
+
+    // Oscilloscope Freeze button indicator
+    const frzBtn = document.getElementById('scopeFreezeBtn');
+    if (frzBtn) {
+      frzBtn.textContent = telemetry.traceFrozen ? '▶ 파형 캡처 재개 (Resume)' : '⏸ 파형 홀드 (Freeze)';
+      frzBtn.classList.toggle('btn-active-mode', !!telemetry.traceFrozen);
+    }
+
     // Persistent Audit Trail Table
     const auditBody = document.querySelector('#auditHistoryTable tbody');
     if (auditBody && telemetry.auditRecords) {
@@ -1246,9 +1514,11 @@
   }
 
   async function postJson(url, body) {
+    const headers = { 'Content-Type': 'application/json', 'X-FB-Role': studioRole };
+    if (studioToken) headers['X-FB-Token'] = studioToken;
     const resp = await fetch(url, {
       method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
+      headers,
       body: JSON.stringify(body)
     });
     return resp.json();

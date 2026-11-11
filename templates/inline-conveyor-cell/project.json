@@ -1,5 +1,5 @@
 {
-  "schemaVersion": "1.2.0",
+  "schemaVersion": "1.3.0",
   "equipment": {
     "id": "BatteryInline_Cell02",
     "name": "이차전지 모듈 인라인 컨베이어 & 로봇 조립 셀 #02",
@@ -34,27 +34,137 @@
       "enabled": true,
       "useLoopbackSimulation": true,
       "pollIntervalMs": 100
+    },
+    {
+      "id": "DRV_LS_XGT",
+      "name": "국내 물류 존 PLC (LS Electric XGT FENet Binary)",
+      "protocol": "LsXgtFenet",
+      "endpoint": "192.168.20.12:2004",
+      "enabled": true,
+      "useLoopbackSimulation": true,
+      "pollIntervalMs": 40
+    },
+    {
+      "id": "DRV_SIEMENS_S7",
+      "name": "유럽형 셀 스태킹 모듈 PLC (Siemens S7-1500 ISO-on-TCP)",
+      "protocol": "SiemensS7",
+      "endpoint": "192.168.20.15:102",
+      "enabled": true,
+      "useLoopbackSimulation": true,
+      "pollIntervalMs": 40
+    },
+    {
+      "id": "DRV_OPCUA_BRIDGE",
+      "name": "배터리 라인 통합 모니터링 (OPC-UA AddressSpace)",
+      "protocol": "OpcUa",
+      "endpoint": "opc.tcp://127.0.0.1:4840/BatteryInline",
+      "enabled": true,
+      "useLoopbackSimulation": true,
+      "pollIntervalMs": 50
     }
   ],
   "handshakeSignals": [
-    { "id": "HS_PartReady", "description": "Conveyor -> Robot: 스토퍼 존 팔레트 정위치 도착 완료", "initialValue": false },
-    { "id": "HS_StageEmpty", "description": "Conveyor -> Robot: 조립 지그 배출 완료 (신규 투입 가능)", "initialValue": true },
-    { "id": "HS_StageBonded", "description": "Robot -> Conveyor: 셀 적재 완료 (컨베이어 언클램프 배출 요청)", "initialValue": false }
+    {
+      "id": "HS_PartReady",
+      "description": "Conveyor -> Robot: 스토퍼 존 팔레트 정위치 도착 완료",
+      "initialValue": false
+    },
+    {
+      "id": "HS_StageEmpty",
+      "description": "Conveyor -> Robot: 조립 지그 배출 완료 (신규 투입 가능)",
+      "initialValue": true
+    },
+    {
+      "id": "HS_StageBonded",
+      "description": "Robot -> Conveyor: 셀 적재 완료 (컨베이어 언클램프 배출 요청)",
+      "initialValue": false
+    }
   ],
   "ioPoints": [
-    { "id": "DI_EmoOk", "direction": "DI", "channel": 0, "description": "비상정지(EMO) B접점 정상", "defaultSimValue": 1 },
-    { "id": "DI_SafetyDoorClosed", "direction": "DI", "channel": 1, "description": "안전 펜스 도어 인터락 닫힘", "defaultSimValue": 1 },
-    { "id": "DI_InTrayPartExist", "direction": "DI", "channel": 2, "description": "인입 컨베이어 셀 감지 포토센서", "defaultSimValue": 1 },
-    { "id": "DI_StageClampFwd", "direction": "DI", "channel": 3, "description": "팔레트 스토퍼 클램프 전진 센서", "defaultSimValue": 0 },
-    { "id": "DI_StageClampBwd", "direction": "DI", "channel": 4, "description": "팔레트 스토퍼 클램프 후진 센서", "defaultSimValue": 1 },
-    { "id": "DI_NozzleVacOk", "direction": "DI", "channel": 7, "description": "로봇 그리퍼 진공 흡착 완료 센서", "defaultSimValue": 0 },
-
-    { "id": "DO_StageClampFwd", "direction": "DO", "channel": 0, "description": "팔레트 스토퍼 클램프 전진 솔레노이드", "defaultSimValue": 0 },
-    { "id": "DO_StageClampBwd", "direction": "DO", "channel": 1, "description": "팔레트 스토퍼 클램프 후진 솔레노이드", "defaultSimValue": 1 },
-    { "id": "DO_NozzleVacOn", "direction": "DO", "channel": 4, "description": "로봇 그리퍼 진공 밸브 ON", "defaultSimValue": 0 },
-    { "id": "DO_NozzleBlowOn", "direction": "DO", "channel": 5, "description": "로봇 그리퍼 파기 밸브 ON", "defaultSimValue": 0 },
-    { "id": "DO_VisionTrigger", "direction": "DO", "channel": 6, "description": "셀 바코드/비전 트리거 출력", "defaultSimValue": 0 },
-    { "id": "DO_TowerLampGreen", "direction": "DO", "channel": 7, "description": "경광등 녹색 (인라인 자동운전)", "defaultSimValue": 0 }
+    {
+      "id": "DI_EmoOk",
+      "direction": "DI",
+      "channel": 0,
+      "description": "비상정지(EMO) B접점 정상",
+      "defaultSimValue": 1
+    },
+    {
+      "id": "DI_SafetyDoorClosed",
+      "direction": "DI",
+      "channel": 1,
+      "description": "안전 펜스 도어 인터락 닫힘",
+      "defaultSimValue": 1
+    },
+    {
+      "id": "DI_InTrayPartExist",
+      "direction": "DI",
+      "channel": 2,
+      "description": "인입 컨베이어 셀 감지 포토센서",
+      "defaultSimValue": 1
+    },
+    {
+      "id": "DI_StageClampFwd",
+      "direction": "DI",
+      "channel": 3,
+      "description": "팔레트 스토퍼 클램프 전진 센서",
+      "defaultSimValue": 0
+    },
+    {
+      "id": "DI_StageClampBwd",
+      "direction": "DI",
+      "channel": 4,
+      "description": "팔레트 스토퍼 클램프 후진 센서",
+      "defaultSimValue": 1
+    },
+    {
+      "id": "DI_NozzleVacOk",
+      "direction": "DI",
+      "channel": 7,
+      "description": "로봇 그리퍼 진공 흡착 완료 센서",
+      "defaultSimValue": 0
+    },
+    {
+      "id": "DO_StageClampFwd",
+      "direction": "DO",
+      "channel": 0,
+      "description": "팔레트 스토퍼 클램프 전진 솔레노이드",
+      "defaultSimValue": 0
+    },
+    {
+      "id": "DO_StageClampBwd",
+      "direction": "DO",
+      "channel": 1,
+      "description": "팔레트 스토퍼 클램프 후진 솔레노이드",
+      "defaultSimValue": 1
+    },
+    {
+      "id": "DO_NozzleVacOn",
+      "direction": "DO",
+      "channel": 4,
+      "description": "로봇 그리퍼 진공 밸브 ON",
+      "defaultSimValue": 0
+    },
+    {
+      "id": "DO_NozzleBlowOn",
+      "direction": "DO",
+      "channel": 5,
+      "description": "로봇 그리퍼 파기 밸브 ON",
+      "defaultSimValue": 0
+    },
+    {
+      "id": "DO_VisionTrigger",
+      "direction": "DO",
+      "channel": 6,
+      "description": "셀 바코드/비전 트리거 출력",
+      "defaultSimValue": 0
+    },
+    {
+      "id": "DO_TowerLampGreen",
+      "direction": "DO",
+      "channel": 7,
+      "description": "경광등 녹색 (인라인 자동운전)",
+      "defaultSimValue": 0
+    }
   ],
   "axes": [
     {
@@ -68,9 +178,24 @@
       "maxAccel": 5000.0,
       "inPositionWindow": 0.05,
       "positions": [
-        { "id": "Pos_Standby", "target": 0.0, "velocity": 800.0, "description": "대기 원점" },
-        { "id": "Pos_PickTray", "target": 80.0, "velocity": 950.0, "description": "셀 인입 버퍼 픽업 위치" },
-        { "id": "Pos_BondStage", "target": 360.0, "velocity": 900.0, "description": "모듈 팔레트 적재 위치" }
+        {
+          "id": "Pos_Standby",
+          "target": 0.0,
+          "velocity": 800.0,
+          "description": "대기 원점"
+        },
+        {
+          "id": "Pos_PickTray",
+          "target": 80.0,
+          "velocity": 950.0,
+          "description": "셀 인입 버퍼 픽업 위치"
+        },
+        {
+          "id": "Pos_BondStage",
+          "target": 360.0,
+          "velocity": 900.0,
+          "description": "모듈 팔레트 적재 위치"
+        }
       ]
     },
     {
@@ -84,9 +209,24 @@
       "maxAccel": 2800.0,
       "inPositionWindow": 0.02,
       "positions": [
-        { "id": "Pos_SafeUp", "target": 0.0, "velocity": 420.0, "description": "안전 상승 높이 (0mm)" },
-        { "id": "Pos_PickDown", "target": 40.0, "velocity": 260.0, "description": "셀 픽업 하강 높이" },
-        { "id": "Pos_BondDown", "target": 46.0, "velocity": 220.0, "description": "모듈 삽입 하강 높이" }
+        {
+          "id": "Pos_SafeUp",
+          "target": 0.0,
+          "velocity": 420.0,
+          "description": "안전 상승 높이 (0mm)"
+        },
+        {
+          "id": "Pos_PickDown",
+          "target": 40.0,
+          "velocity": 260.0,
+          "description": "셀 픽업 하강 높이"
+        },
+        {
+          "id": "Pos_BondDown",
+          "target": 46.0,
+          "velocity": 220.0,
+          "description": "모듈 삽입 하강 높이"
+        }
       ]
     },
     {
@@ -100,8 +240,18 @@
       "maxAccel": 3000.0,
       "inPositionWindow": 0.02,
       "positions": [
-        { "id": "Pos_ZeroDeg", "target": 0.0, "velocity": 400.0, "description": "0도 정방향" },
-        { "id": "Pos_Aligned", "target": 0.0, "velocity": 400.0, "description": "정렬 완료 각도" }
+        {
+          "id": "Pos_ZeroDeg",
+          "target": 0.0,
+          "velocity": 400.0,
+          "description": "0도 정방향"
+        },
+        {
+          "id": "Pos_Aligned",
+          "target": 0.0,
+          "velocity": 400.0,
+          "description": "정렬 완료 각도"
+        }
       ]
     }
   ],
@@ -174,7 +324,9 @@
       "severity": "CriticalAbort",
       "message": "비상정지 스위치가 작동되었습니다.",
       "causeHint": "EMO 스위치 해제 상태 확인",
-      "recoveryOptions": ["Abort"]
+      "recoveryOptions": [
+        "Abort"
+      ]
     },
     {
       "code": 1002,
@@ -182,7 +334,9 @@
       "severity": "CriticalAbort",
       "message": "로봇 셀 안전 펜스 도어가 개방되었습니다.",
       "causeHint": "안전 도어 스위치 확인",
-      "recoveryOptions": ["Abort"]
+      "recoveryOptions": [
+        "Abort"
+      ]
     },
     {
       "code": 1010,
@@ -190,7 +344,10 @@
       "severity": "Heavy",
       "message": "Z축이 안전 높이(5.0mm 이하)에 있지 않아 X축 이동이 차단되었습니다.",
       "causeHint": "Axis_Z 상승 후 재시도",
-      "recoveryOptions": ["Retry", "Abort"]
+      "recoveryOptions": [
+        "Retry",
+        "Abort"
+      ]
     },
     {
       "code": 2001,
@@ -198,7 +355,10 @@
       "severity": "Heavy",
       "message": "컨베이어 팔레트 스토퍼 실린더 동작 시간 초과.",
       "causeHint": "공압 및 리드 센서 확인",
-      "recoveryOptions": ["Retry", "Abort"]
+      "recoveryOptions": [
+        "Retry",
+        "Abort"
+      ]
     },
     {
       "code": 2003,
@@ -206,7 +366,10 @@
       "severity": "Heavy",
       "message": "배터리 셀 진공 그리퍼 흡착 시간 초과.",
       "causeHint": "셀 위치 및 진공 패드 밀착 점검",
-      "recoveryOptions": ["Retry", "Abort"]
+      "recoveryOptions": [
+        "Retry",
+        "Abort"
+      ]
     }
   ],
   "recipes": [
@@ -231,153 +394,296 @@
           "id": "R00_WaitCell",
           "name": "인입 셀 & 팔레트 대기",
           "nodeType": "Initial",
-          "position": { "x": 60, "y": 90 },
-          "action": { "command": "MoveAxisNamed", "target": "Axis_Z", "argument": "Pos_SafeUp" },
+          "position": {
+            "x": 60,
+            "y": 90
+          },
+          "action": {
+            "command": "MoveAxisNamed",
+            "target": "Axis_Z",
+            "argument": "Pos_SafeUp"
+          },
           "timeoutMs": 5000,
           "timeoutAlarmCode": 1010,
           "transitions": [
-            { "toStateId": "R10_ClampPallet", "condition": "Axis_Z.InPos(Pos_SafeUp) && HS_PartReady == 1 && HS_StageEmpty == 1", "label": "투입 준비됨" }
+            {
+              "toStateId": "R10_ClampPallet",
+              "condition": "Axis_Z.InPos(Pos_SafeUp) && HS_PartReady == 1 && HS_StageEmpty == 1",
+              "label": "투입 준비됨"
+            }
           ]
         },
         {
           "id": "R10_ClampPallet",
           "name": "팔레트 스토퍼 클램핑",
           "nodeType": "Action",
-          "position": { "x": 320, "y": 90 },
-          "action": { "command": "CylinderActuate", "target": "Cyl_StageClamp", "argument": "Fwd" },
+          "position": {
+            "x": 320,
+            "y": 90
+          },
+          "action": {
+            "command": "CylinderActuate",
+            "target": "Cyl_StageClamp",
+            "argument": "Fwd"
+          },
           "timeoutMs": 1500,
           "timeoutAlarmCode": 2001,
           "transitions": [
-            { "toStateId": "R20_MovePick", "condition": "Cyl_StageClamp.IsFwd", "label": "고정 완료" }
+            {
+              "toStateId": "R20_MovePick",
+              "condition": "Cyl_StageClamp.IsFwd",
+              "label": "고정 완료"
+            }
           ]
         },
         {
           "id": "R20_MovePick",
           "name": "셀 버퍼 X축 이동",
           "nodeType": "Action",
-          "position": { "x": 580, "y": 90 },
-          "action": { "command": "MoveAxisNamed", "target": "Axis_X", "argument": "Pos_PickTray" },
+          "position": {
+            "x": 580,
+            "y": 90
+          },
+          "action": {
+            "command": "MoveAxisNamed",
+            "target": "Axis_X",
+            "argument": "Pos_PickTray"
+          },
           "timeoutMs": 3000,
           "timeoutAlarmCode": 1010,
           "transitions": [
-            { "toStateId": "R30_DownPick", "condition": "Axis_X.InPos(Pos_PickTray)", "label": "픽업 X 도달" }
+            {
+              "toStateId": "R30_DownPick",
+              "condition": "Axis_X.InPos(Pos_PickTray)",
+              "label": "픽업 X 도달"
+            }
           ]
         },
         {
           "id": "R30_DownPick",
           "name": "그리퍼 Z축 하강",
           "nodeType": "Action",
-          "position": { "x": 840, "y": 90 },
-          "action": { "command": "MoveAxisNamed", "target": "Axis_Z", "argument": "Pos_PickDown" },
+          "position": {
+            "x": 840,
+            "y": 90
+          },
+          "action": {
+            "command": "MoveAxisNamed",
+            "target": "Axis_Z",
+            "argument": "Pos_PickDown"
+          },
           "timeoutMs": 2500,
           "timeoutAlarmCode": 1010,
           "transitions": [
-            { "toStateId": "R40_GripOn", "condition": "Axis_Z.InPos(Pos_PickDown)", "label": "하강 완료" }
+            {
+              "toStateId": "R40_GripOn",
+              "condition": "Axis_Z.InPos(Pos_PickDown)",
+              "label": "하강 완료"
+            }
           ]
         },
         {
           "id": "R40_GripOn",
           "name": "그리퍼 진공 흡착",
           "nodeType": "Action",
-          "position": { "x": 840, "y": 250 },
-          "action": { "command": "VacuumActuate", "target": "Vac_HeadNozzle", "argument": "Suction" },
+          "position": {
+            "x": 840,
+            "y": 250
+          },
+          "action": {
+            "command": "VacuumActuate",
+            "target": "Vac_HeadNozzle",
+            "argument": "Suction"
+          },
           "timeoutMs": 1200,
           "timeoutAlarmCode": 2003,
           "transitions": [
-            { "toStateId": "R50_UpSafe", "condition": "Vac_HeadNozzle.IsVacuumOk", "label": "흡착 완료" }
+            {
+              "toStateId": "R50_UpSafe",
+              "condition": "Vac_HeadNozzle.IsVacuumOk",
+              "label": "흡착 완료"
+            }
           ]
         },
         {
           "id": "R50_UpSafe",
           "name": "Z축 안전 높이 복귀",
           "nodeType": "Action",
-          "position": { "x": 580, "y": 250 },
-          "action": { "command": "MoveAxisNamed", "target": "Axis_Z", "argument": "Pos_SafeUp" },
+          "position": {
+            "x": 580,
+            "y": 250
+          },
+          "action": {
+            "command": "MoveAxisNamed",
+            "target": "Axis_Z",
+            "argument": "Pos_SafeUp"
+          },
           "timeoutMs": 2500,
           "timeoutAlarmCode": 1010,
           "transitions": [
-            { "toStateId": "R55_ClearFeed", "condition": "Axis_Z.InPos(Pos_SafeUp)", "label": "상승 완료" }
+            {
+              "toStateId": "R55_ClearFeed",
+              "condition": "Axis_Z.InPos(Pos_SafeUp)",
+              "label": "상승 완료"
+            }
           ]
         },
         {
           "id": "R55_ClearFeed",
           "name": "컨베이어 차기 셀 공급 요청",
           "nodeType": "Action",
-          "position": { "x": 320, "y": 250 },
-          "action": { "command": "SetSignal", "target": "HS_PartReady", "argument": "false" },
+          "position": {
+            "x": 320,
+            "y": 250
+          },
+          "action": {
+            "command": "SetSignal",
+            "target": "HS_PartReady",
+            "argument": "false"
+          },
           "timeoutMs": 1000,
           "transitions": [
-            { "toStateId": "R60_MoveModule", "condition": "HS_PartReady == 0", "label": "이송 개시" }
+            {
+              "toStateId": "R60_MoveModule",
+              "condition": "HS_PartReady == 0",
+              "label": "이송 개시"
+            }
           ]
         },
         {
           "id": "R60_MoveModule",
           "name": "모듈 팔레트 X축 이동",
           "nodeType": "Action",
-          "position": { "x": 60, "y": 250 },
-          "action": { "command": "MoveAxisNamed", "target": "Axis_X", "argument": "Pos_BondStage" },
+          "position": {
+            "x": 60,
+            "y": 250
+          },
+          "action": {
+            "command": "MoveAxisNamed",
+            "target": "Axis_X",
+            "argument": "Pos_BondStage"
+          },
           "timeoutMs": 3000,
           "timeoutAlarmCode": 1010,
           "transitions": [
-            { "toStateId": "R70_DownPlace", "condition": "Axis_X.InPos(Pos_BondStage)", "label": "팔레트 도달" }
+            {
+              "toStateId": "R70_DownPlace",
+              "condition": "Axis_X.InPos(Pos_BondStage)",
+              "label": "팔레트 도달"
+            }
           ]
         },
         {
           "id": "R70_DownPlace",
           "name": "셀 안착 Z축 하강",
           "nodeType": "Action",
-          "position": { "x": 60, "y": 410 },
-          "action": { "command": "MoveAxisNamed", "target": "Axis_Z", "argument": "Pos_BondDown" },
+          "position": {
+            "x": 60,
+            "y": 410
+          },
+          "action": {
+            "command": "MoveAxisNamed",
+            "target": "Axis_Z",
+            "argument": "Pos_BondDown"
+          },
           "timeoutMs": 2500,
           "timeoutAlarmCode": 1010,
           "transitions": [
-            { "toStateId": "R80_Release", "condition": "Axis_Z.InPos(Pos_BondDown)", "label": "안착 도달" }
+            {
+              "toStateId": "R80_Release",
+              "condition": "Axis_Z.InPos(Pos_BondDown)",
+              "label": "안착 도달"
+            }
           ]
         },
         {
           "id": "R80_Release",
           "name": "그리퍼 진공 파기 해제",
           "nodeType": "Action",
-          "position": { "x": 320, "y": 410 },
-          "action": { "command": "VacuumActuate", "target": "Vac_HeadNozzle", "argument": "Release" },
+          "position": {
+            "x": 320,
+            "y": 410
+          },
+          "action": {
+            "command": "VacuumActuate",
+            "target": "Vac_HeadNozzle",
+            "argument": "Release"
+          },
           "timeoutMs": 1200,
           "timeoutAlarmCode": 2003,
           "transitions": [
-            { "toStateId": "R90_ReturnUp", "condition": "!Vac_HeadNozzle.IsVacuumOk", "label": "해제 확인" }
+            {
+              "toStateId": "R90_ReturnUp",
+              "condition": "!Vac_HeadNozzle.IsVacuumOk",
+              "label": "해제 확인"
+            }
           ]
         },
         {
           "id": "R90_ReturnUp",
           "name": "안착 후 Z축 안전 상승",
           "nodeType": "Action",
-          "position": { "x": 580, "y": 410 },
-          "action": { "command": "MoveAxisNamed", "target": "Axis_Z", "argument": "Pos_SafeUp" },
+          "position": {
+            "x": 580,
+            "y": 410
+          },
+          "action": {
+            "command": "MoveAxisNamed",
+            "target": "Axis_Z",
+            "argument": "Pos_SafeUp"
+          },
           "timeoutMs": 2500,
           "timeoutAlarmCode": 1010,
           "transitions": [
-            { "toStateId": "R95_MarkFull", "condition": "Axis_Z.InPos(Pos_SafeUp)", "label": "안전 상승" }
+            {
+              "toStateId": "R95_MarkFull",
+              "condition": "Axis_Z.InPos(Pos_SafeUp)",
+              "label": "안전 상승"
+            }
           ]
         },
         {
           "id": "R95_MarkFull",
           "name": "컨베이어 배출 신호 전달",
           "nodeType": "Action",
-          "position": { "x": 840, "y": 410 },
-          "action": { "command": "SetSignal", "target": "HS_StageEmpty", "argument": "false" },
+          "position": {
+            "x": 840,
+            "y": 410
+          },
+          "action": {
+            "command": "SetSignal",
+            "target": "HS_StageEmpty",
+            "argument": "false"
+          },
           "timeoutMs": 1000,
           "transitions": [
-            { "toStateId": "R99_NotifyOut", "condition": "HS_StageEmpty == 0", "label": "배출 지시" }
+            {
+              "toStateId": "R99_NotifyOut",
+              "condition": "HS_StageEmpty == 0",
+              "label": "배출 지시"
+            }
           ]
         },
         {
           "id": "R99_NotifyOut",
           "name": "HS_StageBonded 세트",
           "nodeType": "Action",
-          "position": { "x": 840, "y": 530 },
-          "action": { "command": "SetSignal", "target": "HS_StageBonded", "argument": "true" },
+          "position": {
+            "x": 840,
+            "y": 530
+          },
+          "action": {
+            "command": "SetSignal",
+            "target": "HS_StageBonded",
+            "argument": "true"
+          },
           "timeoutMs": 1000,
           "transitions": [
-            { "toStateId": "R00_WaitCell", "condition": "HS_StageBonded == 1", "label": "다음 사이클" }
+            {
+              "toStateId": "R00_WaitCell",
+              "condition": "HS_StageBonded == 1",
+              "label": "다음 사이클"
+            }
           ]
         }
       ]
@@ -391,56 +697,111 @@
           "id": "C00_FeedCell",
           "name": "셀 버퍼 컨베이어 피딩",
           "nodeType": "Initial",
-          "position": { "x": 80, "y": 140 },
-          "action": { "command": "DwellRecipeParam", "target": "Recipe", "argument": "ConveyorFeedMs" },
+          "position": {
+            "x": 80,
+            "y": 140
+          },
+          "action": {
+            "command": "DwellRecipeParam",
+            "target": "Recipe",
+            "argument": "ConveyorFeedMs"
+          },
           "timeoutMs": 2000,
           "transitions": [
-            { "toStateId": "C10_SetReady", "condition": "StepDwellCompleted && HS_PartReady == 0", "label": "셀 도착" }
+            {
+              "toStateId": "C10_SetReady",
+              "condition": "StepDwellCompleted && HS_PartReady == 0",
+              "label": "셀 도착"
+            }
           ]
         },
         {
           "id": "C10_SetReady",
           "name": "로봇 픽업 허가 신호 ON",
           "nodeType": "Action",
-          "position": { "x": 380, "y": 140 },
-          "action": { "command": "SetSignal", "target": "HS_PartReady", "argument": "true" },
+          "position": {
+            "x": 380,
+            "y": 140
+          },
+          "action": {
+            "command": "SetSignal",
+            "target": "HS_PartReady",
+            "argument": "true"
+          },
           "timeoutMs": 0,
           "transitions": [
-            { "toStateId": "C20_WaitPlaceDone", "condition": "HS_StageBonded == 1 && Axis_Z.InPos(Pos_SafeUp)", "label": "적재 완료 수신" }
+            {
+              "toStateId": "C20_WaitPlaceDone",
+              "condition": "HS_StageBonded == 1 && Axis_Z.InPos(Pos_SafeUp)",
+              "label": "적재 완료 수신"
+            }
           ]
         },
         {
           "id": "C20_WaitPlaceDone",
           "name": "스토퍼 언클램프 및 팔레트 배출",
           "nodeType": "Action",
-          "position": { "x": 680, "y": 140 },
-          "action": { "command": "CylinderActuate", "target": "Cyl_StageClamp", "argument": "Bwd" },
+          "position": {
+            "x": 680,
+            "y": 140
+          },
+          "action": {
+            "command": "CylinderActuate",
+            "target": "Cyl_StageClamp",
+            "argument": "Bwd"
+          },
           "timeoutMs": 1500,
           "timeoutAlarmCode": 2001,
           "transitions": [
-            { "toStateId": "C30_ClearFlag", "condition": "Cyl_StageClamp.IsBwd", "label": "언클램프 완료" }
+            {
+              "toStateId": "C30_ClearFlag",
+              "condition": "Cyl_StageClamp.IsBwd",
+              "label": "언클램프 완료"
+            }
           ]
         },
         {
           "id": "C30_ClearFlag",
           "name": "적재 플래그 해제",
           "nodeType": "Action",
-          "position": { "x": 680, "y": 300 },
-          "action": { "command": "SetSignal", "target": "HS_StageBonded", "argument": "false" },
+          "position": {
+            "x": 680,
+            "y": 300
+          },
+          "action": {
+            "command": "SetSignal",
+            "target": "HS_StageBonded",
+            "argument": "false"
+          },
           "timeoutMs": 1000,
           "transitions": [
-            { "toStateId": "C40_CompleteLotCount", "condition": "HS_StageBonded == 0", "label": "수량 집계" }
+            {
+              "toStateId": "C40_CompleteLotCount",
+              "condition": "HS_StageBonded == 0",
+              "label": "수량 집계"
+            }
           ]
         },
         {
           "id": "C40_CompleteLotCount",
           "name": "모듈 생산 카운트 및 차기 팔레트 준비",
           "nodeType": "CycleComplete",
-          "position": { "x": 380, "y": 300 },
-          "action": { "command": "SetSignal", "target": "HS_StageEmpty", "argument": "true" },
+          "position": {
+            "x": 380,
+            "y": 300
+          },
+          "action": {
+            "command": "SetSignal",
+            "target": "HS_StageEmpty",
+            "argument": "true"
+          },
           "timeoutMs": 1000,
           "transitions": [
-            { "toStateId": "C00_FeedCell", "condition": "HS_StageEmpty == 1", "label": "반복" }
+            {
+              "toStateId": "C00_FeedCell",
+              "condition": "HS_StageEmpty == 1",
+              "label": "반복"
+            }
           ]
         }
       ]

@@ -38,6 +38,7 @@ public sealed class FieldDriverManager : IDisposable
 {
     private readonly List<(IFieldDriverPlugin Driver, double ElapsedMs)> _entries = [];
     private SecsGemHsmsFieldDriver? _secsGemDriver;
+    private OpcUaFieldDriver? _opcUaDriver;
     private readonly Lock _sync = new();
 
     public FieldDriverManager(IEnumerable<FieldDriverSpec> specs)
@@ -52,6 +53,7 @@ public sealed class FieldDriverManager : IDisposable
             foreach (var (drv, _) in _entries) drv.Dispose();
             _entries.Clear();
             _secsGemDriver = null;
+            _opcUaDriver = null;
 
             foreach (var spec in specs)
             {
@@ -59,6 +61,9 @@ public sealed class FieldDriverManager : IDisposable
                 {
                     "ModbusTcp" => new ModbusTcpFieldDriver(spec),
                     "MelsecMc3E" => new MelsecMc3EFieldDriver(spec),
+                    "SiemensS7" => new SiemensS7FieldDriver(spec),
+                    "LsXgtFenet" => new LsXgtFenetFieldDriver(spec),
+                    "OpcUa" => new OpcUaFieldDriver(spec),
                     "MotionBoardSdk" => new MotionBoardSdkFieldDriver(spec),
                     "SecsGemHsms" => new SecsGemHsmsFieldDriver(spec),
                     _ => new ModbusTcpFieldDriver(spec)
@@ -67,6 +72,10 @@ public sealed class FieldDriverManager : IDisposable
                 if (plugin is SecsGemHsmsFieldDriver gem)
                 {
                     _secsGemDriver = gem;
+                }
+                if (plugin is OpcUaFieldDriver opc)
+                {
+                    _opcUaDriver = opc;
                 }
                 _entries.Add((plugin, 0.0));
             }
@@ -139,6 +148,14 @@ public sealed class FieldDriverManager : IDisposable
         lock (_sync)
         {
             return _secsGemDriver?.RecentTraces ?? [];
+        }
+    }
+
+    public IReadOnlyList<OpcUaNodeValue> GetOpcUaNodes()
+    {
+        lock (_sync)
+        {
+            return _opcUaDriver?.GetAddressSpaceSnapshot() ?? [];
         }
     }
 

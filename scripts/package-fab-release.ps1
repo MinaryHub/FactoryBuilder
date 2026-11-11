@@ -1,5 +1,5 @@
 ﻿param(
-    [string]$Version = "1.0.0"
+    [string]$Version = "1.1.0"
 )
 
 $ErrorActionPreference = "Stop"
@@ -66,7 +66,9 @@ $TrackedFiles = @(
     "templates/semi-pick-and-place/project.json",
     "templates/inline-conveyor-cell/project.json",
     "src/studio-app/public/index.html",
+    "src/studio-app/public/hmi.html",
     "src/studio-app/public/app.js",
+    "src/studio-app/public/hmi.js",
     "src/studio-app/public/twin3d.js"
 )
 

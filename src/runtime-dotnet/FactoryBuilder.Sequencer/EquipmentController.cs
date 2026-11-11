@@ -4,6 +4,7 @@ using FactoryBuilder.Core.Models;
 using FactoryBuilder.Core.PackMl;
 using FactoryBuilder.Core.Safety;
 using FactoryBuilder.Drivers;
+using FactoryBuilder.Sequencer.Diagnostics;
 using FactoryBuilder.Sequencer.Scripting;
 using FactoryBuilder.SimEngine;
 
@@ -26,6 +27,7 @@ public sealed class FsmUnitRunner
     private readonly IReadOnlyDictionary<string, CustomSequenceHook> _hooks;
     private readonly Dictionary<string, FsmStateSpec> _states;
     private readonly HashSet<string> _breakpoints = new(StringComparer.OrdinalIgnoreCase);
+    private readonly Dictionary<string, (double TotalMs, double LastMs, double MaxMs, int Hits)> _stepStats = new(StringComparer.OrdinalIgnoreCase);
 
     private FsmStateSpec _currentState;
     private bool _entryExecuted;
@@ -106,8 +108,26 @@ public sealed class FsmUnitRunner
         {
             CompletedCycles = 0;
             LastCycleTimeMs = 0;
+            _stepStats.Clear();
         }
     }
+
+    public IReadOnlyList<StepTimingStat> GetStepTimings() =>
+        _spec.States
+            .Where(s => _stepStats.ContainsKey(s.Id))
+            .Select(s =>
+            {
+                var st = _stepStats[s.Id];
+                return new StepTimingStat(
+                    UnitId,
+                    s.Id,
+                    s.Name,
+                    Math.Round(st.LastMs, 1),
+                    Math.Round(st.TotalMs / Math.Max(1, st.Hits), 1),
+                    Math.Round(st.MaxMs, 1),
+                    st.Hits);
+            })
+            .ToList();
 
     public void ReenterCurrentState()
     {
@@ -169,6 +189,16 @@ public sealed class FsmUnitRunner
                 _stepGateGranted = false;
                 IsStepPaused = false;
                 var prevId = _currentState.Id;
+                var finishedMs = Math.Max(dtMs, _stepElapsedMs);
+                if (_stepStats.TryGetValue(prevId, out var curStat))
+                {
+                    _stepStats[prevId] = (curStat.TotalMs + finishedMs, finishedMs, Math.Max(curStat.MaxMs, finishedMs), curStat.Hits + 1);
+                }
+                else
+                {
+                    _stepStats[prevId] = (finishedMs, finishedMs, finishedMs, 1);
+                }
+
                 _currentState = _states[tr.ToStateId];
                 _entryExecuted = false;
                 _customHookCompleted = false;
@@ -287,6 +317,7 @@ public sealed class EquipmentController : IDisposable
     public RoslynScriptCompiler ScriptCompiler { get; } = new();
     public FieldDriverManager Drivers { get; }
     public AuditHistoryStore AuditStore { get; }
+    public HighSpeedTraceBuffer TraceBuffer { get; } = new(500);
     public PackMlStateMachine PackMl { get; } = new();
     public IReadOnlyList<FsmUnitRunner> Units { get; private set; } = [];
     public bool SimulationEnabled { get; set; } = true;
@@ -323,6 +354,14 @@ public sealed class EquipmentController : IDisposable
         {
             var countingUnits = Units.Where(u => u.HasCycleCompleteNode).ToList();
             return countingUnits.Count > 0 ? countingUnits.Min(u => u.CompletedCycles) : 0;
+        }
+    }
+
+    public IReadOnlyList<StepTimingStat> GetAllStepTimings()
+    {
+        lock (_sync)
+        {
+            return Units.SelectMany(u => u.GetStepTimings()).ToList();
         }
     }
 
@@ -417,6 +456,9 @@ public sealed class EquipmentController : IDisposable
 
             // Cyclic Fieldbus / PLC / Motion / SECS-GEM Driver Poll
             Drivers.StepDrivers(Context, dtMs);
+
+            // Capture 100Hz Digital Storage Oscilloscope Sample
+            TraceBuffer.CaptureCycle(Context, Simulator, PackMl.CurrentState.ToString(), dtMs);
 
             if (PackMl.CurrentState is PackMlState.Execute or PackMlState.Starting or PackMlState.Unholding)
             {

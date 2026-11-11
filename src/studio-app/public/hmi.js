@@ -1,0 +1,244 @@
+(() => {
+  let project = null;
+  let telemetry = null;
+  let twin3d = null;
+  let currentRole = 'Operator';
+  let authToken = '';
+
+  async function init() {
+    const canvas = document.getElementById('hmiTwin3d');
+    if (canvas && window.FactoryTwin3D) {
+      twin3d = new window.FactoryTwin3D(canvas);
+    }
+
+    bindEvents();
+    await loadProject();
+    updateRoleUi();
+    connectWs();
+  }
+
+  function bindEvents() {
+    document.getElementById('hmiResetCamBtn').addEventListener('click', () => {
+      twin3d?.resetCamera();
+      if (telemetry) twin3d?.render(telemetry, project);
+    });
+
+    document.querySelectorAll('[data-packml]').forEach(btn => {
+      btn.addEventListener('click', async () => {
+        const res = await apiPost('/api/command/packml', { command: btn.dataset.packml });
+        showToast(res.message || btn.dataset.packml, res.accepted !== false);
+      });
+    });
+
+    document.getElementById('hmiRecipeSelect').addEventListener('change', async e => {
+      const res = await apiPost('/api/command/recipe', { recipeId: e.target.value });
+      showToast(res.message, res.accepted);
+    });
+
+    document.getElementById('hmiRoleBtn').addEventListener('click', () => {
+      if (currentRole !== 'Operator') {
+        currentRole = 'Operator';
+        authToken = '';
+        updateRoleUi();
+        showToast('운전자(Operator) 보호 모드로 잠금 전환되었습니다.', true);
+      } else {
+        document.getElementById('pinInputDisplay').value = '';
+        document.getElementById('pinModal').classList.remove('hidden');
+      }
+    });
+
+    document.getElementById('closePinModalBtn').addEventListener('click', () => {
+      document.getElementById('pinModal').classList.add('hidden');
+    });
+
+    document.querySelectorAll('[data-digit]').forEach(btn => {
+      btn.addEventListener('click', () => {
+        const inp = document.getElementById('pinInputDisplay');
+        if (inp.value.length < 8) inp.value += btn.dataset.digit;
+      });
+    });
+
+    document.getElementById('pinClearBtn').addEventListener('click', () => {
+      document.getElementById('pinInputDisplay').value = '';
+    });
+
+    document.getElementById('pinSubmitBtn').addEventListener('click', submitPinLogin);
+    document.getElementById('pinInputDisplay').addEventListener('keydown', e => {
+      if (e.key === 'Enter') submitPinLogin();
+    });
+  }
+
+  async function submitPinLogin() {
+    const pin = document.getElementById('pinInputDisplay').value.trim();
+    const targetRole = pin === '9999' ? 'Admin' : 'Engineer';
+    const res = await apiPost('/api/auth/login', { role: targetRole, pin });
+    if (res.accepted) {
+      currentRole = res.role;
+      authToken = res.token;
+      document.getElementById('pinModal').classList.add('hidden');
+      updateRoleUi();
+      showToast(res.message, true);
+    } else {
+      showToast(res.message || 'PIN 인증 실패', false);
+    }
+  }
+
+  function updateRoleUi() {
+    const badge = document.getElementById('hmiRoleBadge');
+    const btn = document.getElementById('hmiRoleBtn');
+    const lockedBox = document.getElementById('hmiManualLockedBox');
+    const ctrlBox = document.getElementById('hmiManualControlsBox');
+
+    if (currentRole === 'Operator') {
+      badge.textContent = '🔒 OPERATOR (운전자)';
+      badge.className = 'role-badge operator';
+      btn.textContent = '권한 잠금해제 (PIN)';
+      lockedBox.classList.remove('hidden');
+      ctrlBox.classList.add('hidden');
+    } else {
+      badge.textContent = `🔓 ${currentRole.toUpperCase()} (수동조작 활성)`;
+      badge.className = 'role-badge';
+      btn.textContent = '운전자 모드로 잠금';
+      lockedBox.classList.add('hidden');
+      ctrlBox.classList.remove('hidden');
+    }
+  }
+
+  async function loadProject() {
+    const resp = await fetch('/api/project');
+    project = await resp.json();
+    document.getElementById('hmiEquipTitle').textContent =
+      `${project.equipment.name} [${project.equipment.domain}]`;
+
+    const sel = document.getElementById('hmiRecipeSelect');
+    sel.innerHTML = project.recipes.map(r => `<option value="${esc(r.id)}">${esc(r.name)} (${esc(r.id)})</option>`).join('');
+
+    renderManualDrawer();
+  }
+
+  function renderManualDrawer() {
+    if (!project) return;
+    const box = document.getElementById('hmiManualControlsBox');
+    const axisRows = project.axes.map(ax => `
+      <div class="dev-row">
+        <div><strong>${esc(ax.id)}</strong> <span style="color:#8b9bb8;font-size:11px;">${esc(ax.name)}</span></div>
+        <div style="display:flex;gap:5px;flex-wrap:wrap;">
+          ${ax.positions.map(p => `<button class="btn btn-sm btn-reset" data-m-kind="AxisMoveNamed" data-m-target="${esc(ax.id)}" data-m-arg="${esc(p.id)}">${esc(p.id)} (${p.target})</button>`).join('')}
+        </div>
+      </div>
+    `).join('');
+
+    const devRows = project.devices.map(d => {
+      const btns = d.kind === 'DoubleActingCylinder'
+        ? `<button class="btn btn-sm" data-m-kind="Cylinder" data-m-target="${esc(d.id)}" data-m-arg="Fwd">전진(Fwd)</button>
+           <button class="btn btn-sm" data-m-kind="Cylinder" data-m-target="${esc(d.id)}" data-m-arg="Bwd">후진(Bwd)</button>`
+        : `<button class="btn btn-sm" data-m-kind="Vacuum" data-m-target="${esc(d.id)}" data-m-arg="Suction">진공 ON</button>
+           <button class="btn btn-sm" data-m-kind="Vacuum" data-m-target="${esc(d.id)}" data-m-arg="Release">진공 파기</button>`;
+      return `<div class="dev-row"><strong>${esc(d.name)}</strong><div style="display:flex;gap:5px;">${btns}</div></div>`;
+    }).join('');
+
+    box.innerHTML = axisRows + devRows;
+    box.querySelectorAll('[data-m-kind]').forEach(btn => {
+      btn.addEventListener('click', async () => {
+        const res = await apiPost('/api/command/manual', {
+          kind: btn.dataset.mKind,
+          target: btn.dataset.mTarget,
+          argument: btn.dataset.mArg
+        });
+        showToast(res.message, res.accepted);
+      });
+    });
+  }
+
+  function connectWs() {
+    const proto = location.protocol === 'https:' ? 'wss:' : 'ws:';
+    const ws = new WebSocket(`${proto}//${location.host}/ws/telemetry`);
+    ws.onmessage = ev => {
+      telemetry = JSON.parse(ev.data);
+      renderTelemetry();
+    };
+    ws.onclose = () => setTimeout(connectWs, 1500);
+  }
+
+  function renderTelemetry() {
+    if (!telemetry) return;
+
+    // If template switched in Studio, reload HMI project metadata automatically
+    if (project && telemetry.units && telemetry.units.length !== project.units.length) {
+      loadProject();
+    }
+
+    document.getElementById('hmiSubInfo').textContent =
+      `HAL: ${telemetry.halBackend} | Scan #${telemetry.scanCount} | E-Stop: ${telemetry.estopLatched ? 'LATCHED' : 'OK'}`;
+
+    // 3-Color Tower Lamp
+    const st = telemetry.packMlState;
+    const hasAlarm = telemetry.estopLatched || (telemetry.activeAlarms && telemetry.activeAlarms.length > 0) || st === 'Aborted';
+    const isRunning = st === 'Execute';
+    document.getElementById('lampRed').classList.toggle('lit', hasAlarm);
+    document.getElementById('lampGreen').classList.toggle('lit', !hasAlarm && isRunning);
+    document.getElementById('lampAmber').classList.toggle('lit', !hasAlarm && !isRunning);
+
+    const targetLot = telemetry.recipeParams?.TargetLotQuantity || 1;
+    const pct = Math.min(100, Math.round((telemetry.productionCount / Math.max(1, targetLot)) * 100));
+    document.getElementById('hmiLotText').textContent = `${telemetry.productionCount} / ${targetLot} pcs`;
+    document.getElementById('hmiLotBar').style.width = `${pct}%`;
+
+    document.getElementById('hmiPackMlText').textContent = st;
+    document.getElementById('hmiTactText').textContent = `${(telemetry.lastCycleTimeMs || 0).toFixed(1)} ms`;
+    document.getElementById('hmiUphText').textContent = `${(telemetry.estimatedUph || 0).toFixed(0)} UPH`;
+
+    const banner = document.getElementById('hmiAlarmBanner');
+    if (telemetry.activeAlarms?.length > 0) {
+      const a = telemetry.activeAlarms[0];
+      banner.classList.remove('hidden');
+      document.getElementById('hmiAlarmText').textContent =
+        `🚨 [알람 #${a.code}] ${a.message} — 조치 가이드: ${a.causeHint}`;
+    } else {
+      banner.classList.add('hidden');
+    }
+
+    twin3d?.render(telemetry, project);
+
+    document.getElementById('hmiAxisReadout').innerHTML = telemetry.axes.map(ax => `
+      <div class="axis-mini">
+        <div class="axis-mini-top">
+          <span>${esc(ax.id)}</span>
+          <span style="color:${ax.isBusy ? '#fbbf24' : '#4ade80'}">${ax.isBusy ? 'MOVING' : 'IN-POS'}</span>
+        </div>
+        <div class="axis-mini-pos">${ax.actualPos.toFixed(2)} ${esc(ax.unit)}</div>
+      </div>
+    `).join('');
+
+    document.getElementById('hmiUnitsGrid').innerHTML = telemetry.units.map(u => `
+      <div class="axis-mini" style="padding:10px 12px;">
+        <div style="font-weight:800;font-size:13px;color:#e2e8f0;">${esc(u.unitName)}</div>
+        <div class="mono" style="color:#38bdf8;margin-top:4px;font-size:12.5px;">▶ ${esc(u.activeStateId)} (${esc(u.activeStateName)})</div>
+        <div class="mono" style="color:#94a3b8;font-size:11px;margin-top:4px;">경과: ${u.stepElapsedMs}ms | 완료: ${u.completedCycles}회</div>
+      </div>
+    `).join('');
+  }
+
+  async function apiPost(url, body) {
+    const headers = {
+      'Content-Type': 'application/json',
+      'X-FB-Role': currentRole
+    };
+    if (authToken) headers['X-FB-Token'] = authToken;
+    const resp = await fetch(url, { method: 'POST', headers, body: JSON.stringify(body) });
+    return resp.json();
+  }
+
+  function showToast(msg, ok) {
+    const el = document.getElementById('hmiToast');
+    el.textContent = msg;
+    el.className = `toast ${ok ? 'ok' : 'err'}`;
+    el.classList.remove('hidden');
+  }
+
+  function esc(s) {
+    return String(s ?? '').replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;');
+  }
+
+  window.addEventListener('DOMContentLoaded', init);
+})();

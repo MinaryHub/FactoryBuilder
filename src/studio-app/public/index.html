@@ -3,7 +3,7 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>FactoryBuilder Studio v1.0 — Multi-Domain FA IDE &amp; 3D Digital Twin</title>
+  <title>FactoryBuilder Studio v1.1 — Enterprise FA IDE, 3D Twin &amp; Oscilloscope</title>
   <link rel="stylesheet" href="/styles.css" />
 </head>
 <body>
@@ -11,7 +11,7 @@
     <div class="brand-block">
       <div class="brand-logo">FB</div>
       <div>
-        <div class="brand-title">FactoryBuilder Studio <span class="version-tag">v1.0.0 Release</span></div>
+        <div class="brand-title">FactoryBuilder Studio <span class="version-tag">v1.1.0 Enterprise</span></div>
         <div class="brand-sub" id="equipTitle">Loading Equipment Project...</div>
       </div>
     </div>
@@ -46,6 +46,12 @@
       <button class="btn btn-abort" data-packml="Abort">EMO</button>
       <button class="btn btn-clear" data-packml="Clear">CLEAR</button>
       <button class="btn btn-save" id="globalSaveBtn" title="정적 검증 후 project.json 저장 및 핫리로드 (Ctrl+S)">저장 &amp; 핫리로드</button>
+      <select id="studioRoleSelect" class="recipe-select" title="활성 보안 권한 등급 (RBAC)">
+        <option value="Engineer" selected>🔓 Engineer</option>
+        <option value="Operator">🔒 Operator (잠금)</option>
+        <option value="Admin">🛡️ Admin</option>
+      </select>
+      <a class="btn btn-unhold" href="/hmi.html" target="_blank" style="text-decoration:none;" title="현장 오퍼레이터용 전용 터치 패널 열기">🖥️ 터치 HMI</a>
     </div>
   </header>
 
@@ -60,10 +66,11 @@
   <nav class="tabbar">
     <button class="tab-btn active" data-tab="tab-twin">1. 다중 유닛 FSM 저작 &amp; 스텝 디버거</button>
     <button class="tab-btn" data-tab="tab-hal">2. 하드웨어·티칭·인터락·레시피 빌더</button>
-    <button class="tab-btn" data-tab="tab-codegen">3. C# Partial Class 코드 생성기 (*.g.cs)</button>
-    <button class="tab-btn" data-tab="tab-drivers">4. 필드 드라이버 &amp; SECS/GEM 관제</button>
-    <button class="tab-btn" data-tab="tab-logs">5. 영구 감사(Audit) 이력 &amp; 이벤트 로그</button>
+    <button class="tab-btn" data-tab="tab-codegen">3. C# 코드생성 &amp; 버전 Diff</button>
+    <button class="tab-btn" data-tab="tab-drivers">4. PLC(S7/XGT/MC) · OPC-UA · GEM</button>
+    <button class="tab-btn" data-tab="tab-logs">5. 영구 감사(Audit) 이력</button>
     <button class="tab-btn" data-tab="tab-fat">6. FAT 자동 검증 성적서</button>
+    <button class="tab-btn" data-tab="tab-scope">7. 오실로스코프 &amp; 택트 분석</button>
     <div class="tabbar-right">
       <span id="dirtyIndicator" class="dirty-badge hidden">● 미저장 변경사항 있음</span>
       <span id="wsStatusDot" class="ws-dot offline"></span>
@@ -210,30 +217,57 @@
       </div>
     </section>
 
-    <!-- TAB 3: C# Codegen -->
+    <!-- TAB 3: C# Codegen + Git-Friendly Snapshot & Semantic Diff -->
     <section id="tab-codegen" class="tab-panel">
-      <div class="card codegen-card">
-        <div class="card-header">
-          <div>
-            <h2>선언형 설비 모델 정적 검증 &amp; C# Partial Class 생성기</h2>
-            <span class="subtext">다중 유닛 및 핸드셰이크 신호를 포함한 전체 C# 코드를 실시간 생성합니다.</span>
+      <div class="split-grid">
+        <div class="card codegen-card">
+          <div class="card-header">
+            <div>
+              <h2>선언형 설비 모델 정적 검증 &amp; C# Partial Class 생성기</h2>
+              <span class="subtext">다중 유닛 및 핸드셰이크 신호를 포함한 전체 C# 코드를 실시간 생성합니다.</span>
+            </div>
+            <button class="btn btn-start btn-sm" id="refreshCodegenBtn">정적 검증 &amp; 코드 재생성</button>
           </div>
-          <button class="btn btn-start btn-sm" id="refreshCodegenBtn">정적 검증 &amp; 코드 재생성</button>
+          <div id="validationSummary" class="validation-box"></div>
+          <div class="code-tabs" id="codeFileTabs"></div>
+          <pre class="code-viewer" id="codeViewerContent">Loading generated C# files...</pre>
         </div>
-        <div id="validationSummary" class="validation-box"></div>
-        <div class="code-tabs" id="codeFileTabs"></div>
-        <pre class="code-viewer" id="codeViewerContent">Loading generated C# files...</pre>
+
+        <div class="card codegen-card">
+          <div class="card-header">
+            <div>
+              <h2>설정 버전 스냅샷 &amp; 엔지니어링 시맨틱 변경 비교 (Diff)</h2>
+              <span class="subtext">티칭값·레시피·인터락·FSM 변경 내역을 기준 스냅샷과 즉시 비교 및 복원합니다.</span>
+            </div>
+            <button class="btn btn-save btn-sm" id="createSnapshotBtn">+ 현재 버전 스냅샷 저장</button>
+          </div>
+          <div style="display:flex;gap:6px;align-items:center;flex-wrap:wrap;">
+            <select id="snapshotSelect" class="recipe-select" style="flex:1;"></select>
+            <button class="btn btn-reset btn-sm" id="compareSnapshotBtn">현재 편집본과 비교 (Diff)</button>
+            <button class="btn btn-danger-outline btn-sm" id="restoreSnapshotBtn">이 스냅샷으로 복원</button>
+          </div>
+          <div id="diffSemanticSummary" class="validation-box">기준 스냅샷을 선택하고 [현재 편집본과 비교 (Diff)]를 클릭하십시오.</div>
+          <div style="max-height:165px;overflow-y:auto;">
+            <table class="data-table" id="semanticDiffTable">
+              <thead>
+                <tr><th>영역</th><th>유형</th><th>대상 경로</th><th>이전 값</th><th>현재 값</th></tr>
+              </thead>
+              <tbody></tbody>
+            </table>
+          </div>
+          <pre class="code-viewer" id="unifiedDiffViewer" style="min-height:180px;">--- Unified Git-Style Diff Output ---</pre>
+        </div>
       </div>
     </section>
 
-    <!-- TAB 4: Field Drivers & SECS/GEM Console -->
+    <!-- TAB 4: Field Drivers, OPC-UA & SECS/GEM Console -->
     <section id="tab-drivers" class="tab-panel">
       <div class="split-grid">
         <div class="card">
           <div class="card-header">
             <div>
-              <h2>실물 통신 · 모션 필드 드라이버 매니저 (Modbus / MELSEC 3E / Motion SDK / HSMS)</h2>
-              <span class="subtext">Loopback 체크 해제 시 지정된 실제 IP:Port 하드웨어 소켓/보드에 연결합니다.</span>
+              <h2>실물 필드버스 드라이버 (Modbus / MELSEC 3E / Siemens S7 / LS XGT / OPC-UA / Motion / HSMS)</h2>
+              <span class="subtext">Loopback 체크 해제 시 지정된 실제 PLC/모션 보드 IP:Port에 연결합니다.</span>
             </div>
             <button class="btn btn-sm" id="addDriverBtn">+ 드라이버 추가</button>
           </div>
@@ -243,16 +277,25 @@
         <div class="card">
           <div class="card-header">
             <div>
-              <h2>SEMI E5 / E30 / E37 SECS/GEM 실시간 SML 텔레그램 모니터</h2>
-              <span class="subtext">알람(S5F1), PackML 상태 전이 및 Lot 완료(S6F11) 자동 발행 내역</span>
+              <h2>상위 통신 모니터: SECS/GEM (SML) &amp; OPC-UA 실시간 노드 브라우저</h2>
+              <span class="subtext">알람(S5F1)/이벤트(S6F11) 전문 및 OPC-UA AddressSpace(`ns=2;s=...`) 실시간 값 감시</span>
             </div>
-            <div style="display:flex;gap:5px;">
-              <button class="btn btn-sm" data-gem-test="S1F1">S1F1 전송</button>
-              <button class="btn btn-sm" data-gem-test="S1F13">S1F13 재연결</button>
-              <button class="btn btn-sm btn-reset" data-gem-test="S6F11">S6F11 보고</button>
+            <div style="display:flex;gap:5px;flex-wrap:wrap;">
+              <button class="btn btn-sm btn-reset" id="btnViewGem">SECS/GEM SML</button>
+              <button class="btn btn-sm" id="btnViewOpcUa">OPC-UA 노드 트리</button>
+              <button class="btn btn-sm" data-gem-test="S1F1">S1F1</button>
+              <button class="btn btn-sm" data-gem-test="S6F11">S6F11</button>
             </div>
           </div>
           <div class="sml-console" id="secsGemConsole"></div>
+          <div class="audit-scroll hidden" id="opcUaBrowserBox" style="height:520px;">
+            <table class="data-table" id="opcUaNodesTable">
+              <thead>
+                <tr><th>NodeId</th><th>BrowseName</th><th>Type</th><th>실시간 값</th><th>Quality</th></tr>
+              </thead>
+              <tbody></tbody>
+            </table>
+          </div>
         </div>
       </div>
     </section>
@@ -313,6 +356,37 @@
             </thead>
             <tbody></tbody>
           </table>
+        </div>
+      </div>
+    </section>
+
+    <!-- TAB 7: 100Hz Real-Time Digital Storage Oscilloscope & Tact-Time Bottleneck Profiler -->
+    <section id="tab-scope" class="tab-panel">
+      <div class="split-grid">
+        <div class="card">
+          <div class="card-header">
+            <div>
+              <h2>100Hz 고속 디지털 오실로스코프 (Motion · Velocity · Vacuum Trace)</h2>
+              <span class="subtext">10ms 정주기 링버퍼 파형: 청록(X위치) · 호박(Z위치) · 녹색(X속도) · 보라(진공압 kPa)</span>
+            </div>
+            <div style="display:flex;gap:6px;">
+              <button class="btn btn-sm btn-hold" id="scopeFreezeBtn">⏸ 파형 홀드 (Freeze)</button>
+              <button class="btn btn-sm" id="scopeClearBtn">초기화</button>
+              <a class="btn btn-sm btn-reset" href="/api/trace/export.csv" download="motion_oscilloscope_100hz.csv" style="text-decoration:none;">100Hz 파형 CSV 다운로드</a>
+            </div>
+          </div>
+          <canvas id="oscilloscopeCanvas" style="width:100%;height:390px;background:#060a12;border:1px solid #28344e;border-radius:6px;"></canvas>
+          <div class="axis-bars" id="scopePeakReadout"></div>
+        </div>
+
+        <div class="card">
+          <div class="card-header">
+            <div>
+              <h2>유닛 스텝별 소요 시간 &amp; 사이클 병목(Bottleneck) 프로파일러</h2>
+              <span class="subtext">자동운전 중 가장 많은 택트타임을 소모하는 병목 스텝을 상위 순으로 정렬합니다.</span>
+            </div>
+          </div>
+          <div id="stepBottleneckContainer" style="display:flex;flex-direction:column;gap:8px;overflow-y:auto;max-height:470px;"></div>
         </div>
       </div>
     </section>

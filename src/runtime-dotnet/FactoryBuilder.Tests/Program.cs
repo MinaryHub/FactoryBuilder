@@ -8,7 +8,7 @@ using FactoryBuilder.Sequencer;
 using FactoryBuilder.Sequencer.Scripting;
 using FactoryBuilder.Sequencer.Testing;
 
-Console.WriteLine("=== FactoryBuilder v1.0 (Phase 1~4) End-to-End Verification Suite ===");
+Console.WriteLine("=== FactoryBuilder v1.1 (Phase 1~5) End-to-End Verification Suite ===");
 
 var repoRoot = FindRepoRoot(AppContext.BaseDirectory)
                ?? throw new InvalidOperationException("Could not locate FactoryBuilder repository root.");
@@ -236,9 +236,9 @@ var passed = 0;
     // Verify cyclic field drivers also incremented TX/RX frames
     for (var i = 0; i < 15; i++) ctrl.StepCycle(10.0);
     var snapshots = ctrl.Drivers.GetDriverSnapshots();
-    Assert(snapshots.Count == 4 && snapshots.Any(s => s.Protocol == "ModbusTcp" && s.TxFrames > 0),
-        "Expected all 4 field drivers (SECS/GEM, Motion SDK, MELSEC 3E, Modbus TCP) to run cyclic sync.");
-    Console.WriteLine("[PASS] Test 13: SECS/GEM HSMS (S1F13, S5F1, S6F11) & 4-Driver Cyclic Fieldbus Manager verified.");
+    Assert(snapshots.Count >= 5 && snapshots.Any(s => s.Protocol == "ModbusTcp" && s.TxFrames > 0),
+        "Expected all configured field drivers (SECS/GEM, Motion SDK, MELSEC 3E, Modbus TCP, OPC-UA) to run cyclic sync.");
+    Console.WriteLine($"[PASS] Test 13: SECS/GEM HSMS (S1F13, S5F1, S6F11) & {snapshots.Count}-Driver Cyclic Fieldbus Manager verified.");
     passed++;
 }
 
@@ -287,7 +287,105 @@ var batteryProject = EquipmentProject.LoadFromFile(batteryPath);
     passed++;
 }
 
-Console.WriteLine($"\nALL {passed}/16 FACTORYBUILDER v1.0 VERIFICATION TESTS PASSED SUCCESSFULLY.");
+// Test 17: Phase 5 — Siemens S7 ISO-on-TCP (TPKT + COTP + S7Comm 0x32) Binary Frame Codec Verification
+{
+    ReadOnlySpan<ushort> dbWords = [0x00FF, 0x000A, 0x0DAC, 0x0190];
+    var txS7 = SiemensS7Codec.BuildWriteDbWordsFrame(pduRef: 42, dbNumber: 100, startByteOffset: 0, dbWords);
+    Assert(txS7[0] == 0x03 && txS7[5] == 0xF0 && txS7[7] == 0x32 && txS7[17] == 0x05, "Expected valid TPKT/COTP/S7Comm WriteVar header.");
+    var rxS7 = SiemensS7Codec.SimulateS7WriteAckResponse(pduRef: 42, itemReturnCode: 0xFF);
+    Assert(SiemensS7Codec.TryParseS7WriteAck(rxS7, out var parsedPdu, out var s7Ok) && parsedPdu == 42 && s7Ok, "Expected valid S7 Ack_Data 0xFF.");
+    Console.WriteLine("[PASS] Test 17: Siemens S7 ISO-on-TCP (TPKT/COTP/S7Comm DB100 Write & Ack 0xFF) verified.");
+    passed++;
+}
+
+// Test 18: Phase 5 — LS Electric XGT FENet ("LSIS-XGT" 20B Header + %DB0200 Write) Binary Codec Verification
+{
+    ReadOnlySpan<byte> payload = [0x01, 0x02, 0x03, 0x04, 0x10, 0x00, 0x20, 0x00];
+    var txXgt = LsXgtFenetCodec.BuildContinuousWriteBytesFrame(invokeId: 77, "%DB0200", payload);
+    Assert(txXgt[0] == (byte)'L' && txXgt[5] == (byte)'X' && txXgt[13] == 0x33, "Expected LSIS-XGT client header 0x33.");
+    var rxXgt = LsXgtFenetCodec.SimulateXgtWriteAckResponse(invokeId: 77, errorStatus: 0x0000);
+    Assert(LsXgtFenetCodec.TryParseXgtWriteAck(rxXgt, out var invId, out var errState) && invId == 77 && errState == 0, "Expected valid XGT 0x0059 Write Ack.");
+    Console.WriteLine("[PASS] Test 18: LS Electric XGT FENet ('LSIS-XGT' %DB0200 Continuous Write & Checksum) verified.");
+    passed++;
+}
+
+// Test 19: Phase 5 — OPC-UA Binary TCP ("MSGF") & Live Equipment Information Model Node Bridge Verification
+{
+    using var bus = NativeRustProcessImageBus.CreatePreferred();
+    using var ctrl = new EquipmentController(batteryProject, bus);
+    ctrl.SendPackMlCommand(PackMlCommand.Reset);
+    for (var i = 0; i < 12; i++) ctrl.StepCycle(10.0);
+
+    var opcNodes = ctrl.Drivers.GetOpcUaNodes();
+    Assert(opcNodes.Count >= 8 && opcNodes.Any(n => n.NodeId.Contains("Axis_X.ActualPos")),
+        $"Expected live OPC-UA AddressSpace nodes, got {opcNodes.Count}.");
+    var drvs = ctrl.Drivers.GetDriverSnapshots();
+    Assert(drvs.Any(d => d.Protocol == "SiemensS7" && d.RxFrames > 0) && drvs.Any(d => d.Protocol == "LsXgtFenet" && d.RxFrames > 0),
+        "Expected SiemensS7 and LsXgtFenet drivers active in inline-conveyor-cell template.");
+    Console.WriteLine($"[PASS] Test 19: OPC-UA Live AddressSpace ({opcNodes.Count} nodes) + S7/XGT Multi-PLC Cyclic Sync verified.");
+    passed++;
+}
+
+// Test 20: Phase 5 — Role-Based Access Control (RBAC: Operator / Engineer / Admin PIN Verification)
+{
+    var auth = new UserRoleAuthManager();
+    Assert(!auth.TryAuthenticate("Engineer", "0000", out _, out _), "Wrong PIN must be rejected for Engineer.");
+    Assert(auth.TryAuthenticate("Engineer", "1234", out var engSession, out _) && engSession is not null, "Default Engineer PIN 1234 must succeed.");
+    Assert(auth.ResolveRole(engSession!.Token, "Operator") == UserRole.Engineer, "Valid Engineer token must resolve to Engineer.");
+    Assert(!UserRoleAuthManager.IsPermitted(UserRole.Operator, UserRole.Engineer), "Operator must be blocked from Engineer operations.");
+    Assert(auth.TryAuthenticate("Admin", "9999", out var admSession, out _) && admSession!.Role == UserRole.Admin, "Admin PIN 9999 must succeed.");
+    Console.WriteLine("[PASS] Test 20: Role-Based Access Control (Operator lock, Engineer/Admin PIN auth) verified.");
+    passed++;
+}
+
+// Test 21: Phase 5 — Project Snapshot Store & Git-Friendly Semantic Diff Engine Verification
+{
+    var tempSnapDir = Path.Combine(Path.GetTempPath(), $"fb_snap_test_{Guid.NewGuid():N}");
+    try
+    {
+        var store = new ProjectSnapshotStore(tempSnapDir);
+        var snapMeta = store.CreateSnapshot(project, "Baseline_Test", "Engineer");
+        var loaded = store.LoadSnapshot(project.Equipment.Id, snapMeta.SnapshotId);
+        Assert(loaded is not null, "Saved project snapshot must reload cleanly.");
+
+        var modified = EquipmentProject.LoadFromFile(samplePath);
+        modified.Axes.First(a => a.Id == "Axis_X").Positions.First(p => p.Id == "Pos_BondStage").Target += 2.5;
+        modified.Recipes[0].Parameters["PickDwellMs"] = 99.0;
+
+        var diff = ProjectVersionDiffEngine.Compare(loaded!.Value.Project, modified, "Baseline", "Modified");
+        Assert(diff.TotalChanges == 2 &&
+               diff.SemanticChanges.Any(c => c.Category == "Teaching") &&
+               diff.SemanticChanges.Any(c => c.Category == "Recipe") &&
+               diff.UnifiedDiffText.Contains("@@"),
+            $"Expected 2 semantic changes (Teaching + Recipe) & unified diff hunks, got {diff.TotalChanges}.");
+        Console.WriteLine("[PASS] Test 21: Project Snapshot Store & Semantic/Unified Diff Engine (Teaching + Recipe delta) verified.");
+        passed++;
+    }
+    finally
+    {
+        if (Directory.Exists(tempSnapDir)) Directory.Delete(tempSnapDir, recursive: true);
+    }
+}
+
+// Test 22: Phase 5 — 100Hz Digital Storage Oscilloscope Ring Buffer & Step Bottleneck Profiler Verification
+{
+    using var bus = NativeRustProcessImageBus.CreatePreferred();
+    using var ctrl = new EquipmentController(project, bus);
+    ctrl.SendPackMlCommand(PackMlCommand.Reset);
+    ctrl.SendPackMlCommand(PackMlCommand.Start);
+    for (var i = 0; i < 650 && ctrl.ProductionCount < 1; i++) ctrl.StepCycle(10.0);
+
+    var samples = ctrl.TraceBuffer.GetSamples(200);
+    var csv = ctrl.TraceBuffer.ExportCsv();
+    var stepTimings = ctrl.GetAllStepTimings();
+    Assert(samples.Count >= 100 && csv.Contains("AxisX_PosMm", StringComparison.Ordinal), $"Expected >=100 DSO waveform samples & CSV header, got {samples.Count}.");
+    Assert(stepTimings.Count >= 8 && stepTimings.Any(s => s.UnitId == "BondHeadUnit" && s.AvgDurationMs > 0),
+        $"Expected per-step bottleneck timings to be recorded, got {stepTimings.Count}.");
+    Console.WriteLine($"[PASS] Test 22: 100Hz DSO Waveform Ring Buffer ({samples.Count} pts) & Step Bottleneck Profiler ({stepTimings.Count} steps) verified.");
+    passed++;
+}
+
+Console.WriteLine($"\nALL {passed}/22 FACTORYBUILDER v1.1 VERIFICATION TESTS PASSED SUCCESSFULLY.");
 
 static string? FindRepoRoot(string startDir)
 {

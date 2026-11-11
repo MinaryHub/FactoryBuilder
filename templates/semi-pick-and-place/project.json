@@ -1,5 +1,5 @@
 {
-  "schemaVersion": "1.2.0",
+  "schemaVersion": "1.3.0",
   "equipment": {
     "id": "DieBonder_Cell01",
     "name": "3-유닛 병렬 비전 얼라인 다이본더 #01",
@@ -43,31 +43,147 @@
       "enabled": true,
       "useLoopbackSimulation": true,
       "pollIntervalMs": 50
+    },
+    {
+      "id": "DRV_OPCUA_BRIDGE",
+      "name": "스마트팩토리 설비 정보 모델 서버 (OPC-UA Binary TCP)",
+      "protocol": "OpcUa",
+      "endpoint": "opc.tcp://127.0.0.1:4840/FactoryBuilder",
+      "enabled": true,
+      "useLoopbackSimulation": true,
+      "pollIntervalMs": 50
     }
   ],
   "handshakeSignals": [
-    { "id": "HS_PartReady", "description": "Loader -> BondHead: 공급 트레이 픽업 포켓 자재 준비 완료", "initialValue": false },
-    { "id": "HS_StageEmpty", "description": "Unloader -> BondHead: 본딩 스테이지 비어 있음 (기판 안착 가능)", "initialValue": true },
-    { "id": "HS_StageBonded", "description": "BondHead -> Unloader: 다이 합착 완료 (언로딩 배출 요청)", "initialValue": false }
+    {
+      "id": "HS_PartReady",
+      "description": "Loader -> BondHead: 공급 트레이 픽업 포켓 자재 준비 완료",
+      "initialValue": false
+    },
+    {
+      "id": "HS_StageEmpty",
+      "description": "Unloader -> BondHead: 본딩 스테이지 비어 있음 (기판 안착 가능)",
+      "initialValue": true
+    },
+    {
+      "id": "HS_StageBonded",
+      "description": "BondHead -> Unloader: 다이 합착 완료 (언로딩 배출 요청)",
+      "initialValue": false
+    }
   ],
   "ioPoints": [
-    { "id": "DI_EmoOk", "direction": "DI", "channel": 0, "description": "비상정지(EMO) B접점 정상 신호", "defaultSimValue": 1 },
-    { "id": "DI_SafetyDoorClosed", "direction": "DI", "channel": 1, "description": "전면 안전 도어 닫힘 감지", "defaultSimValue": 1 },
-    { "id": "DI_InTrayPartExist", "direction": "DI", "channel": 2, "description": "공급 트레이 자재 감지 센서", "defaultSimValue": 1 },
-    { "id": "DI_StageClampFwd", "direction": "DI", "channel": 3, "description": "본딩 스테이지 클램프 전진 완료 센서", "defaultSimValue": 0 },
-    { "id": "DI_StageClampBwd", "direction": "DI", "channel": 4, "description": "본딩 스테이지 클램프 후진 완료 센서", "defaultSimValue": 1 },
-    { "id": "DI_PickerGripFwd", "direction": "DI", "channel": 5, "description": "노즐 센터링 그리퍼 닫힘 센서", "defaultSimValue": 0 },
-    { "id": "DI_PickerGripBwd", "direction": "DI", "channel": 6, "description": "노즐 센터링 그리퍼 열림 센서", "defaultSimValue": 1 },
-    { "id": "DI_NozzleVacOk", "direction": "DI", "channel": 7, "description": "헤드 노즐 진공 흡착 도달 센서 (-75kPa)", "defaultSimValue": 0 },
-
-    { "id": "DO_StageClampFwd", "direction": "DO", "channel": 0, "description": "본딩 스테이지 클램프 전진 솔레노이드", "defaultSimValue": 0 },
-    { "id": "DO_StageClampBwd", "direction": "DO", "channel": 1, "description": "본딩 스테이지 클램프 후진 솔레노이드", "defaultSimValue": 1 },
-    { "id": "DO_PickerGripFwd", "direction": "DO", "channel": 2, "description": "노즐 센터링 그리퍼 닫힘 솔레노이드", "defaultSimValue": 0 },
-    { "id": "DO_PickerGripBwd", "direction": "DO", "channel": 3, "description": "노즐 센터링 그리퍼 열림 솔레노이드", "defaultSimValue": 1 },
-    { "id": "DO_NozzleVacOn", "direction": "DO", "channel": 4, "description": "노즐 진공 흡착 밸브 ON", "defaultSimValue": 0 },
-    { "id": "DO_NozzleBlowOn", "direction": "DO", "channel": 5, "description": "노즐 진공 파기(Blow) 밸브 ON", "defaultSimValue": 0 },
-    { "id": "DO_VisionTrigger", "direction": "DO", "channel": 6, "description": "하부 얼라인 비전 카메라 조명/촬상 트리거", "defaultSimValue": 0 },
-    { "id": "DO_TowerLampGreen", "direction": "DO", "channel": 7, "description": "타워램프 녹색 (정상 자동 운전)", "defaultSimValue": 0 }
+    {
+      "id": "DI_EmoOk",
+      "direction": "DI",
+      "channel": 0,
+      "description": "비상정지(EMO) B접점 정상 신호",
+      "defaultSimValue": 1
+    },
+    {
+      "id": "DI_SafetyDoorClosed",
+      "direction": "DI",
+      "channel": 1,
+      "description": "전면 안전 도어 닫힘 감지",
+      "defaultSimValue": 1
+    },
+    {
+      "id": "DI_InTrayPartExist",
+      "direction": "DI",
+      "channel": 2,
+      "description": "공급 트레이 자재 감지 센서",
+      "defaultSimValue": 1
+    },
+    {
+      "id": "DI_StageClampFwd",
+      "direction": "DI",
+      "channel": 3,
+      "description": "본딩 스테이지 클램프 전진 완료 센서",
+      "defaultSimValue": 0
+    },
+    {
+      "id": "DI_StageClampBwd",
+      "direction": "DI",
+      "channel": 4,
+      "description": "본딩 스테이지 클램프 후진 완료 센서",
+      "defaultSimValue": 1
+    },
+    {
+      "id": "DI_PickerGripFwd",
+      "direction": "DI",
+      "channel": 5,
+      "description": "노즐 센터링 그리퍼 닫힘 센서",
+      "defaultSimValue": 0
+    },
+    {
+      "id": "DI_PickerGripBwd",
+      "direction": "DI",
+      "channel": 6,
+      "description": "노즐 센터링 그리퍼 열림 센서",
+      "defaultSimValue": 1
+    },
+    {
+      "id": "DI_NozzleVacOk",
+      "direction": "DI",
+      "channel": 7,
+      "description": "헤드 노즐 진공 흡착 도달 센서 (-75kPa)",
+      "defaultSimValue": 0
+    },
+    {
+      "id": "DO_StageClampFwd",
+      "direction": "DO",
+      "channel": 0,
+      "description": "본딩 스테이지 클램프 전진 솔레노이드",
+      "defaultSimValue": 0
+    },
+    {
+      "id": "DO_StageClampBwd",
+      "direction": "DO",
+      "channel": 1,
+      "description": "본딩 스테이지 클램프 후진 솔레노이드",
+      "defaultSimValue": 1
+    },
+    {
+      "id": "DO_PickerGripFwd",
+      "direction": "DO",
+      "channel": 2,
+      "description": "노즐 센터링 그리퍼 닫힘 솔레노이드",
+      "defaultSimValue": 0
+    },
+    {
+      "id": "DO_PickerGripBwd",
+      "direction": "DO",
+      "channel": 3,
+      "description": "노즐 센터링 그리퍼 열림 솔레노이드",
+      "defaultSimValue": 1
+    },
+    {
+      "id": "DO_NozzleVacOn",
+      "direction": "DO",
+      "channel": 4,
+      "description": "노즐 진공 흡착 밸브 ON",
+      "defaultSimValue": 0
+    },
+    {
+      "id": "DO_NozzleBlowOn",
+      "direction": "DO",
+      "channel": 5,
+      "description": "노즐 진공 파기(Blow) 밸브 ON",
+      "defaultSimValue": 0
+    },
+    {
+      "id": "DO_VisionTrigger",
+      "direction": "DO",
+      "channel": 6,
+      "description": "하부 얼라인 비전 카메라 조명/촬상 트리거",
+      "defaultSimValue": 0
+    },
+    {
+      "id": "DO_TowerLampGreen",
+      "direction": "DO",
+      "channel": 7,
+      "description": "타워램프 녹색 (정상 자동 운전)",
+      "defaultSimValue": 0
+    }
   ],
   "axes": [
     {
@@ -75,16 +191,36 @@
       "axisIndex": 0,
       "name": "갠트리 이송 X축 (Linear Motor)",
       "unit": "mm",
-      "softLimitNeg": -10.0,
-      "softLimitPos": 450.0,
-      "maxVelocity": 1200.0,
-      "maxAccel": 6000.0,
+      "softLimitNeg": -10,
+      "softLimitPos": 450,
+      "maxVelocity": 1200,
+      "maxAccel": 6000,
       "inPositionWindow": 0.05,
       "positions": [
-        { "id": "Pos_Standby", "target": 0.0, "velocity": 800.0, "description": "원점 대기 위치" },
-        { "id": "Pos_PickTray", "target": 80.0, "velocity": 1000.0, "description": "공급 트레이 픽업 위치" },
-        { "id": "Pos_BottomVision", "target": 210.0, "velocity": 1000.0, "description": "하부 비전 카메라 촬상 위치" },
-        { "id": "Pos_BondStage", "target": 360.0, "velocity": 900.0, "description": "본딩 스테이지 안착 위치" }
+        {
+          "id": "Pos_Standby",
+          "target": 0,
+          "velocity": 800,
+          "description": "원점 대기 위치"
+        },
+        {
+          "id": "Pos_PickTray",
+          "target": 80,
+          "velocity": 1000,
+          "description": "공급 트레이 픽업 위치"
+        },
+        {
+          "id": "Pos_BottomVision",
+          "target": 210,
+          "velocity": 1000,
+          "description": "하부 비전 카메라 촬상 위치"
+        },
+        {
+          "id": "Pos_BondStage",
+          "target": 360,
+          "velocity": 900,
+          "description": "본딩 스테이지 안착 위치"
+        }
       ]
     },
     {
@@ -92,16 +228,36 @@
       "axisIndex": 1,
       "name": "본딩 헤드 승하강 Z축 (Ball Screw)",
       "unit": "mm",
-      "softLimitNeg": -2.0,
-      "softLimitPos": 65.0,
-      "maxVelocity": 500.0,
-      "maxAccel": 3000.0,
+      "softLimitNeg": -2,
+      "softLimitPos": 65,
+      "maxVelocity": 500,
+      "maxAccel": 3000,
       "inPositionWindow": 0.02,
       "positions": [
-        { "id": "Pos_SafeUp", "target": 0.0, "velocity": 450.0, "description": "상승 인터락 안전 높이 (0mm)" },
-        { "id": "Pos_VisionFocus", "target": 4.0, "velocity": 300.0, "description": "비전 초점 높이 (안전 영역 내)" },
-        { "id": "Pos_PickDown", "target": 42.0, "velocity": 250.0, "description": "트레이 다이 픽업 하강 위치" },
-        { "id": "Pos_BondDown", "target": 48.0, "velocity": 200.0, "description": "스테이지 본딩 합착 위치" }
+        {
+          "id": "Pos_SafeUp",
+          "target": 0,
+          "velocity": 450,
+          "description": "상승 인터락 안전 높이 (0mm)"
+        },
+        {
+          "id": "Pos_VisionFocus",
+          "target": 4,
+          "velocity": 300,
+          "description": "비전 초점 높이 (안전 영역 내)"
+        },
+        {
+          "id": "Pos_PickDown",
+          "target": 42,
+          "velocity": 250,
+          "description": "트레이 다이 픽업 하강 위치"
+        },
+        {
+          "id": "Pos_BondDown",
+          "target": 48,
+          "velocity": 200,
+          "description": "스테이지 본딩 합착 위치"
+        }
       ]
     },
     {
@@ -109,14 +265,24 @@
       "axisIndex": 2,
       "name": "노즐 회전 보정 T축 (Direct Drive)",
       "unit": "deg",
-      "softLimitNeg": -180.0,
-      "softLimitPos": 180.0,
-      "maxVelocity": 720.0,
-      "maxAccel": 3600.0,
+      "softLimitNeg": -180,
+      "softLimitPos": 180,
+      "maxVelocity": 720,
+      "maxAccel": 3600,
       "inPositionWindow": 0.01,
       "positions": [
-        { "id": "Pos_ZeroDeg", "target": 0.0, "velocity": 500.0, "description": "0도 기준 각도" },
-        { "id": "Pos_Aligned", "target": 1.25, "velocity": 360.0, "description": "비전 각도 보정 목표점" }
+        {
+          "id": "Pos_ZeroDeg",
+          "target": 0,
+          "velocity": 500,
+          "description": "0도 기준 각도"
+        },
+        {
+          "id": "Pos_Aligned",
+          "target": 1.25,
+          "velocity": 360,
+          "description": "비전 각도 보정 목표점"
+        }
       ]
     }
   ],
@@ -205,7 +371,9 @@
       "severity": "CriticalAbort",
       "message": "비상정지(EMO) 스위치가 작동되었습니다. 전체 서보 및 출력을 즉시 차단합니다.",
       "causeHint": "조작반 또는 후면 EMO 버튼 상태 확인",
-      "recoveryOptions": ["Abort"]
+      "recoveryOptions": [
+        "Abort"
+      ]
     },
     {
       "code": 1002,
@@ -213,7 +381,9 @@
       "severity": "CriticalAbort",
       "message": "운전 중 전면 안전 도어가 열렸습니다.",
       "causeHint": "도어 인터락 센서(DI_SafetyDoorClosed) 점검",
-      "recoveryOptions": ["Abort"]
+      "recoveryOptions": [
+        "Abort"
+      ]
     },
     {
       "code": 1010,
@@ -221,7 +391,10 @@
       "severity": "Heavy",
       "message": "인터락 차단: Z축이 안전 높이(5.0mm 이하)에 있지 않아 X축 이동이 거부되었습니다.",
       "causeHint": "Axis_Z를 Pos_SafeUp(0mm)으로 상승시킨 후 재시도하십시오.",
-      "recoveryOptions": ["Retry", "Abort"]
+      "recoveryOptions": [
+        "Retry",
+        "Abort"
+      ]
     },
     {
       "code": 2001,
@@ -229,7 +402,10 @@
       "severity": "Heavy",
       "message": "스테이지 클램프 실린더 동작 시간 초과 (센서 미감지).",
       "causeHint": "공압(0.5MPa) 및 DI_StageClampFwd/Bwd 리드 스위치 확인",
-      "recoveryOptions": ["Retry", "Abort"]
+      "recoveryOptions": [
+        "Retry",
+        "Abort"
+      ]
     },
     {
       "code": 2002,
@@ -237,7 +413,10 @@
       "severity": "Heavy",
       "message": "피커 센터링 실린더 동작 시간 초과.",
       "causeHint": "그리퍼 이물질 끼임 또는 센서 확인",
-      "recoveryOptions": ["Retry", "Abort"]
+      "recoveryOptions": [
+        "Retry",
+        "Abort"
+      ]
     },
     {
       "code": 2003,
@@ -245,7 +424,11 @@
       "severity": "Heavy",
       "message": "헤드 노즐 진공 흡착 실패 (진공도 미달).",
       "causeHint": "다이 유무, 노즐 막힘 또는 이젝터 압력 점검",
-      "recoveryOptions": ["Retry", "Ignore", "Abort"]
+      "recoveryOptions": [
+        "Retry",
+        "Ignore",
+        "Abort"
+      ]
     },
     {
       "code": 3001,
@@ -253,7 +436,10 @@
       "severity": "Heavy",
       "message": "하부 비전 얼라인 검사 오차 초과 (허용 공차 이탈).",
       "causeHint": "조명 밝기 및 다이 크랙 여부 확인",
-      "recoveryOptions": ["Retry", "Abort"]
+      "recoveryOptions": [
+        "Retry",
+        "Abort"
+      ]
     }
   ],
   "recipes": [
@@ -292,113 +478,226 @@
           "id": "S00_WaitHandshake",
           "name": "로더 자재 & 스테이지 공석 대기",
           "nodeType": "Initial",
-          "position": { "x": 50, "y": 60 },
-          "action": { "command": "MoveAxisNamed", "target": "Axis_Z", "argument": "Pos_SafeUp" },
+          "position": {
+            "x": 50,
+            "y": 60
+          },
+          "action": {
+            "command": "MoveAxisNamed",
+            "target": "Axis_Z",
+            "argument": "Pos_SafeUp",
+            "scriptPreview": ""
+          },
           "timeoutMs": 5000,
           "timeoutAlarmCode": 1010,
           "transitions": [
-            { "toStateId": "S10_ClampStage", "condition": "Axis_Z.InPos(Pos_SafeUp) && HS_PartReady == 1 && HS_StageEmpty == 1", "label": "핸드셰이크 준비됨" }
+            {
+              "toStateId": "S10_ClampStage",
+              "condition": "Axis_Z.InPos(Pos_SafeUp) && HS_PartReady == 1 && HS_StageEmpty == 1",
+              "label": "핸드셰이크 준비됨"
+            }
           ]
         },
         {
           "id": "S10_ClampStage",
           "name": "본딩 스테이지 기판 클램핑",
           "nodeType": "Action",
-          "position": { "x": 310, "y": 60 },
-          "action": { "command": "CylinderActuate", "target": "Cyl_StageClamp", "argument": "Fwd" },
+          "position": {
+            "x": 310,
+            "y": 60
+          },
+          "action": {
+            "command": "CylinderActuate",
+            "target": "Cyl_StageClamp",
+            "argument": "Fwd",
+            "scriptPreview": ""
+          },
           "timeoutMs": 1500,
           "timeoutAlarmCode": 2001,
           "transitions": [
-            { "toStateId": "S20_MovePickX", "condition": "Cyl_StageClamp.IsFwd", "label": "클램프 전진 완료" }
+            {
+              "toStateId": "S20_MovePickX",
+              "condition": "Cyl_StageClamp.IsFwd",
+              "label": "클램프 전진 완료"
+            }
           ]
         },
         {
           "id": "S20_MovePickX",
           "name": "트레이 픽업 위치 X축 이동",
           "nodeType": "Action",
-          "position": { "x": 570, "y": 60 },
-          "action": { "command": "MoveAxisNamed", "target": "Axis_X", "argument": "Pos_PickTray" },
+          "position": {
+            "x": 570,
+            "y": 60
+          },
+          "action": {
+            "command": "MoveAxisNamed",
+            "target": "Axis_X",
+            "argument": "Pos_PickTray",
+            "scriptPreview": ""
+          },
           "timeoutMs": 3000,
           "timeoutAlarmCode": 1010,
           "transitions": [
-            { "toStateId": "S30_PickDownZ", "condition": "Axis_X.InPos(Pos_PickTray)", "label": "픽업 X 도달" }
+            {
+              "toStateId": "S30_PickDownZ",
+              "condition": "Axis_X.InPos(Pos_PickTray)",
+              "label": "픽업 X 도달"
+            }
           ]
         },
         {
           "id": "S30_PickDownZ",
           "name": "픽업 Z축 하강",
           "nodeType": "Action",
-          "position": { "x": 830, "y": 60 },
-          "action": { "command": "MoveAxisNamed", "target": "Axis_Z", "argument": "Pos_PickDown" },
+          "position": {
+            "x": 830,
+            "y": 60
+          },
+          "action": {
+            "command": "MoveAxisNamed",
+            "target": "Axis_Z",
+            "argument": "Pos_PickDown",
+            "scriptPreview": ""
+          },
           "timeoutMs": 2500,
           "timeoutAlarmCode": 1010,
           "transitions": [
-            { "toStateId": "S40_VacuumSuction", "condition": "Axis_Z.InPos(Pos_PickDown)", "label": "픽업 높이 도달" }
+            {
+              "toStateId": "S40_VacuumSuction",
+              "condition": "Axis_Z.InPos(Pos_PickDown)",
+              "label": "픽업 높이 도달"
+            }
           ]
         },
         {
           "id": "S40_VacuumSuction",
           "name": "노즐 진공 흡착 ON",
           "nodeType": "Action",
-          "position": { "x": 830, "y": 210 },
-          "action": { "command": "VacuumActuate", "target": "Vac_HeadNozzle", "argument": "Suction" },
+          "position": {
+            "x": 830,
+            "y": 210
+          },
+          "action": {
+            "command": "VacuumActuate",
+            "target": "Vac_HeadNozzle",
+            "argument": "Suction",
+            "scriptPreview": ""
+          },
           "timeoutMs": 1000,
           "timeoutAlarmCode": 2003,
           "transitions": [
-            { "toStateId": "S45_PickDwell", "condition": "Vac_HeadNozzle.IsVacuumOk", "label": "진공 도달 (-75kPa)" }
+            {
+              "toStateId": "S45_PickDwell",
+              "condition": "Vac_HeadNozzle.IsVacuumOk",
+              "label": "진공 도달 (-75kPa)"
+            }
           ]
         },
         {
           "id": "S45_PickDwell",
           "name": "흡착 안정화 대기",
           "nodeType": "Wait",
-          "position": { "x": 570, "y": 210 },
-          "action": { "command": "DwellRecipeParam", "target": "Recipe", "argument": "PickDwellMs" },
+          "position": {
+            "x": 570,
+            "y": 210
+          },
+          "action": {
+            "command": "DwellRecipeParam",
+            "target": "Recipe",
+            "argument": "PickDwellMs",
+            "scriptPreview": ""
+          },
           "timeoutMs": 2000,
+          "timeoutAlarmCode": 0,
           "transitions": [
-            { "toStateId": "S50_PickUpZ", "condition": "StepDwellCompleted", "label": "Dwell 완료" }
+            {
+              "toStateId": "S50_PickUpZ",
+              "condition": "StepDwellCompleted",
+              "label": "Dwell 완료"
+            }
           ]
         },
         {
           "id": "S50_PickUpZ",
           "name": "픽업 후 Z축 안전 상승",
           "nodeType": "Action",
-          "position": { "x": 310, "y": 210 },
-          "action": { "command": "MoveAxisNamed", "target": "Axis_Z", "argument": "Pos_SafeUp" },
+          "position": {
+            "x": 310,
+            "y": 210
+          },
+          "action": {
+            "command": "MoveAxisNamed",
+            "target": "Axis_Z",
+            "argument": "Pos_SafeUp",
+            "scriptPreview": ""
+          },
           "timeoutMs": 2500,
           "timeoutAlarmCode": 1010,
           "transitions": [
-            { "toStateId": "S55_AckLoaderPick", "condition": "Axis_Z.InPos(Pos_SafeUp)", "label": "Z 안전높이 복귀" }
+            {
+              "toStateId": "S55_AckLoaderPick",
+              "condition": "Axis_Z.InPos(Pos_SafeUp)",
+              "label": "Z 안전높이 복귀"
+            }
           ]
         },
         {
           "id": "S55_AckLoaderPick",
           "name": "로더 픽업완료 통보 (병렬 인덱싱 개시)",
           "nodeType": "Action",
-          "position": { "x": 50, "y": 210 },
-          "action": { "command": "SetSignal", "target": "HS_PartReady", "argument": "false" },
+          "position": {
+            "x": 50,
+            "y": 210
+          },
+          "action": {
+            "command": "SetSignal",
+            "target": "HS_PartReady",
+            "argument": "false",
+            "scriptPreview": ""
+          },
           "timeoutMs": 1000,
+          "timeoutAlarmCode": 0,
           "transitions": [
-            { "toStateId": "S60_MoveVisionX", "condition": "HS_PartReady == 0", "label": "로더 해제됨" }
+            {
+              "toStateId": "S60_MoveVisionX",
+              "condition": "HS_PartReady == 0",
+              "label": "로더 해제됨"
+            }
           ]
         },
         {
           "id": "S60_MoveVisionX",
           "name": "하부 비전 카메라 X축 이동",
           "nodeType": "Action",
-          "position": { "x": 50, "y": 360 },
-          "action": { "command": "MoveAxisNamed", "target": "Axis_X", "argument": "Pos_BottomVision" },
+          "position": {
+            "x": 50,
+            "y": 360
+          },
+          "action": {
+            "command": "MoveAxisNamed",
+            "target": "Axis_X",
+            "argument": "Pos_BottomVision",
+            "scriptPreview": ""
+          },
           "timeoutMs": 3000,
           "timeoutAlarmCode": 1010,
           "transitions": [
-            { "toStateId": "S70_VisionAlignScript", "condition": "Axis_X.InPos(Pos_BottomVision)", "label": "비전 위치 도달" }
+            {
+              "toStateId": "S70_VisionAlignScript",
+              "condition": "Axis_X.InPos(Pos_BottomVision)",
+              "label": "비전 위치 도달"
+            }
           ]
         },
         {
           "id": "S70_VisionAlignScript",
           "name": "비전 촬상 및 ΔX·Δθ 보정 (Roslyn C#)",
           "nodeType": "CustomScript",
-          "position": { "x": 310, "y": 360 },
+          "position": {
+            "x": 310,
+            "y": 360
+          },
           "action": {
             "command": "InvokeCustomHook",
             "target": "RoslynDynamicScript",
@@ -408,89 +707,198 @@
           "timeoutMs": 2000,
           "timeoutAlarmCode": 3001,
           "transitions": [
-            { "toStateId": "S80_MoveBondX", "condition": "CustomHookCompleted && Axis_Theta.InPos(Pos_Aligned)", "label": "보정 완료" }
+            {
+              "toStateId": "S80_MoveBondX",
+              "condition": "CustomHookCompleted && Axis_Theta.InPos(Pos_Aligned)",
+              "label": "보정 완료"
+            }
           ]
         },
         {
           "id": "S80_MoveBondX",
           "name": "본딩 스테이지 X축 이동",
           "nodeType": "Action",
-          "position": { "x": 570, "y": 360 },
-          "action": { "command": "MoveAxisNamed", "target": "Axis_X", "argument": "Pos_BondStage" },
+          "position": {
+            "x": 570,
+            "y": 360
+          },
+          "action": {
+            "command": "MoveAxisNamed",
+            "target": "Axis_X",
+            "argument": "Pos_BondStage",
+            "scriptPreview": ""
+          },
           "timeoutMs": 3000,
           "timeoutAlarmCode": 1010,
           "transitions": [
-            { "toStateId": "S90_BondDownZ", "condition": "Axis_X.InPos(Pos_BondStage)", "label": "본딩 X 도달" }
+            {
+              "toStateId": "S90_BondDownZ",
+              "condition": "Axis_X.InPos(Pos_BondStage)",
+              "label": "본딩 X 도달"
+            }
           ]
         },
         {
           "id": "S90_BondDownZ",
           "name": "본딩 합착 Z축 하강",
           "nodeType": "Action",
-          "position": { "x": 830, "y": 360 },
-          "action": { "command": "MoveAxisNamed", "target": "Axis_Z", "argument": "Pos_BondDown" },
+          "position": {
+            "x": 830,
+            "y": 360
+          },
+          "action": {
+            "command": "MoveAxisNamed",
+            "target": "Axis_Z",
+            "argument": "Pos_BondDown",
+            "scriptPreview": ""
+          },
           "timeoutMs": 2500,
           "timeoutAlarmCode": 1010,
           "transitions": [
-            { "toStateId": "S95_BondDwell", "condition": "Axis_Z.InPos(Pos_BondDown)", "label": "합착 위치 도달" }
+            {
+              "toStateId": "S95_BondDwell",
+              "condition": "Axis_Z.InPos(Pos_BondDown)",
+              "label": "합착 위치 도달"
+            }
           ]
         },
         {
           "id": "S95_BondDwell",
           "name": "본딩 가압 유지 (레시피)",
           "nodeType": "Wait",
-          "position": { "x": 830, "y": 510 },
-          "action": { "command": "DwellRecipeParam", "target": "Recipe", "argument": "BondPressDwellMs" },
+          "position": {
+            "x": 830,
+            "y": 510
+          },
+          "action": {
+            "command": "DwellRecipeParam",
+            "target": "Recipe",
+            "argument": "BondPressDwellMs",
+            "scriptPreview": ""
+          },
           "timeoutMs": 2000,
+          "timeoutAlarmCode": 0,
           "transitions": [
-            { "toStateId": "S100_ReleaseVacuum", "condition": "StepDwellCompleted", "label": "가압 완료" }
+            {
+              "toStateId": "S100_ReleaseVacuum",
+              "condition": "StepDwellCompleted",
+              "label": "가압 완료"
+            }
           ]
         },
         {
           "id": "S100_ReleaseVacuum",
           "name": "진공 파기(Blow) 해제",
           "nodeType": "Action",
-          "position": { "x": 570, "y": 510 },
-          "action": { "command": "VacuumActuate", "target": "Vac_HeadNozzle", "argument": "Release" },
+          "position": {
+            "x": 570,
+            "y": 510
+          },
+          "action": {
+            "command": "VacuumActuate",
+            "target": "Vac_HeadNozzle",
+            "argument": "Release",
+            "scriptPreview": ""
+          },
           "timeoutMs": 1000,
           "timeoutAlarmCode": 2003,
           "transitions": [
-            { "toStateId": "S110_ReturnSafeZ", "condition": "!Vac_HeadNozzle.IsVacuumOk", "label": "진공 해제 확인" }
+            {
+              "toStateId": "S110_ReturnSafeZ",
+              "condition": "!Vac_HeadNozzle.IsVacuumOk",
+              "label": "진공 해제 확인"
+            }
           ]
         },
         {
           "id": "S110_ReturnSafeZ",
           "name": "본딩 후 Z축 안전 상승",
           "nodeType": "Action",
-          "position": { "x": 310, "y": 510 },
-          "action": { "command": "MoveAxisNamed", "target": "Axis_Z", "argument": "Pos_SafeUp" },
+          "position": {
+            "x": 310,
+            "y": 510
+          },
+          "action": {
+            "command": "MoveAxisNamed",
+            "target": "Axis_Z",
+            "argument": "Pos_SafeUp",
+            "scriptPreview": ""
+          },
           "timeoutMs": 2500,
           "timeoutAlarmCode": 1010,
           "transitions": [
-            { "toStateId": "S120_RequestUnload", "condition": "Axis_Z.InPos(Pos_SafeUp)", "label": "안전 높이 복귀" }
+            {
+              "toStateId": "S120_RequestUnload",
+              "condition": "Axis_Z.InPos(Pos_SafeUp)",
+              "label": "안전 높이 복귀"
+            }
           ]
         },
         {
           "id": "S120_RequestUnload",
           "name": "언로더에 배출 요청 신호 전달",
           "nodeType": "Action",
-          "position": { "x": 50, "y": 510 },
-          "action": { "command": "SetSignal", "target": "HS_StageEmpty", "argument": "false" },
+          "position": {
+            "x": 50,
+            "y": 510
+          },
+          "action": {
+            "command": "SetSignal",
+            "target": "HS_StageEmpty",
+            "argument": "false",
+            "scriptPreview": ""
+          },
           "timeoutMs": 1000,
+          "timeoutAlarmCode": 0,
           "transitions": [
-            { "toStateId": "S125_TriggerUnload", "condition": "HS_StageEmpty == 0", "label": "스테이지 점유 마킹" }
+            {
+              "toStateId": "S125_TriggerUnload",
+              "condition": "HS_StageEmpty == 0",
+              "label": "스테이지 점유 마킹"
+            }
           ]
         },
         {
           "id": "S125_TriggerUnload",
           "name": "HS_StageBonded 신호 ON",
           "nodeType": "Action",
-          "position": { "x": 50, "y": 605 },
-          "action": { "command": "SetSignal", "target": "HS_StageBonded", "argument": "true" },
+          "position": {
+            "x": 50,
+            "y": 605
+          },
+          "action": {
+            "command": "SetSignal",
+            "target": "HS_StageBonded",
+            "argument": "true",
+            "scriptPreview": ""
+          },
           "timeoutMs": 1000,
+          "timeoutAlarmCode": 0,
           "transitions": [
-            { "toStateId": "S00_WaitHandshake", "condition": "HS_StageBonded == 1", "label": "다음 픽업 대기" }
+            {
+              "toStateId": "S00_WaitHandshake",
+              "condition": "HS_StageBonded == 1",
+              "label": "다음 픽업 대기"
+            }
           ]
+        },
+        {
+          "id": "S170_NewStep",
+          "name": "신규 동작 스텝",
+          "nodeType": "Action",
+          "position": {
+            "x": 310,
+            "y": 595
+          },
+          "action": {
+            "command": "None",
+            "target": "",
+            "argument": "",
+            "scriptPreview": ""
+          },
+          "timeoutMs": 2000,
+          "timeoutAlarmCode": 1010,
+          "transitions": []
         }
       ]
     },
@@ -503,33 +911,72 @@
           "id": "L00_WaitNeedPart",
           "name": "픽업 포켓 공석 및 자재 감지 확인",
           "nodeType": "Initial",
-          "position": { "x": 80, "y": 140 },
-          "action": { "command": "None", "target": "", "argument": "" },
+          "position": {
+            "x": 80,
+            "y": 140
+          },
+          "action": {
+            "command": "None",
+            "target": "",
+            "argument": "",
+            "scriptPreview": ""
+          },
           "timeoutMs": 0,
+          "timeoutAlarmCode": 0,
           "transitions": [
-            { "toStateId": "L10_IndexNextPocket", "condition": "DI_InTrayPartExist == 1 && HS_PartReady == 0", "label": "차기 자재 피딩 요청" }
+            {
+              "toStateId": "L10_IndexNextPocket",
+              "condition": "DI_InTrayPartExist == 1 && HS_PartReady == 0",
+              "label": "차기 자재 피딩 요청"
+            }
           ]
         },
         {
           "id": "L10_IndexNextPocket",
           "name": "트레이 차기 포켓 인덱싱 이송",
           "nodeType": "Wait",
-          "position": { "x": 400, "y": 140 },
-          "action": { "command": "DwellRecipeParam", "target": "Recipe", "argument": "TrayIndexDwellMs" },
+          "position": {
+            "x": 400,
+            "y": 140
+          },
+          "action": {
+            "command": "DwellRecipeParam",
+            "target": "Recipe",
+            "argument": "TrayIndexDwellMs",
+            "scriptPreview": ""
+          },
           "timeoutMs": 2000,
+          "timeoutAlarmCode": 0,
           "transitions": [
-            { "toStateId": "L20_SetPartReady", "condition": "StepDwellCompleted", "label": "포켓 정위치 도달" }
+            {
+              "toStateId": "L20_SetPartReady",
+              "condition": "StepDwellCompleted",
+              "label": "포켓 정위치 도달"
+            }
           ]
         },
         {
           "id": "L20_SetPartReady",
           "name": "본드헤드에 자재 준비(HS_PartReady) 통보",
           "nodeType": "Action",
-          "position": { "x": 720, "y": 140 },
-          "action": { "command": "SetSignal", "target": "HS_PartReady", "argument": "true" },
+          "position": {
+            "x": 720,
+            "y": 140
+          },
+          "action": {
+            "command": "SetSignal",
+            "target": "HS_PartReady",
+            "argument": "true",
+            "scriptPreview": ""
+          },
           "timeoutMs": 0,
+          "timeoutAlarmCode": 0,
           "transitions": [
-            { "toStateId": "L00_WaitNeedPart", "condition": "HS_PartReady == 0", "label": "헤드 픽업 완료 확인" }
+            {
+              "toStateId": "L00_WaitNeedPart",
+              "condition": "HS_PartReady == 0",
+              "label": "헤드 픽업 완료 확인"
+            }
           ]
         }
       ]
@@ -543,56 +990,120 @@
           "id": "U00_WaitBonded",
           "name": "본딩 합착 완료 신호 대기",
           "nodeType": "Initial",
-          "position": { "x": 80, "y": 140 },
-          "action": { "command": "None", "target": "", "argument": "" },
+          "position": {
+            "x": 80,
+            "y": 140
+          },
+          "action": {
+            "command": "None",
+            "target": "",
+            "argument": "",
+            "scriptPreview": ""
+          },
           "timeoutMs": 0,
+          "timeoutAlarmCode": 0,
           "transitions": [
-            { "toStateId": "U10_UnclampStage", "condition": "HS_StageBonded == 1 && Axis_Z.InPos(Pos_SafeUp)", "label": "배출 요청 수신" }
+            {
+              "toStateId": "U10_UnclampStage",
+              "condition": "HS_StageBonded == 1 && Axis_Z.InPos(Pos_SafeUp)",
+              "label": "배출 요청 수신"
+            }
           ]
         },
         {
           "id": "U10_UnclampStage",
           "name": "본딩 스테이지 기판 언클램프",
           "nodeType": "Action",
-          "position": { "x": 380, "y": 140 },
-          "action": { "command": "CylinderActuate", "target": "Cyl_StageClamp", "argument": "Bwd" },
+          "position": {
+            "x": 380,
+            "y": 140
+          },
+          "action": {
+            "command": "CylinderActuate",
+            "target": "Cyl_StageClamp",
+            "argument": "Bwd",
+            "scriptPreview": ""
+          },
           "timeoutMs": 1500,
           "timeoutAlarmCode": 2001,
           "transitions": [
-            { "toStateId": "U20_UnloadTransfer", "condition": "Cyl_StageClamp.IsBwd", "label": "언클램프 완료" }
+            {
+              "toStateId": "U20_UnloadTransfer",
+              "condition": "Cyl_StageClamp.IsBwd",
+              "label": "언클램프 완료"
+            }
           ]
         },
         {
           "id": "U20_UnloadTransfer",
           "name": "매거진 배출 컨베이어 이송",
           "nodeType": "Wait",
-          "position": { "x": 680, "y": 140 },
-          "action": { "command": "DwellRecipeParam", "target": "Recipe", "argument": "UnloadTransferMs" },
+          "position": {
+            "x": 680,
+            "y": 140
+          },
+          "action": {
+            "command": "DwellRecipeParam",
+            "target": "Recipe",
+            "argument": "UnloadTransferMs",
+            "scriptPreview": ""
+          },
           "timeoutMs": 2000,
+          "timeoutAlarmCode": 0,
           "transitions": [
-            { "toStateId": "U30_ClearBondedFlag", "condition": "StepDwellCompleted", "label": "배출 완료" }
+            {
+              "toStateId": "U30_ClearBondedFlag",
+              "condition": "StepDwellCompleted",
+              "label": "배출 완료"
+            }
           ]
         },
         {
           "id": "U30_ClearBondedFlag",
           "name": "HS_StageBonded 신호 초기화",
           "nodeType": "Action",
-          "position": { "x": 680, "y": 310 },
-          "action": { "command": "SetSignal", "target": "HS_StageBonded", "argument": "false" },
+          "position": {
+            "x": 680,
+            "y": 310
+          },
+          "action": {
+            "command": "SetSignal",
+            "target": "HS_StageBonded",
+            "argument": "false",
+            "scriptPreview": ""
+          },
           "timeoutMs": 1000,
+          "timeoutAlarmCode": 0,
           "transitions": [
-            { "toStateId": "U40_CountAndReadyNext", "condition": "HS_StageBonded == 0", "label": "신호 클리어" }
+            {
+              "toStateId": "U40_CountAndReadyNext",
+              "condition": "HS_StageBonded == 0",
+              "label": "신호 클리어"
+            }
           ]
         },
         {
           "id": "U40_CountAndReadyNext",
           "name": "양품 수량 집계 및 스테이지 공석 통보",
           "nodeType": "CycleComplete",
-          "position": { "x": 380, "y": 310 },
-          "action": { "command": "SetSignal", "target": "HS_StageEmpty", "argument": "true" },
+          "position": {
+            "x": 380,
+            "y": 310
+          },
+          "action": {
+            "command": "SetSignal",
+            "target": "HS_StageEmpty",
+            "argument": "true",
+            "scriptPreview": ""
+          },
           "timeoutMs": 1000,
+          "timeoutAlarmCode": 0,
           "transitions": [
-            { "toStateId": "U00_WaitBonded", "condition": "HS_StageEmpty == 1", "label": "차기 기판 대기" }
+            {
+              "toStateId": "U00_WaitBonded",
+              "condition": "HS_StageEmpty == 1",
+              "label": "차기 기판 대기"
+            }
           ]
         }
       ]

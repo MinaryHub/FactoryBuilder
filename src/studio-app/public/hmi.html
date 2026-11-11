@@ -1,0 +1,202 @@
+<!DOCTYPE html>
+<html lang="ko">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>FactoryBuilder Touch HMI v1.1 — Shop-Floor Operator Panel</title>
+  <link rel="stylesheet" href="/styles.css" />
+  <style>
+    .hmi-topbar {
+      display: flex; align-items: center; justify-content: space-between;
+      padding: 10px 20px; background: #090e18; border-bottom: 2px solid #24324d; gap: 14px;
+    }
+    .tower-lamp {
+      display: flex; gap: 8px; background: #111827; padding: 6px 12px;
+      border-radius: 20px; border: 1px solid #334155; align-items: center;
+    }
+    .lamp-bulb { width: 18px; height: 18px; border-radius: 50%; opacity: 0.22; transition: 0.15s; }
+    .lamp-red { background: #ef4444; }
+    .lamp-amber { background: #f59e0b; }
+    .lamp-green { background: #22c55e; }
+    .lamp-bulb.lit { opacity: 1; box-shadow: 0 0 14px currentColor; }
+
+    .hmi-grid {
+      display: grid; grid-template-columns: 1.35fr 1fr; gap: 14px;
+      padding: 14px 20px; height: calc(100vh - 68px); overflow: auto;
+    }
+    .kpi-grid { display: grid; grid-template-columns: repeat(2, 1fr); gap: 10px; }
+    .kpi-box {
+      background: #0d1424; border: 1px solid #263450; border-radius: 10px; padding: 12px 14px;
+    }
+    .kpi-lbl { font-size: 11px; color: #8b9bb8; font-weight: 700; letter-spacing: 0.04em; }
+    .kpi-num { font-size: 24px; font-weight: 800; margin-top: 4px; color: #f8fafc; }
+    .lot-bar-bg { width: 100%; height: 8px; background: #1e293b; border-radius: 4px; margin-top: 6px; overflow: hidden; }
+    .lot-bar-fill { height: 100%; background: linear-gradient(90deg, #0ea5e9, #22c55e); width: 0%; transition: width 0.2s; }
+
+    .touch-pad-grid { display: grid; grid-template-columns: repeat(3, 1fr); gap: 10px; }
+    .touch-btn {
+      min-height: 58px; font-size: 15px; font-weight: 800; border-radius: 10px;
+      cursor: pointer; border: 2px solid transparent; color: #fff; letter-spacing: 0.02em;
+    }
+    .touch-btn:active { transform: scale(0.98); }
+    .touch-emo {
+      grid-column: 1 / -1; min-height: 54px; background: linear-gradient(180deg, #dc2626, #991b1b);
+      border-color: #f87171; font-size: 16px;
+    }
+    .hmi-canvas-3d {
+      width: 100%; height: 340px; background: #070c16; border: 1px solid #28344e;
+      border-radius: 10px; cursor: grab; touch-action: none;
+    }
+    .role-badge {
+      padding: 6px 12px; border-radius: 6px; font-weight: 700; font-size: 12px;
+      border: 1px solid #38bdf8; background: rgba(56, 189, 248, 0.14); color: #bae6fd;
+    }
+    .role-badge.operator { border-color: #94a3b8; background: rgba(148, 163, 184, 0.14); color: #e2e8f0; }
+    .manual-lock-overlay {
+      padding: 14px; border-radius: 8px; background: rgba(15, 23, 42, 0.85);
+      border: 1px dashed #475569; text-align: center; color: #94a3b8; font-weight: 600;
+    }
+    .pin-modal {
+      position: fixed; inset: 0; background: rgba(4, 8, 16, 0.78);
+      display: grid; place-items: center; z-index: 100;
+    }
+    .pin-dialog {
+      width: 340px; background: #121a2b; border: 1px solid #38bdf8;
+      border-radius: 12px; padding: 18px; display: flex; flex-direction: column; gap: 12px;
+    }
+    .pin-keypad { display: grid; grid-template-columns: repeat(3, 1fr); gap: 8px; }
+    .pin-key { min-height: 46px; font-size: 18px; font-weight: 700; border-radius: 8px; }
+  </style>
+</head>
+<body>
+  <header class="hmi-topbar">
+    <div style="display:flex;align-items:center;gap:14px;">
+      <div class="tower-lamp" title="설비 3색 타워 경광등">
+        <span class="lamp-bulb lamp-red" id="lampRed" style="color:#ef4444"></span>
+        <span class="lamp-bulb lamp-amber" id="lampAmber" style="color:#f59e0b"></span>
+        <span class="lamp-bulb lamp-green" id="lampGreen" style="color:#22c55e"></span>
+      </div>
+      <div>
+        <div style="font-size:16px;font-weight:800;" id="hmiEquipTitle">설비 연결 중...</div>
+        <div style="font-size:11.5px;color:#8b9bb8;" id="hmiSubInfo">L1 Kernel: Connecting...</div>
+      </div>
+    </div>
+
+    <div style="display:flex;align-items:center;gap:10px;">
+      <select id="hmiRecipeSelect" class="recipe-select" style="padding:8px 10px;font-size:13px;"></select>
+      <span id="hmiRoleBadge" class="role-badge operator">🔒 OPERATOR (운전자)</span>
+      <button class="btn btn-reset" id="hmiRoleBtn" style="padding:8px 12px;">권한 잠금해제 (PIN)</button>
+      <a class="btn" href="/" style="padding:8px 12px;text-decoration:none;">⚙️ 엔지니어링 Studio</a>
+    </div>
+  </header>
+
+  <div id="hmiAlarmBanner" class="alarm-banner hidden">
+    <div id="hmiAlarmText" style="font-size:14px;"></div>
+    <div style="display:flex;gap:8px;">
+      <button class="btn btn-unhold" data-packml="Unhold">운전 복구 (UNHOLD)</button>
+      <button class="btn btn-clear" data-packml="Clear">알람 리셋 (CLEAR)</button>
+    </div>
+  </div>
+
+  <main class="hmi-grid">
+    <div style="display:flex;flex-direction:column;gap:12px;">
+      <div class="card">
+        <div class="card-header">
+          <div>
+            <h2>실시간 3D 설비 디지털 트윈 모니터</h2>
+            <span class="subtext">터치/마우스 드래그로 각도 조절 가능</span>
+          </div>
+          <button class="btn btn-sm" id="hmiResetCamBtn">3D 시점 초기화</button>
+        </div>
+        <canvas id="hmiTwin3d" class="hmi-canvas-3d"></canvas>
+        <div class="axis-bars" id="hmiAxisReadout"></div>
+      </div>
+
+      <div class="card" style="flex:1;">
+        <div class="card-header"><h2>병렬 공정 유닛 실시간 운전 스텝</h2></div>
+        <div id="hmiUnitsGrid" style="display:grid;grid-template-columns:repeat(auto-fit,minmax(210px,1fr));gap:8px;"></div>
+      </div>
+    </div>
+
+    <div style="display:flex;flex-direction:column;gap:12px;">
+      <div id="hmiToast" class="toast hidden"></div>
+
+      <div class="kpi-grid">
+        <div class="kpi-box">
+          <div class="kpi-lbl">LOT 생산 진행률</div>
+          <div class="kpi-num mono" id="hmiLotText">0 / 0 pcs</div>
+          <div class="lot-bar-bg"><div class="lot-bar-fill" id="hmiLotBar"></div></div>
+        </div>
+        <div class="kpi-box">
+          <div class="kpi-lbl">설비 마스터 상태 (PACKML)</div>
+          <div class="kpi-num" id="hmiPackMlText" style="color:#38bdf8">STOPPED</div>
+        </div>
+        <div class="kpi-box">
+          <div class="kpi-lbl">최근 사이클 택트타임 (TACT)</div>
+          <div class="kpi-num mono" id="hmiTactText">0.0 ms</div>
+        </div>
+        <div class="kpi-box">
+          <div class="kpi-lbl">예상 시간당 생산량 (EST. UPH)</div>
+          <div class="kpi-num mono" id="hmiUphText" style="color:#4ade80">0 UPH</div>
+        </div>
+      </div>
+
+      <div class="card">
+        <div class="card-header"><h2>오퍼레이터 원터치 운전 조작반 (PackML Control)</h2></div>
+        <div class="touch-pad-grid">
+          <button class="touch-btn btn-reset" data-packml="Reset">원점 초기화<br><small>RESET</small></button>
+          <button class="touch-btn btn-start" data-packml="Start">자동운전 시작<br><small>START</small></button>
+          <button class="touch-btn btn-hold" data-packml="Hold">일시정지<br><small>HOLD</small></button>
+          <button class="touch-btn btn-unhold" data-packml="Unhold">복구 재개<br><small>UNHOLD</small></button>
+          <button class="touch-btn" style="background:#334155;border-color:#64748b;" data-packml="Stop">정지<br><small>STOP</small></button>
+          <button class="touch-btn btn-clear" data-packml="Clear">알람 해제<br><small>CLEAR</small></button>
+          <button class="touch-btn touch-emo" data-packml="Abort">🚨 비상정지 (EMERGENCY ABORT / L1 출력 차단)</button>
+        </div>
+      </div>
+
+      <div class="card" style="flex:1;">
+        <div class="card-header">
+          <div>
+            <h2>수동 유지보수 조그 &amp; 액추에이터 조작 (Engineer 전용)</h2>
+            <span class="subtext">오퍼레이터 오조작 방지를 위해 엔지니어 PIN 인증 시에만 활성화됩니다.</span>
+          </div>
+        </div>
+        <div id="hmiManualLockedBox" class="manual-lock-overlay">
+          🔒 현재 <strong>OPERATOR (운전자)</strong> 보호 모드입니다.<br/>
+          수동 축 이동 및 실린더 강제 구동은 상단 <strong>[권한 잠금해제 (PIN: 1234)]</strong> 후 사용하십시오.
+        </div>
+        <div id="hmiManualControlsBox" class="hidden" style="display:flex;flex-direction:column;gap:8px;overflow-y:auto;max-height:220px;"></div>
+      </div>
+    </div>
+  </main>
+
+  <!-- Touch PIN Pad Modal -->
+  <div id="pinModal" class="pin-modal hidden">
+    <div class="pin-dialog">
+      <div style="display:flex;justify-content:space-between;align-items:center;">
+        <strong style="font-size:15px;">🔐 엔지니어 보안 PIN 입력</strong>
+        <button class="btn btn-sm" id="closePinModalBtn">닫기</button>
+      </div>
+      <div style="font-size:12px;color:#94a3b8;">기본 엔지니어 PIN: <strong class="mono" style="color:#38bdf8">1234</strong> | 관리자 PIN: <strong class="mono">9999</strong></div>
+      <input id="pinInputDisplay" type="password" class="inline-input mono" style="font-size:22px;text-align:center;letter-spacing:8px;padding:8px;" placeholder="••••" />
+      <div class="pin-keypad" id="pinKeypad">
+        <button class="btn pin-key" data-digit="1">1</button>
+        <button class="btn pin-key" data-digit="2">2</button>
+        <button class="btn pin-key" data-digit="3">3</button>
+        <button class="btn pin-key" data-digit="4">4</button>
+        <button class="btn pin-key" data-digit="5">5</button>
+        <button class="btn pin-key" data-digit="6">6</button>
+        <button class="btn pin-key" data-digit="7">7</button>
+        <button class="btn pin-key" data-digit="8">8</button>
+        <button class="btn pin-key" data-digit="9">9</button>
+        <button class="btn pin-key btn-danger-outline" id="pinClearBtn">지움</button>
+        <button class="btn pin-key" data-digit="0">0</button>
+        <button class="btn pin-key btn-start" id="pinSubmitBtn">확인</button>
+      </div>
+    </div>
+  </div>
+
+  <script src="/twin3d.js"></script>
+  <script src="/hmi.js"></script>
+</body>
+</html>

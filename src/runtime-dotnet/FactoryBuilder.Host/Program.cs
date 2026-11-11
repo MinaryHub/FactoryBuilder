@@ -3,6 +3,7 @@ using System.Text;
 using System.Text.Json;
 using FactoryBuilder.Codegen;
 using FactoryBuilder.Core.Hal;
+using FactoryBuilder.Core.Management;
 using FactoryBuilder.Core.Models;
 using FactoryBuilder.Core.PackMl;
 using FactoryBuilder.Sequencer;
@@ -37,6 +38,32 @@ if (Directory.Exists(studioStaticDir))
 var initialProject = EquipmentProject.LoadFromFile(currentProjectPath);
 var halBus = NativeRustProcessImageBus.CreatePreferred();
 using var controller = new EquipmentController(initialProject, halBus, auditDataDir);
+var authManager = new UserRoleAuthManager();
+var snapshotStore = new ProjectSnapshotStore(auditDataDir);
+
+void EnsureBaselineSnapshot(EquipmentProject proj)
+{
+    if (snapshotStore.ListSnapshots(proj.Equipment.Id).Count == 0)
+    {
+        snapshotStore.CreateSnapshot(proj, "FactoryBaseline_v1.0", "System");
+    }
+}
+EnsureBaselineSnapshot(initialProject);
+
+UserRole ResolveCallerRole(HttpRequest req) =>
+    authManager.ResolveRole(req.Headers["X-FB-Token"].FirstOrDefault(), req.Headers["X-FB-Role"].FirstOrDefault());
+
+IResult? CheckRoleGuard(HttpRequest req, UserRole minimumRole, string operationName)
+{
+    var role = ResolveCallerRole(req);
+    if (UserRoleAuthManager.IsPermitted(role, minimumRole)) return null;
+    controller.AuditStore.Append("AuthDenied", operationName, $"Blocked '{operationName}' for role '{role}' (requires '{minimumRole}').");
+    return Results.Json(new
+    {
+        accepted = false,
+        message = $"[권한 제한] 현재 '{role}' 권한에서는 '{operationName}' 작업을 수행할 수 없습니다. ({minimumRole} 이상 PIN 잠금 해제 필요)"
+    }, EquipmentProject.JsonOptions, statusCode: 403);
+}
 
 using var loopCts = new CancellationTokenSource();
 var runtimeLoop = Task.Run(async () =>
@@ -53,6 +80,9 @@ object BuildTelemetrySnapshot()
     var ctx = controller.Context;
     var diMask = ctx.Bus.ReadDiMask();
     var doMask = ctx.Bus.ReadDoMask();
+    var countUnit = controller.Units.FirstOrDefault(u => u.HasCycleCompleteNode);
+    var lastTactMs = countUnit?.LastCycleTimeMs ?? 0.0;
+    var uph = lastTactMs > 0 ? Math.Round(3_600_000.0 / lastTactMs, 1) : 0.0;
 
     return new
     {
@@ -63,7 +93,10 @@ object BuildTelemetrySnapshot()
         estopLatched = ctx.Bus.IsEStopLatched,
         packMlState = controller.PackMl.CurrentState.ToString(),
         singleStepMode = controller.SingleStepMode,
+        traceFrozen = controller.TraceBuffer.IsFrozen,
         productionCount = controller.ProductionCount,
+        lastCycleTimeMs = lastTactMs,
+        estimatedUph = uph,
         activeRecipeId = ctx.Recipes.ActiveRecipe.Id,
         activeRecipeName = ctx.Recipes.ActiveRecipe.Name,
         recipeParams = ctx.Recipes.ActiveRecipe.Parameters,
@@ -110,7 +143,9 @@ object BuildTelemetrySnapshot()
             breakpoints = u.Breakpoints
         }),
         drivers = controller.Drivers.GetDriverSnapshots(),
+        opcUaNodes = controller.Drivers.GetOpcUaNodes(),
         secsGemTraces = controller.Drivers.GetSecsGemTraces().Take(25),
+        stepTimings = controller.GetAllStepTimings(),
         faults = controller.Simulator.Faults,
         activeAlarms = ctx.Alarms.ActiveAlarms,
         recentLogs = controller.RecentLogs.Take(35),
@@ -150,8 +185,29 @@ app.MapGet("/api/templates", () =>
     return Results.Json(new { activeTemplateId, templates = list }, EquipmentProject.JsonOptions);
 });
 
-app.MapPost("/api/templates/load", (TemplateLoadDto dto) =>
+app.MapPost("/api/auth/login", (AuthLoginDto dto) =>
 {
+    var ok = authManager.TryAuthenticate(dto.Role, dto.Pin, out var session, out var msg);
+    if (ok && session is not null)
+    {
+        controller.AuditStore.Append("AuthLogin", session.Role.ToString(), msg);
+        return Results.Json(new
+        {
+            accepted = true,
+            token = session.Token,
+            role = session.Role.ToString(),
+            displayName = session.DisplayName,
+            message = msg
+        }, EquipmentProject.JsonOptions);
+    }
+
+    controller.AuditStore.Append("AuthFailed", dto.Role, msg);
+    return Results.Json(new { accepted = false, message = msg }, EquipmentProject.JsonOptions, statusCode: 401);
+});
+
+app.MapPost("/api/templates/load", (HttpRequest req, TemplateLoadDto dto) =>
+{
+    if (CheckRoleGuard(req, UserRole.Engineer, "TemplateLoad") is { } denied) return denied;
     if (string.IsNullOrWhiteSpace(dto.TemplateId))
     {
         return Results.BadRequest(new { accepted = false, message = "TemplateId is required." });
@@ -173,6 +229,7 @@ app.MapPost("/api/templates/load", (TemplateLoadDto dto) =>
     activeTemplateId = safeName;
     currentProjectPath = targetPath;
     latestFatReport = null;
+    EnsureBaselineSnapshot(loaded);
     controller.ReloadProject(loaded);
     controller.AuditStore.Append("TemplateLoaded", loaded.Equipment.Id, $"Switched active domain template to '{safeName}' ({loaded.Equipment.Domain}).");
     return Results.Json(new
@@ -188,6 +245,7 @@ app.MapGet("/api/project", () => Results.Json(controller.Context.Project, Equipm
 
 app.MapPut("/api/project", async (HttpRequest req) =>
 {
+    if (CheckRoleGuard(req, UserRole.Engineer, "SaveProject") is { } denied) return denied;
     var updated = await JsonSerializer.DeserializeAsync<EquipmentProject>(req.Body, EquipmentProject.JsonOptions);
     if (updated is null) return Results.BadRequest(new { accepted = false, message = "Invalid project payload." });
 
@@ -201,6 +259,81 @@ app.MapPut("/api/project", async (HttpRequest req) =>
     updated.SaveToFile(currentProjectPath);
     controller.ReloadProject(updated);
     return Results.Json(new { accepted = true, message = "프로젝트 정적 검증 완료, 파일 저장 및 런타임 핫리로드 성공!", report }, EquipmentProject.JsonOptions);
+});
+
+app.MapGet("/api/snapshots", () =>
+{
+    var list = snapshotStore.ListSnapshots(controller.Context.Project.Equipment.Id);
+    return Results.Json(list, EquipmentProject.JsonOptions);
+});
+
+app.MapPost("/api/snapshots", (HttpRequest req, SnapshotCreateDto dto) =>
+{
+    if (CheckRoleGuard(req, UserRole.Engineer, "CreateSnapshot") is { } denied) return denied;
+    var role = ResolveCallerRole(req);
+    var meta = snapshotStore.CreateSnapshot(controller.Context.Project, dto.Label ?? "ManualCheckpoint", role.ToString());
+    controller.AuditStore.Append("SnapshotCreated", meta.SnapshotId, $"Created project snapshot '{meta.Label}' by {role}.");
+    return Results.Json(new { accepted = true, snapshot = meta }, EquipmentProject.JsonOptions);
+});
+
+app.MapPost("/api/snapshots/diff", (SnapshotDiffDto dto) =>
+{
+    var equipId = controller.Context.Project.Equipment.Id;
+    var loaded = snapshotStore.LoadSnapshot(equipId, dto.SnapshotId);
+    if (loaded is null)
+    {
+        return Results.NotFound(new { accepted = false, message = $"Snapshot '{dto.SnapshotId}' not found." });
+    }
+
+    var targetProj = dto.CandidateProject ?? controller.Context.Project;
+    var diff = ProjectVersionDiffEngine.Compare(
+        loaded.Value.Project,
+        targetProj,
+        $"{loaded.Value.Meta.Label} ({loaded.Value.Meta.CreatedAtUtc:HH:mm:ss})",
+        "Current Studio Buffer");
+    return Results.Json(diff, EquipmentProject.JsonOptions);
+});
+
+app.MapPost("/api/snapshots/restore", (HttpRequest req, SnapshotRestoreDto dto) =>
+{
+    if (CheckRoleGuard(req, UserRole.Engineer, "RestoreSnapshot") is { } denied) return denied;
+    var equipId = controller.Context.Project.Equipment.Id;
+    var loaded = snapshotStore.LoadSnapshot(equipId, dto.SnapshotId);
+    if (loaded is null)
+    {
+        return Results.NotFound(new { accepted = false, message = $"Snapshot '{dto.SnapshotId}' not found." });
+    }
+
+    var restored = loaded.Value.Project;
+    restored.SaveToFile(currentProjectPath);
+    controller.ReloadProject(restored);
+    controller.AuditStore.Append("SnapshotRestored", loaded.Value.Meta.SnapshotId, $"Restored snapshot '{loaded.Value.Meta.Label}'.");
+    return Results.Json(new { accepted = true, message = $"스냅샷 '{loaded.Value.Meta.Label}' 복원 완료!", project = restored }, EquipmentProject.JsonOptions);
+});
+
+app.MapGet("/api/drivers/opcua/nodes", () => Results.Json(controller.Drivers.GetOpcUaNodes(), EquipmentProject.JsonOptions));
+
+app.MapGet("/api/trace/oscilloscope", (int? samples) =>
+{
+    return Results.Json(new
+    {
+        frozen = controller.TraceBuffer.IsFrozen,
+        samples = controller.TraceBuffer.GetSamples(samples ?? 240),
+        stepTimings = controller.GetAllStepTimings()
+    }, EquipmentProject.JsonOptions);
+});
+
+app.MapPost("/api/trace/freeze", (TraceFreezeDto dto) =>
+{
+    if (dto.Clear) controller.TraceBuffer.Clear();
+    controller.TraceBuffer.SetFrozen(dto.Frozen);
+    return Results.Json(new { accepted = true, frozen = controller.TraceBuffer.IsFrozen }, EquipmentProject.JsonOptions);
+});
+
+app.MapGet("/api/trace/export.csv", () =>
+{
+    var csv = controller.TraceBuffer.ExportCsv();
+    return Results.File(Encoding.UTF8.GetBytes(csv), "text/csv; charset=utf-8", "motion_oscilloscope_100hz.csv");
 });
 
 app.MapPost("/api/scenarios/run", () =>
@@ -264,8 +397,9 @@ app.MapPost("/api/command/packml", (PackMlCommandDto dto) =>
     return Results.Json(res, EquipmentProject.JsonOptions);
 });
 
-app.MapPost("/api/command/manual", (ManualCommandDto dto) =>
+app.MapPost("/api/command/manual", (HttpRequest req, ManualCommandDto dto) =>
 {
+    if (CheckRoleGuard(req, UserRole.Engineer, "ManualDeviceJog") is { } denied) return denied;
     var ctx = controller.Context;
     var res = dto.Kind switch
     {
@@ -329,8 +463,9 @@ app.MapGet("/api/audit/export.csv", () =>
     return Results.File(Encoding.UTF8.GetBytes(csv), "text/csv; charset=utf-8", "equipment_audit_history.csv");
 });
 
-app.MapPost("/api/sim/fault", (FaultToggleDto dto) =>
+app.MapPost("/api/sim/fault", (HttpRequest req, FaultToggleDto dto) =>
 {
+    if (CheckRoleGuard(req, UserRole.Engineer, "FaultInjection") is { } denied) return denied;
     var f = controller.Simulator.Faults;
     switch (dto.FaultName)
     {
@@ -395,3 +530,8 @@ public sealed record FaultToggleDto(string FaultName, bool Enabled);
 public sealed record ScriptCompileRequestDto(string ScriptCode);
 public sealed record SecsGemTriggerDto(string MessageKind);
 public sealed record TemplateLoadDto(string TemplateId);
+public sealed record AuthLoginDto(string Role, string? Pin);
+public sealed record SnapshotCreateDto(string? Label);
+public sealed record SnapshotDiffDto(string SnapshotId, EquipmentProject? CandidateProject);
+public sealed record SnapshotRestoreDto(string SnapshotId);
+public sealed record TraceFreezeDto(bool Frozen, bool Clear = false);
