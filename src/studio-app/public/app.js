@@ -250,7 +250,7 @@
     document.getElementById('btnSolveCalibration')?.addEventListener('click', solveAndSaveCalibration);
     document.getElementById('btnResetCalibration')?.addEventListener('click', resetCalibrationToFactory);
 
-    // Tab 9 SQLite Historian, SPC & FDC Controls
+    // Tab 9 BangDB Historian, SPC & FDC Controls
     document.getElementById('spcParamSelect')?.addEventListener('change', () => pollAnalyticsIfActive(true));
     document.getElementById('btnFdcNormalBatch')?.addEventListener('click', () => triggerFdcSimulation('normal_batch'));
     document.getElementById('btnFdcInjectTorque')?.addEventListener('click', () => triggerFdcSimulation('torque_overload'));
@@ -1547,7 +1547,7 @@
     }
   }
 
-  // --- Tab 9: SQLite Historian, SPC (Cp/Cpk/Ppk) & FDC Predictive Maintenance ---
+  // --- Tab 9: BangDB Historian (knoxxr/bangdb), SPC (Cp/Cpk/Ppk) & FDC Predictive Maintenance ---
   async function pollAnalyticsIfActive(force = false) {
     const tab = document.getElementById('tab-spc');
     if (!force && (!tab || !tab.classList.contains('active'))) return;
@@ -1573,9 +1573,20 @@
 
   function renderAnalyticsDashboard(data) {
     if (!data) return;
-    const dbBadge = document.getElementById('sqliteDbBadge');
+    const dbBadge = document.getElementById('bangDbBadge');
     if (dbBadge) {
-      dbBadge.textContent = `${data.engine} | DB 크기: ${data.dbSizeKb} KB | 누적 샘플: ${data.totalSpcRows}건 · Lot: ${data.totalLotRows}건 · FDC 알람: ${data.totalFdcRows}건`;
+      const wireNote = data.wireTcpAddr ? ` · bangdb://${data.wireTcpAddr}` : '';
+      dbBadge.textContent = `${data.engine} | DB 크기: ${data.dbSizeKb} KB (Seq #${data.commitSeq ?? 0})${wireNote} | 누적 샘플: ${data.totalSpcRows}건 · Lot: ${data.totalLotRows}건 · FDC 알람: ${data.totalFdcRows}건`;
+    }
+
+    const consoleBtn = document.getElementById('btnBangDbConsole');
+    if (consoleBtn) {
+      if (data.webConsoleUrl) {
+        consoleBtn.href = data.webConsoleUrl;
+        consoleBtn.classList.remove('hidden');
+      } else {
+        consoleBtn.classList.add('hidden');
+      }
     }
 
     const spc = data.spc;
@@ -1637,7 +1648,7 @@
       }
     }
 
-    const lotBody = document.querySelector('#sqliteLotsTable tbody');
+    const lotBody = document.querySelector('#bangDbLotsTable tbody');
     if (lotBody) {
       const lots = data.lots || [];
       lotBody.innerHTML = lots.length
@@ -1654,7 +1665,7 @@
               <td class="mono">${l.fdcHealthScore.toFixed(1)}%</td>
             </tr>`;
           }).join('')
-        : '<tr><td colspan="8" style="color:#94a3b8;text-align:center;">자동운전(START)으로 Lot 완주 시 SQLite lot_summaries 테이블에 자동 기록됩니다.</td></tr>';
+        : '<tr><td colspan="8" style="color:#94a3b8;text-align:center;">자동운전(START)으로 Lot 완주 시 BangDB lot_summaries 테이블에 자동 기록됩니다.</td></tr>';
     }
 
     const anomBody = document.querySelector('#fdcAnomaliesTable tbody');

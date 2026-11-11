@@ -1,5 +1,5 @@
 ﻿param(
-    [string]$Version = "1.4.0"
+    [string]$Version = "1.5.0"
 )
 
 $ErrorActionPreference = "Stop"
@@ -19,10 +19,20 @@ if (Test-Path $StageDir) { Remove-Item -Recurse -Force $StageDir }
 if (Test-Path $ZipPath) { Remove-Item -Force $ZipPath }
 New-Item -ItemType Directory -Force -Path $BinDir | Out-Null
 
-Write-Host "[1/5] Building L1 Rust Native HAL Kernel (Release)..." -ForegroundColor Cyan
+Write-Host "[1/6] Building L1 Rust Native HAL Kernel (Release)..." -ForegroundColor Cyan
 cargo build --release --manifest-path "src/hal-native/Cargo.toml"
 
-Write-Host "[2/5] Publishing L2/L3 .NET 9 Host & Roslyn Scripting Engine (Release)..." -ForegroundColor Cyan
+Write-Host "[2/6] Building Embedded BangDB Historian Engine (knoxxr/bangdb v0.7.73)..." -ForegroundColor Cyan
+$env:CGO_ENABLED = "0"
+$BuiltUtc = (Get-Date).ToUniversalTime().ToString("yyyy-MM-ddTHH:mm:ssZ")
+$BangLdFlags = "-s -w -X github.com/knoxxr/bangdb.Version=0.7.73 -X github.com/knoxxr/bangdb.Commit=ed8e7bd -X github.com/knoxxr/bangdb.BuildTime=$BuiltUtc"
+Push-Location "src/bangdb"
+New-Item -ItemType Directory -Force -Path "bin" | Out-Null
+go build -trimpath -ldflags $BangLdFlags -o "bin/bangdb_historian.exe" ./cmd/bangdb-historian
+go build -trimpath -ldflags $BangLdFlags -o "bin/bangdb.exe" ./cmd/bangdb
+Pop-Location
+
+Write-Host "[3/6] Publishing L2/L3 .NET 9 Host & Roslyn Scripting Engine (Release)..." -ForegroundColor Cyan
 dotnet publish "src/runtime-dotnet/FactoryBuilder.Host/FactoryBuilder.Host.csproj" `
     -c Release `
     -o $BinDir `
@@ -32,8 +42,10 @@ dotnet publish "src/runtime-dotnet/FactoryBuilder.Host/FactoryBuilder.Host.cspro
     -p:RestorePackagesPath="src/runtime-dotnet/.packages"
 
 Copy-Item "src/hal-native/target/release/factory_hal.dll" -Destination (Join-Path $BinDir "factory_hal.dll") -Force
+Copy-Item "src/bangdb/bin/bangdb_historian.exe" -Destination (Join-Path $BinDir "bangdb_historian.exe") -Force
+Copy-Item "src/bangdb/bin/bangdb.exe" -Destination (Join-Path $BinDir "bangdb.exe") -Force
 
-Write-Host "[3/5] Bundling Schemas, Multi-Domain Templates & L4 Studio Web Assets..." -ForegroundColor Cyan
+Write-Host "[4/6] Bundling Schemas, Multi-Domain Templates & L4 Studio Web Assets..." -ForegroundColor Cyan
 Copy-Item "schemas" -Destination (Join-Path $StageDir "schemas") -Recurse -Force
 Copy-Item "templates" -Destination (Join-Path $StageDir "templates") -Recurse -Force
 
@@ -51,7 +63,7 @@ start "" http://127.0.0.1:5180
 "@
 Set-Content -Path (Join-Path $StageDir "Start-FactoryBuilder.bat") -Value $LauncherBat -Encoding ASCII
 
-Write-Host "[4/5] Generating Cryptographic SHA-256 BUILD_MANIFEST.json..." -ForegroundColor Cyan
+Write-Host "[5/6] Generating Cryptographic SHA-256 BUILD_MANIFEST.json..." -ForegroundColor Cyan
 $GitCommit = "unknown"
 try { $GitCommit = (git rev-parse --short HEAD).Trim() } catch {}
 
@@ -63,13 +75,16 @@ $TrackedFiles = @(
     "bin/FactoryBuilder.SimEngine.dll",
     "bin/FactoryBuilder.Codegen.dll",
     "bin/factory_hal.dll",
+    "bin/bangdb_historian.exe",
+    "bin/bangdb.exe",
     "templates/semi-pick-and-place/project.json",
     "templates/inline-conveyor-cell/project.json",
     "src/studio-app/public/index.html",
     "src/studio-app/public/hmi.html",
     "src/studio-app/public/app.js",
     "src/studio-app/public/hmi.js",
-    "src/studio-app/public/twin3d.js"
+    "src/studio-app/public/twin3d.js",
+    "src/studio-app/public/tooltip.js"
 )
 
 $ArtifactHashes = @()
@@ -99,7 +114,7 @@ $Manifest = [ordered]@{
 $ManifestPath = Join-Path $StageDir "BUILD_MANIFEST.json"
 $Manifest | ConvertTo-Json -Depth 5 | Set-Content -Path $ManifestPath -Encoding UTF8
 
-Write-Host "[5/5] Creating Fab Deployment Archive ($ReleaseName.zip)..." -ForegroundColor Cyan
+Write-Host "[6/6] Creating Fab Deployment Archive ($ReleaseName.zip)..." -ForegroundColor Cyan
 Add-Type -AssemblyName System.IO.Compression.FileSystem
 [System.IO.Compression.ZipFile]::CreateFromDirectory($StageDir, $ZipPath)
 

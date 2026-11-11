@@ -259,10 +259,10 @@
     {
       selector: '[data-tab="tab-spc"]',
       key: 'nav-9',
-      badge: '탭 9 · 품질통계 & 예지보전',
-      title: '9️⃣ SQLite 장기 이력 · SPC 공정능력 · FDC 예지보전',
-      desc: '모든 사이클 데이터를 내장 SQLite DB에 저장하여 품질 안정성 점수(Cpk)를 계산하고, 모터 과부하나 베어링 마모를 고장 전에 미리 잡아냅니다.',
-      tip: '오른쪽 [토크 과부하 주입]이나 [진동 이상 주입] 버튼으로 예지보전 알람이 울리는 과정을 직접 체험해 보세요.'
+      badge: '탭 9 · BangDB & 품질통계',
+      title: '9️⃣ BangDB 장기 이력 · SPC 공정능력 · FDC 예지보전',
+      desc: '모든 사이클 데이터를 임베디드 BangDB(B+Tree WAL)에 저장하여 품질 안정성 점수(Cpk)를 계산하고, 모터 과부하나 베어링 마모를 고장 전에 미리 잡아냅니다.',
+      tip: '[🌐 BangDB 콘솔] 버튼으로 실시간 SQL 웹 콘솔에 접속하거나 BangDB Manager로 직접 연결할 수 있습니다.'
     },
     {
       selector: '[data-tab="tab-wafer-oee"]',
@@ -484,7 +484,7 @@
       key: 'fdc-btn-normal',
       badge: '정상 데이터 추가',
       title: '⚙️ 정상 공정 데이터 6회 연속 기록',
-      desc: '아무 이상 없이 부드럽게 가동된 정상 사이클 데이터 6건을 SQLite DB에 쌓아 관리도와 공정능력(Cpk)을 갱신합니다.',
+      desc: '아무 이상 없이 부드럽게 가동된 정상 사이클 데이터 6건을 BangDB 히스토리안에 쌓아 관리도와 공정능력(Cpk)을 갱신합니다.',
       tip: '왼쪽 SPC 관리도 그래프에 하늘색 정상 점들이 추가되는 것을 확인해 보세요.'
     },
     {
@@ -799,13 +799,21 @@
       tip: '계산 후 RMS 잔차가 0.01mm 이하(초록색)이면 매우 정밀하게 보정된 상태입니다.'
     },
 
-    // --- Tab 9 Controls (SQLite, SPC, FDC) ---
+    // --- Tab 9 Controls (BangDB, SPC, FDC) ---
     {
-      selector: '#spcParamSelect, #spcKpiCards, #spcChartCanvas, #spcNelsonBox, a[href="/api/analytics/spc/export.csv"]',
+      selector: '#btnBangDbConsole',
+      key: 'bangdb-console-btn',
+      badge: '실시간 DB 탐색기',
+      title: '🌐 내장 BangDB 웹 콘솔 & BangDB Manager 연동',
+      desc: '설비 이력이 저장되는 BangDB(knoxxr/bangdb)의 내장 SQL 웹 콘솔을 새 탭으로 열어 cycle_spc_samples, lot_summaries, fdc_anomaly_events 테이블을 직접 조회합니다.',
+      tip: 'BangDB Manager 앱에서도 동일한 주소(http://127.0.0.1:18080 또는 bangdb://127.0.0.1:7432)로 즉시 연결됩니다!'
+    },
+    {
+      selector: '#spcParamSelect, #spcKpiCards, #spcChartCanvas, #spcNelsonBox, #bangDbLotsTable, a[href="/api/analytics/spc/export.csv"]',
       key: 'spc-chart',
       badge: '품질 안정성 성적표',
-      title: '📉 SPC 공정 능력 지수 (Cp / Cpk) & 관리도 그래프',
-      desc: '생산 품질 데이터가 빨간 규격 한계선(USL/LSL) 안에서 한쪽으로 치우치지 않고 얼마나 고르게 찍히고 있는지 분석합니다.',
+      title: '📉 BangDB 기반 SPC 공정 능력 지수 (Cp / Cpk) & 관리도',
+      desc: 'BangDB에 기록된 생산 품질 데이터가 빨간 규격 한계선(USL/LSL) 안에서 한쪽으로 치우치지 않고 얼마나 고르게 찍히고 있는지 분석합니다.',
       tip: '핵심 지표인 Cpk가 1.33 이상이면 불량이 거의 나지 않는 우수 등급, 1.0 미만이면 공정 점검이 필요한 상태입니다!'
     },
     {

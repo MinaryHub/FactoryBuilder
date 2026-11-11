@@ -10,5 +10,13 @@
       <CopyToOutputDirectory>PreserveNewest</CopyToOutputDirectory>
       <Link>factory_hal.dll</Link>
     </Content>
+    <Content Include="..\..\bangdb\bin\bangdb_historian.exe" Condition="Exists('..\..\bangdb\bin\bangdb_historian.exe')">
+      <CopyToOutputDirectory>PreserveNewest</CopyToOutputDirectory>
+      <Link>bangdb_historian.exe</Link>
+    </Content>
+    <Content Include="..\..\bangdb\bin\bangdb.exe" Condition="Exists('..\..\bangdb\bin\bangdb.exe')">
+      <CopyToOutputDirectory>PreserveNewest</CopyToOutputDirectory>
+      <Link>bangdb.exe</Link>
+    </Content>
   </ItemGroup>
 </Project>

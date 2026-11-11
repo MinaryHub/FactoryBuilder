@@ -341,11 +341,12 @@ public sealed class EquipmentController : IDisposable
     public EquipmentController(
         EquipmentProject project,
         FactoryBuilder.Core.Hal.IProcessImageBus bus,
-        string? auditStorageDirectory = null)
+        string? auditStorageDirectory = null,
+        bool enableHistorianNetworkEndpoints = false)
     {
         AuditStore = new AuditHistoryStore(auditStorageDirectory);
         Vision = new VisionPipelineService(project.Equipment.Id, auditStorageDirectory);
-        Analytics = new FdcAnalyticsService(project.Equipment.Id, auditStorageDirectory);
+        Analytics = new FdcAnalyticsService(project.Equipment.Id, auditStorageDirectory, enableHistorianNetworkEndpoints);
         WaferMap = new SubstrateMapManager(project.Equipment.Id, project.Equipment.Domain);
         OeeTracker = new SemiE10OeeTracker(seedWarmShiftBaseline: true);
         Commissioning = new IoForceCommissioningManager(project);

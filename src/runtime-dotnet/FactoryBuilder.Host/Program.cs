@@ -42,7 +42,7 @@ if (Directory.Exists(studioStaticDir))
 
 var initialProject = EquipmentProject.LoadFromFile(currentProjectPath);
 var halBus = NativeRustProcessImageBus.CreatePreferred();
-using var controller = new EquipmentController(initialProject, halBus, auditDataDir);
+using var controller = new EquipmentController(initialProject, halBus, auditDataDir, enableHistorianNetworkEndpoints: true);
 var authManager = new UserRoleAuthManager();
 var snapshotStore = new ProjectSnapshotStore(auditDataDir);
 
@@ -440,11 +440,17 @@ app.MapGet("/api/analytics/dashboard", (string? param, int? window) =>
     var lots = controller.Analytics.Historian.QueryRecentLots(eqId, 20);
     var anomalies = controller.Analytics.Historian.QueryRecentAnomalies(eqId, 25);
     var (totalSpc, totalLots, totalFdc, dbBytes) = controller.Analytics.Historian.GetStorageDiagnostics();
+    var bangRuntime = controller.Analytics.Historian.GetBangDbRuntimeDiagnostics();
 
     return Results.Json(new
     {
         engine = controller.Analytics.Historian.BackendEngine,
         dbSizeKb = Math.Round(dbBytes / 1024.0, 1),
+        walSizeKb = Math.Round(bangRuntime.WalSizeBytes / 1024.0, 1),
+        commitSeq = bangRuntime.CommitSeq,
+        integrity = bangRuntime.IntegrityStatus,
+        webConsoleUrl = bangRuntime.WebConsoleUrl,
+        wireTcpAddr = bangRuntime.WireTcpAddress,
         totalSpcRows = totalSpc,
         totalLotRows = totalLots,
         totalFdcRows = totalFdc,

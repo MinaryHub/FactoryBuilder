@@ -22,9 +22,10 @@ TestResults/
 
 # Logs & Local DB
 *.log
-*.sqlite
-*.sqlite-wal
-*.sqlite-shm
+*.bangdb
+*.bangdb-wal
+src/bangdb/bin/
+src/bangdb/dist/
 data/
 
 # OS

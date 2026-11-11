@@ -217,7 +217,7 @@ public sealed class FdcAnalyticsService
 {
     private const double EwmaLambda = 0.25;
     private readonly Lock _sync = new();
-    private readonly NativeSqliteHistorianDb _db;
+    private readonly BangDbHistorianDb _db;
     private int _sampleSeq;
 
     // EWMA state per monitored physical channel
@@ -233,11 +233,11 @@ public sealed class FdcAnalyticsService
 
     public bool InjectServoTorqueOverload { get; set; }
     public bool InjectBearingVibrationDrift { get; set; }
-    public NativeSqliteHistorianDb Historian => _db;
+    public BangDbHistorianDb Historian => _db;
 
-    public FdcAnalyticsService(string equipmentId, string? storageRoot)
+    public FdcAnalyticsService(string equipmentId, string? storageRoot, bool enableNetworkEndpoints = false)
     {
-        _db = new NativeSqliteHistorianDb(storageRoot);
+        _db = new BangDbHistorianDb(storageRoot, enableNetworkEndpoints);
         EnsureBaselineSeedIfEmpty(equipmentId);
     }
 

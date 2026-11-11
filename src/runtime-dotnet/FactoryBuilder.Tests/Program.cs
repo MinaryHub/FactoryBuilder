@@ -525,35 +525,36 @@ var batteryProject = EquipmentProject.LoadFromFile(batteryPath);
     }
 }
 
-// Test 29: Phase 7 — Native SQLite3 (winsqlite3.dll WAL) Time-Series Relational Historian Verification
+// Test 29: Phase 7/9 — Embedded BangDB (knoxxr/bangdb B+Tree WAL) Time-Series Relational Historian Verification
 {
-    var tempSqlDir = Path.Combine(Path.GetTempPath(), $"fb_sqlite_test_{Guid.NewGuid():N}");
+    var tempBangDir = Path.Combine(Path.GetTempPath(), $"fb_bangdb_test_{Guid.NewGuid():N}");
     try
     {
-        using (var db = new NativeSqliteHistorianDb(tempSqlDir))
+        using (var db = new BangDbHistorianDb(tempBangDir))
         {
-            Assert(db.IsNativeSqliteActive && db.BackendEngine.Contains("SQLite", StringComparison.OrdinalIgnoreCase),
-                $"Expected OS Native SQLite3 WAL engine to bind, got '{db.BackendEngine}'.");
+            Assert(db.IsBangDbActive && db.BackendEngine.Contains("BangDB", StringComparison.OrdinalIgnoreCase),
+                $"Expected BangDB B+Tree WAL engine to bind, got '{db.BackendEngine}'.");
 
             var rowId = db.InsertCycleSample(new CycleSpcSample(
-                0, DateTime.UtcNow, "SQL_TestEq", "RCP_01", 1, 1750.5, 0.012, -0.005, 0.04, 38.0, -82.4, 27.8, 0.115, "OK"));
+                0, DateTime.UtcNow, "BANG_TestEq", "RCP_01", 1, 1750.5, 0.012, -0.005, 0.04, 38.0, -82.4, 27.8, 0.115, "OK"));
             Assert(rowId == 1, $"Expected rowId 1, got {rowId}.");
         }
 
-        // Reopen DB from disk to prove true durable relational persistence
-        using (var dbReopened = new NativeSqliteHistorianDb(tempSqlDir))
+        // Reopen BangDB from disk to prove true durable B+Tree + WAL persistence & integrity
+        using (var dbReopened = new BangDbHistorianDb(tempBangDir))
         {
-            var rows = dbReopened.QueryRecentSpcSamples("SQL_TestEq", 10);
+            var rows = dbReopened.QueryRecentSpcSamples("BANG_TestEq", 10);
             var (spcCnt, _, _, dbSize) = dbReopened.GetStorageDiagnostics();
-            Assert(rows.Count == 1 && Math.Abs(rows[0].VisionDxMm - 0.012) < 1e-6 && spcCnt == 1 && dbSize > 4096,
-                $"Expected durable SQLite row & >4KB .db file, got count={rows.Count}, size={dbSize}B.");
-            Console.WriteLine($"[PASS] Test 29: {dbReopened.BackendEngine} durable WAL persistence ({dbSize / 1024}KB) verified.");
+            var diag = dbReopened.GetBangDbRuntimeDiagnostics();
+            Assert(rows.Count == 1 && Math.Abs(rows[0].VisionDxMm - 0.012) < 1e-6 && spcCnt == 1 && dbSize >= 4096 && diag.IntegrityStatus == "ok",
+                $"Expected durable BangDB row, >=4KB .bangdb file & ok integrity, got count={rows.Count}, size={dbSize}B, integrity={diag.IntegrityStatus}.");
+            Console.WriteLine($"[PASS] Test 29: {dbReopened.BackendEngine} durable WAL persistence ({dbSize / 1024}KB, Seq={diag.CommitSeq}, Integrity={diag.IntegrityStatus}) verified.");
         }
         passed++;
     }
     finally
     {
-        if (Directory.Exists(tempSqlDir)) Directory.Delete(tempSqlDir, recursive: true);
+        if (Directory.Exists(tempBangDir)) Directory.Delete(tempBangDir, recursive: true);
     }
 }
 
@@ -635,9 +636,9 @@ var batteryProject = EquipmentProject.LoadFromFile(batteryPath);
     passed++;
 }
 
-// Test 34: Phase 7 — Full Lot Completion -> SQLite Historian (cycle_spc_samples + lot_summaries) & CSV Export Verification
+// Test 34: Phase 7/9 — Full Lot Completion -> BangDB Historian (cycle_spc_samples + lot_summaries) & Native CSV Export Verification
 {
-    var tempLotDir = Path.Combine(Path.GetTempPath(), $"fb_lot_sql_{Guid.NewGuid():N}");
+    var tempLotDir = Path.Combine(Path.GetTempPath(), $"fb_lot_bangdb_{Guid.NewGuid():N}");
     try
     {
         using var bus = NativeRustProcessImageBus.CreatePreferred();
@@ -657,9 +658,9 @@ var batteryProject = EquipmentProject.LoadFromFile(batteryPath);
         var lots = ctrl.Analytics.Historian.QueryRecentLots(project.Equipment.Id, 5);
         var csv = ctrl.Analytics.Historian.ExportSpcSamplesCsv(project.Equipment.Id, 100);
 
-        Assert(spcRows >= 29 && lotRows == 1 && lots[0].CompletedQty == 5 && csv.Contains("ServoTorquePct", StringComparison.Ordinal),
-            $"Expected >=29 SPC rows & 1 Lot summary row in SQLite, got spc={spcRows}, lot={lotRows}.");
-        Console.WriteLine($"[PASS] Test 34: End-to-End Lot SQLite Historian ({spcRows} SPC rows, {lotRows} Lot summary, Cpk={lots[0].VisionCpk:F2}) verified.");
+        Assert(ctrl.Analytics.Historian.IsBangDbActive && spcRows >= 29 && lotRows == 1 && lots[0].CompletedQty == 5 && csv.Contains("ServoTorquePct", StringComparison.Ordinal),
+            $"Expected >=29 SPC rows & 1 Lot summary row in BangDB, got spc={spcRows}, lot={lotRows}.");
+        Console.WriteLine($"[PASS] Test 34: End-to-End Lot BangDB Historian ({spcRows} SPC rows, {lotRows} Lot summary, Cpk={lots[0].VisionCpk:F2}) verified.");
         passed++;
     }
     finally

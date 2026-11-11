@@ -607,7 +607,7 @@ public sealed class SemiE10OeeTracker
                 "예지보전 경고: Lot 종료 즉시 볼스크류 그리스 급유 및 베어링 유격 점검 권고",
                 8.0,
                 [
-                    "1. [SQLite · SPC/FDC 분석] 탭에서 서보 부하 토크(%) 및 진동 RMS(g) Z-Score 추이 확인",
+                    "1. [BangDB · SPC/FDC 분석] 탭에서 서보 부하 토크(%) 및 진동 RMS(g) Z-Score 추이 확인",
                     "2. 볼스크류/LM 가이드 이물 끼임 및 커플링 풀림 여부 점검",
                     "3. 점검 완료 후 FDC 열화 플래그 초기화 및 기준선 정상화 확인"
                 ]),
