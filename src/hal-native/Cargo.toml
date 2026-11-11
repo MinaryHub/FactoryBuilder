@@ -1,0 +1,14 @@
+[package]
+name = "factory_hal"
+version = "0.1.0"
+edition = "2021"
+description = "L1 Deterministic Lock-Free Process Image & Fast Safety Watchdog Kernel for FactoryBuilder"
+
+[lib]
+name = "factory_hal"
+crate-type = ["cdylib"]
+
+[profile.release]
+opt-level = 3
+lto = true
+panic = "abort"

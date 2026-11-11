@@ -1,0 +1,31 @@
+# Build outputs
+bin/
+obj/
+out/
+dist/
+build/
+target/
+.packages/
+
+# Node / Frontend
+node_modules/
+.vite/
+*.tsbuildinfo
+
+# .NET / Visual Studio
+.vs/
+*.user
+*.suo
+*.userosscache
+*.sln.docstates
+TestResults/
+
+# Logs & Local DB
+*.log
+*.sqlite
+*.sqlite-wal
+*.sqlite-shm
+
+# OS
+.DS_Store
+Thumbs.db

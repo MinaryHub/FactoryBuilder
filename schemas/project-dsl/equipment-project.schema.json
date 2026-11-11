@@ -1,0 +1,203 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://factorybuilder.local/schemas/equipment-project.schema.json",
+  "title": "FactoryBuilder Equipment Project DSL",
+  "description": "Declarative hardware topology, safety interlocks, PackML units, FSM sequences, alarms, and recipes for FactoryBuilder.",
+  "type": "object",
+  "required": ["schemaVersion", "equipment", "ioPoints", "axes", "devices", "interlocks", "alarms", "recipes", "units"],
+  "properties": {
+    "schemaVersion": { "type": "string", "const": "1.0.0" },
+    "equipment": {
+      "type": "object",
+      "required": ["id", "name", "domain", "fastScanCycleMs", "sequenceScanCycleMs"],
+      "properties": {
+        "id": { "type": "string", "pattern": "^[A-Za-z_][A-Za-z0-9_]*$" },
+        "name": { "type": "string" },
+        "domain": {
+          "type": "string",
+          "enum": ["Semiconductor", "SecondaryBattery", "Display", "GeneralManufacturing"]
+        },
+        "fastScanCycleMs": { "type": "integer", "minimum": 1, "maximum": 20 },
+        "sequenceScanCycleMs": { "type": "integer", "minimum": 1, "maximum": 100 }
+      }
+    },
+    "ioPoints": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": ["id", "direction", "channel", "description"],
+        "properties": {
+          "id": { "type": "string", "pattern": "^[A-Za-z_][A-Za-z0-9_]*$" },
+          "direction": { "type": "string", "enum": ["DI", "DO", "AI", "AO"] },
+          "channel": { "type": "integer", "minimum": 0, "maximum": 63 },
+          "description": { "type": "string" },
+          "defaultSimValue": { "type": "number", "default": 0 }
+        }
+      }
+    },
+    "axes": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": ["id", "axisIndex", "name", "unit", "softLimitNeg", "softLimitPos", "maxVelocity", "maxAccel", "inPositionWindow", "positions"],
+        "properties": {
+          "id": { "type": "string", "pattern": "^[A-Za-z_][A-Za-z0-9_]*$" },
+          "axisIndex": { "type": "integer", "minimum": 0, "maximum": 15 },
+          "name": { "type": "string" },
+          "unit": { "type": "string", "enum": ["mm", "deg"] },
+          "softLimitNeg": { "type": "number" },
+          "softLimitPos": { "type": "number" },
+          "maxVelocity": { "type": "number", "exclusiveMinimum": 0 },
+          "maxAccel": { "type": "number", "exclusiveMinimum": 0 },
+          "inPositionWindow": { "type": "number", "exclusiveMinimum": 0 },
+          "positions": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "required": ["id", "target", "velocity", "description"],
+              "properties": {
+                "id": { "type": "string", "pattern": "^[A-Za-z_][A-Za-z0-9_]*$" },
+                "target": { "type": "number" },
+                "velocity": { "type": "number", "exclusiveMinimum": 0 },
+                "description": { "type": "string" }
+              }
+            }
+          }
+        }
+      }
+    },
+    "devices": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": ["id", "kind", "name", "bindings", "timing"],
+        "properties": {
+          "id": { "type": "string", "pattern": "^[A-Za-z_][A-Za-z0-9_]*$" },
+          "kind": { "type": "string", "enum": ["DoubleActingCylinder", "VacuumPad"] },
+          "name": { "type": "string" },
+          "bindings": {
+            "type": "object",
+            "additionalProperties": { "type": "string" }
+          },
+          "timing": {
+            "type": "object",
+            "required": ["simResponseMs", "timeoutMs"],
+            "properties": {
+              "simResponseMs": { "type": "integer", "minimum": 10 },
+              "timeoutMs": { "type": "integer", "minimum": 50 },
+              "timeoutAlarmCode": { "type": "integer" }
+            }
+          }
+        }
+      }
+    },
+    "interlocks": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": ["id", "name", "targetDeviceOrAxis", "blockedOperation", "guardExpression", "alarmCode", "emergencyAbort"],
+        "properties": {
+          "id": { "type": "string" },
+          "name": { "type": "string" },
+          "targetDeviceOrAxis": { "type": "string" },
+          "blockedOperation": { "type": "string", "enum": ["MoveAny", "MovePositive", "ActuateFwd", "SystemExecute"] },
+          "guardExpression": { "type": "string" },
+          "alarmCode": { "type": "integer" },
+          "emergencyAbort": { "type": "boolean" }
+        }
+      }
+    },
+    "alarms": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": ["code", "name", "severity", "message", "recoveryOptions"],
+        "properties": {
+          "code": { "type": "integer" },
+          "name": { "type": "string" },
+          "severity": { "type": "string", "enum": ["Warning", "Heavy", "CriticalAbort"] },
+          "message": { "type": "string" },
+          "causeHint": { "type": "string" },
+          "recoveryOptions": {
+            "type": "array",
+            "items": { "type": "string", "enum": ["Retry", "Ignore", "Abort"] }
+          }
+        }
+      }
+    },
+    "recipes": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": ["id", "name", "parameters"],
+        "properties": {
+          "id": { "type": "string" },
+          "name": { "type": "string" },
+          "parameters": {
+            "type": "object",
+            "additionalProperties": { "type": "number" }
+          }
+        }
+      }
+    },
+    "units": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": ["id", "name", "initialStateId", "states"],
+        "properties": {
+          "id": { "type": "string", "pattern": "^[A-Za-z_][A-Za-z0-9_]*$" },
+          "name": { "type": "string" },
+          "initialStateId": { "type": "string" },
+          "states": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "required": ["id", "name", "nodeType", "position", "action", "transitions"],
+              "properties": {
+                "id": { "type": "string" },
+                "name": { "type": "string" },
+                "nodeType": { "type": "string", "enum": ["Initial", "Action", "CustomScript", "Wait", "CycleComplete"] },
+                "position": {
+                  "type": "object",
+                  "required": ["x", "y"],
+                  "properties": {
+                    "x": { "type": "number" },
+                    "y": { "type": "number" }
+                  }
+                },
+                "action": {
+                  "type": "object",
+                  "required": ["command"],
+                  "properties": {
+                    "command": {
+                      "type": "string",
+                      "enum": ["None", "MoveAxisNamed", "CylinderActuate", "VacuumActuate", "DwellRecipeParam", "InvokeCustomHook", "IncrementCycleCount"]
+                    },
+                    "target": { "type": "string" },
+                    "argument": { "type": "string" },
+                    "scriptPreview": { "type": "string" }
+                  }
+                },
+                "timeoutMs": { "type": "integer", "minimum": 0 },
+                "timeoutAlarmCode": { "type": "integer" },
+                "transitions": {
+                  "type": "array",
+                  "items": {
+                    "type": "object",
+                    "required": ["toStateId", "condition"],
+                    "properties": {
+                      "toStateId": { "type": "string" },
+                      "condition": { "type": "string" },
+                      "label": { "type": "string" }
+                    }
+                  }
+                }
+              }
+            }
+          }
+        }
+      }
+    }
+  }
+}
