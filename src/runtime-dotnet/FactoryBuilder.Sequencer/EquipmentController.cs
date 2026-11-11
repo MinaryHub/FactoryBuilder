@@ -1,11 +1,14 @@
 using FactoryBuilder.Core.Analytics;
 using FactoryBuilder.Core.Devices;
+using FactoryBuilder.Core.Diagnostics;
 using FactoryBuilder.Core.Management;
 using FactoryBuilder.Core.Models;
 using FactoryBuilder.Core.PackMl;
+using FactoryBuilder.Core.Production;
 using FactoryBuilder.Core.Safety;
 using FactoryBuilder.Core.Vision;
 using FactoryBuilder.Drivers;
+using FactoryBuilder.Drivers.Protocols;
 using FactoryBuilder.Sequencer.Diagnostics;
 using FactoryBuilder.Sequencer.Scripting;
 using FactoryBuilder.SimEngine;
@@ -326,6 +329,9 @@ public sealed class EquipmentController : IDisposable
     public AuditHistoryStore AuditStore { get; }
     public VisionPipelineService Vision { get; }
     public FdcAnalyticsService Analytics { get; }
+    public SubstrateMapManager WaferMap { get; }
+    public SemiE10OeeTracker OeeTracker { get; }
+    public IoForceCommissioningManager Commissioning { get; }
     public HighSpeedTraceBuffer TraceBuffer { get; } = new(500);
     public PackMlStateMachine PackMl { get; } = new();
     public IReadOnlyList<FsmUnitRunner> Units { get; private set; } = [];
@@ -340,6 +346,9 @@ public sealed class EquipmentController : IDisposable
         AuditStore = new AuditHistoryStore(auditStorageDirectory);
         Vision = new VisionPipelineService(project.Equipment.Id, auditStorageDirectory);
         Analytics = new FdcAnalyticsService(project.Equipment.Id, auditStorageDirectory);
+        WaferMap = new SubstrateMapManager(project.Equipment.Id, project.Equipment.Domain);
+        OeeTracker = new SemiE10OeeTracker(seedWarmShiftBaseline: true);
+        Commissioning = new IoForceCommissioningManager(project);
         Drivers = new FieldDriverManager(project.FieldDrivers);
         RegisterBuiltInHooks();
         Context = new EquipmentRuntimeContext(project, bus);
@@ -428,6 +437,8 @@ public sealed class EquipmentController : IDisposable
             Simulator = new VirtualPlantSimulator(Context);
             Vision.SwitchEquipment(updatedProject.Equipment.Id);
             Analytics.EnsureBaselineSeedIfEmpty(updatedProject.Equipment.Id);
+            WaferMap.ResetMap(updatedProject.Equipment.Id, updatedProject.Equipment.Domain);
+            Commissioning.RebuildTrackers(updatedProject);
             Drivers.Rebuild(updatedProject.FieldDrivers);
             Context.Alarms.AlarmRaised += OnAlarmRaised;
             RebuildUnits();
@@ -436,24 +447,156 @@ public sealed class EquipmentController : IDisposable
         }
     }
 
+    public IReadOnlyList<LadderRungSnapshot> GetLadderRungs()
+    {
+        lock (_sync)
+        {
+            return LadderLogicCompiler.EvaluateInterlockRungs(Context);
+        }
+    }
+
+    public bool SetGemControlState(GemControlState newState)
+    {
+        lock (_sync)
+        {
+            var ok = Drivers.SetGemControlState(
+                newState,
+                PackMl.CurrentState.ToString(),
+                Context.Recipes.ActiveRecipe.Id,
+                ProductionCount);
+            if (ok)
+            {
+                AuditStore.Append("GemControlState", newState.ToString(), $"SECS/GEM Control State switched to {newState}.");
+                LogEvent("SECS/GEM", $"Control State -> {newState}");
+            }
+            return ok;
+        }
+    }
+
+    public SecsHostCommandResult ExecuteHostRemoteCommand(string rcmd, IReadOnlyDictionary<string, string>? cpParams = null)
+    {
+        lock (_sync)
+        {
+            var res = Drivers.DispatchHostRemoteCommand(rcmd, cpParams, (cmd, prms) =>
+            {
+                switch (cmd)
+                {
+                    case "PP-SELECT":
+                    case "PP_SELECT":
+                        var ppid = prms.GetValueOrDefault("PPID") ?? prms.Values.FirstOrDefault() ?? "";
+                        if (string.IsNullOrWhiteSpace(ppid))
+                        {
+                            return (0x03, "Missing PPID parameter.");
+                        }
+                        if (PackMl.CurrentState == PackMlState.Execute)
+                        {
+                            return (0x02, "Cannot switch recipe while PackML is in Execute.");
+                        }
+                        if (!Context.Recipes.SelectRecipe(ppid))
+                        {
+                            return (0x03, $"Unknown PPID '{ppid}'.");
+                        }
+                        AuditStore.Append("HostPpSelect", ppid, $"MES Host selected recipe '{ppid}' via S2F41.");
+                        LogEvent("SECS/GEM", $"Host RCMD PP-SELECT -> '{ppid}' (HCACK=0x00)");
+                        return (0x00, $"Selected recipe '{ppid}'.");
+
+                    case "START":
+                        if (PackMl.CurrentState is PackMlState.Stopped or PackMlState.Complete)
+                        {
+                            PackMl.TryApplyCommand(PackMlCommand.Reset, out _);
+                            HandlePackMlTransientImmediate();
+                        }
+                        var startRes = SendPackMlCommandInternal(PackMlCommand.Start);
+                        if (!startRes.Accepted) return (0x02, startRes.Message);
+                        AuditStore.Append("HostRcmd", "START", $"MES Host started production via S2F41 (Recipe={Context.Recipes.ActiveRecipe.Id}).");
+                        return (0x00, startRes.Message);
+
+                    case "STOP":
+                        var stopRes = SendPackMlCommandInternal(PackMlCommand.Stop);
+                        return stopRes.Accepted ? ((byte)0x00, stopRes.Message) : ((byte)0x02, stopRes.Message);
+
+                    case "PAUSE":
+                    case "HOLD":
+                        var holdRes = SendPackMlCommandInternal(PackMlCommand.Hold);
+                        return holdRes.Accepted ? ((byte)0x00, holdRes.Message) : ((byte)0x02, holdRes.Message);
+
+                    case "RESUME":
+                    case "UNHOLD":
+                        var unholdRes = SendPackMlCommandInternal(PackMlCommand.Unhold);
+                        return unholdRes.Accepted ? ((byte)0x00, unholdRes.Message) : ((byte)0x02, unholdRes.Message);
+
+                    case "ABORT":
+                        var abortRes = SendPackMlCommandInternal(PackMlCommand.Abort);
+                        return abortRes.Accepted ? ((byte)0x00, abortRes.Message) : ((byte)0x02, abortRes.Message);
+
+                    case "CLEAR":
+                    case "RESET":
+                        if (PackMl.CurrentState == PackMlState.Aborted)
+                        {
+                            PackMl.TryApplyCommand(PackMlCommand.Clear, out _);
+                            HandlePackMlTransientImmediate();
+                        }
+                        var rstRes = SendPackMlCommandInternal(PackMlCommand.Reset);
+                        return rstRes.Accepted ? ((byte)0x00, rstRes.Message) : ((byte)0x02, rstRes.Message);
+
+                    default:
+                        return (0x01, $"Unsupported RCMD '{cmd}'.");
+                }
+            });
+
+            if (!res.Accepted)
+            {
+                LogEvent("SECS/GEM", res.Message);
+            }
+            return res;
+        }
+    }
+
+    public SecsRecipeTransferResult DownloadHostRecipeS7F3(
+        string ppid,
+        string? displayName,
+        IReadOnlyDictionary<string, double> parameters,
+        bool selectImmediately = false)
+    {
+        lock (_sync)
+        {
+            return Drivers.DispatchHostRecipeDownloadS7F3(ppid, displayName, parameters, spec =>
+            {
+                Context.Recipes.UpsertRecipe(spec, activate: selectImmediately && PackMl.CurrentState != PackMlState.Execute);
+                var existingIdx = Context.Project.Recipes.FindIndex(r => string.Equals(r.Id, spec.Id, StringComparison.OrdinalIgnoreCase));
+                if (existingIdx >= 0) Context.Project.Recipes[existingIdx] = spec;
+                else Context.Project.Recipes.Add(spec);
+
+                AuditStore.Append("HostS7F3Recipe", spec.Id, $"Installed Host PP '{spec.Id}' ({spec.Parameters.Count} params).");
+                LogEvent("SECS/GEM", $"S7F3 Recipe '{spec.Id}' installed ({spec.Parameters.Count} params).");
+                return (0x00, $"Installed PPID '{spec.Id}' ({spec.Parameters.Count} parameters).");
+            });
+        }
+    }
+
     public CommandResult SendPackMlCommand(PackMlCommand cmd)
     {
         lock (_sync)
         {
-            if (cmd == PackMlCommand.Start)
-            {
-                var guard = Context.Interlocks.CheckCommandAllowed("*", "SystemExecute");
-                if (!guard.Accepted) return guard;
-            }
-
-            if (!PackMl.TryApplyCommand(cmd, out var reason))
-            {
-                return CommandResult.Rejected(reason ?? "Command rejected.");
-            }
-
-            HandlePackMlTransientImmediate();
-            return CommandResult.Ok($"PackML -> {PackMl.CurrentState}");
+            return SendPackMlCommandInternal(cmd);
         }
+    }
+
+    private CommandResult SendPackMlCommandInternal(PackMlCommand cmd)
+    {
+        if (cmd == PackMlCommand.Start)
+        {
+            var guard = Context.Interlocks.CheckCommandAllowed("*", "SystemExecute");
+            if (!guard.Accepted) return guard;
+        }
+
+        if (!PackMl.TryApplyCommand(cmd, out var reason))
+        {
+            return CommandResult.Rejected(reason ?? "Command rejected.");
+        }
+
+        HandlePackMlTransientImmediate();
+        return CommandResult.Ok($"PackML -> {PackMl.CurrentState}");
     }
 
     public void StepCycle(double dtMs)
@@ -466,6 +609,17 @@ public sealed class EquipmentController : IDisposable
             {
                 Simulator.StepPhysics(dtMs / 1000.0);
             }
+
+            // Apply active I/O Force Overrides after physics step & measure pneumatic/vacuum response latency
+            Commissioning.ApplyCyclicOverridesAndMeasureTiming(Context, dtMs);
+
+            // Accumulate SEMI E10 Equipment State Time (PRD / SBY / ENG / SDT / UDT)
+            OeeTracker.AccumulateScan(
+                dtMs,
+                PackMl.CurrentState,
+                Context.Alarms.HasAnyAlarm,
+                Context.Bus.IsEStopLatched,
+                SingleStepMode || Commissioning.ActiveForceCount > 0);
 
             // Cyclic Fieldbus / PLC / Motion / SECS-GEM Driver Poll
             Drivers.StepDrivers(Context, dtMs);
@@ -630,6 +784,19 @@ public sealed class EquipmentController : IDisposable
         var peakVac = recentScope.Count > 0 ? recentScope.Min(s => s.VacuumKpa) : -82.0;
         if (peakVac > -10.0) peakVac = -82.0; // Default nominal if vacuum channel was idle in conveyor cell
 
+        var passed = vis?.Passed != false;
+        var primaryCountingUnit = Units.FirstOrDefault(u => u.HasCycleCompleteNode);
+        if (primaryCountingUnit is null || string.Equals(primaryCountingUnit.UnitId, unitId, StringComparison.OrdinalIgnoreCase))
+        {
+            WaferMap.RecordDieCompleted(
+                passed,
+                vis?.OffsetDxMm ?? 0.0,
+                vis?.OffsetDyMm ?? 0.0,
+                tactMs,
+                passed ? "Good Bonded (Bin 1)" : (vis?.VerdictCode ?? "Process NG"));
+            OeeTracker.RecordUnitProcessed(passed);
+        }
+
         var (_, anomalies) = Analytics.RecordCompletedCycle(
             Context.Project.Equipment.Id,
             Context.Recipes.ActiveRecipe.Id,
@@ -640,7 +807,7 @@ public sealed class EquipmentController : IDisposable
             vis?.OffsetDThetaDeg ?? 0.0,
             38.0,
             peakVac,
-            verdict: vis?.Passed == false ? "NG" : "OK");
+            verdict: passed ? "OK" : "NG");
 
         foreach (var anom in anomalies)
         {
@@ -680,6 +847,8 @@ public sealed class EquipmentController : IDisposable
 
             if (!rec.Passed)
             {
+                WaferMap.RecordDieCompleted(false, rec.OffsetDxMm, rec.OffsetDyMm, 0.0, $"Vision NG ({rec.VerdictCode})");
+                OeeTracker.RecordUnitProcessed(false);
                 AuditStore.Append("VisionNg", rec.InspectionId, $"{rec.VerdictCode}: {rec.VerdictDetail}");
                 return new CustomHookOutcome(false, 3001, rec.VerdictDetail);
             }

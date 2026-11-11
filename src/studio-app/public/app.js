@@ -16,6 +16,11 @@
   let calPointsDraft = [];
   let lastSeenVisionId = '';
   let viewingArchivedBmp = false;
+  let lastIoSig = '';
+  let lastLadderSig = '';
+  let lastWaferSig = '';
+  let lastOeeSig = '';
+  let hostRecipeSeq = 1;
 
   const NODE_W = 215;
   const NODE_H = 74;
@@ -119,7 +124,7 @@
     // Tab 4 SDK/EtherCAT / GEM / OPC-UA Toggle
     const setDriverPane = mode => {
       document.getElementById('etherCatBrowserBox')?.classList.toggle('hidden', mode !== 'ec');
-      document.getElementById('secsGemConsole')?.classList.toggle('hidden', mode !== 'gem');
+      document.getElementById('secsGemPaneWrap')?.classList.toggle('hidden', mode !== 'gem');
       document.getElementById('opcUaBrowserBox')?.classList.toggle('hidden', mode !== 'opc');
       document.getElementById('btnViewEtherCat')?.classList.toggle('btn-reset', mode === 'ec');
       document.getElementById('btnViewGem')?.classList.toggle('btn-reset', mode === 'gem');
@@ -128,6 +133,106 @@
     document.getElementById('btnViewEtherCat')?.addEventListener('click', () => setDriverPane('ec'));
     document.getElementById('btnViewGem')?.addEventListener('click', () => setDriverPane('gem'));
     document.getElementById('btnViewOpcUa')?.addEventListener('click', () => setDriverPane('opc'));
+
+    // Tab 4 Bidirectional SECS/GEM Host Remote Control (S2F41 RCMD & S7F3 Recipe Download)
+    document.getElementById('gemControlStateSelect')?.addEventListener('change', async e => {
+      const res = await postJson('/api/drivers/secsgem/control-state', { state: e.target.value });
+      showToast(res.message || e.target.value, res.accepted);
+    });
+
+    document.querySelectorAll('[data-host-rcmd]').forEach(btn => {
+      btn.addEventListener('click', async () => {
+        const rcmd = btn.dataset.hostRcmd;
+        let parameters = {};
+        if (rcmd === 'PP-SELECT') {
+          const allRcps = telemetry?.allRecipes || project?.recipes || [];
+          const curId = telemetry?.activeRecipeId || '';
+          const alt = allRcps.find(r => r.id !== curId) || allRcps[0];
+          const ppid = prompt('MES 호스트가 선택할 레시피 PPID를 입력하십시오:', alt?.id || curId);
+          if (!ppid) return;
+          parameters = { PPID: ppid.trim() };
+        }
+        const res = await postJson('/api/drivers/secsgem/rcmd', { rcmd, parameters });
+        showToast(`[S2F42 ${res.hcackLabel}] ${res.message}`, res.accepted);
+      });
+    });
+
+    document.getElementById('btnHostDownloadS7F3')?.addEventListener('click', async () => {
+      const defaultPpid = `RCP_MES_AUTO_V${hostRecipeSeq++}`;
+      const ppid = prompt('호스트(S7F3)로부터 다운로드할 신규/갱신 PPID:', defaultPpid);
+      if (!ppid) return;
+      const res = await postJson('/api/drivers/secsgem/s7-download', {
+        ppid: ppid.trim(),
+        name: `MES Host Recipe (${ppid.trim()})`,
+        selectImmediately: true,
+        parameters: {
+          TargetLotQuantity: 6,
+          PickDwellMs: 35,
+          BondDwellMs: 85,
+          VisionToleranceMm: 0.14
+        }
+      });
+      if (res.accepted) {
+        await loadProject();
+        showToast(`[S7F4 ACKC7=0x00] ${res.message}`, true);
+      } else {
+        showToast(res.message || 'S7F3 다운로드 거부됨', false);
+      }
+    });
+
+    // Tab 2 I/O Force Override Event Delegation & Clear All
+    document.getElementById('ioMatrixContainer')?.addEventListener('click', async ev => {
+      const btn = ev.target.closest('[data-force-io]');
+      if (!btn) return;
+      const ioId = btn.dataset.forceIo;
+      const act = btn.dataset.forceVal;
+      const forcedValue = act === 'clear' ? null : (act === '1');
+      const res = await postJson('/api/diagnostics/io-force', { ioId, forcedValue });
+      lastIoSig = '';
+      showToast(res.message || 'I/O Force 처리됨', res.accepted);
+    });
+
+    document.getElementById('clearAllForcesBtn')?.addEventListener('click', async () => {
+      const res = await postJson('/api/diagnostics/io-force/clear', {});
+      lastIoSig = '';
+      showToast(res.accepted ? `활성 I/O 강제 오버라이드 ${res.clearedCount}건이 모두 안전 해제되었습니다.` : (res.message || '해제 실패'), !!res.accepted);
+    });
+
+    // Tab 10 SEMI E142 Wafer/Tray Map & SEMI E10 OEE Controls
+    document.getElementById('waferMapGrid')?.addEventListener('click', async ev => {
+      const cellEl = ev.target.closest('[data-die-r]');
+      if (!cellEl) return;
+      const row = parseInt(cellEl.dataset.dieR, 10);
+      const col = parseInt(cellEl.dataset.dieC, 10);
+      const cell = telemetry?.waferMap?.cells?.find(c => c.row === row && c.col === col);
+      if (cell) {
+        const infoBox = document.getElementById('waferSelectedDieBox');
+        if (infoBox) {
+          infoBox.innerHTML =
+            `선택 다이 <strong>(Row ${cell.row}, Col ${cell.col})</strong> · 스캔 순번 <strong>#${cell.seqOrder}</strong> · 상태 <strong>${escapeHtml(cell.binCode)}</strong> | ` +
+            `보정 오차 ΔX=${cell.offsetDxMm}mm, ΔY=${cell.offsetDyMm}mm | 택트=${cell.tactMs}ms (${escapeHtml(cell.note)})`;
+        }
+      }
+      if (cell && (cell.binState === 0 || cell.binState === 1 || cell.binState === 2)) {
+        const res = await postJson('/api/production/wafermap/toggle-skip', { row, col });
+        lastWaferSig = '';
+        if (res.accepted) {
+          showToast(`다이 (${row}, ${col}) 작업 Skip 마스크가 토글되었습니다.`, true);
+        }
+      }
+    });
+
+    document.getElementById('btnResetWaferMap')?.addEventListener('click', async () => {
+      await postJson('/api/production/wafermap/reset', {});
+      lastWaferSig = '';
+      showToast('신규 SEMI E142 웨이퍼/트레이 빈 맵이 로드되었습니다.', true);
+    });
+
+    document.getElementById('btnResetOeeShift')?.addEventListener('click', async () => {
+      await postJson('/api/production/oee/reset', {});
+      lastOeeSig = '';
+      showToast('SEMI E10 교대조 OEE 및 MTBF/MTTR 누적 카운터가 리셋되었습니다.', true);
+    });
 
     // Tab 8 Vision & Calibration Controls
     document.getElementById('btnVisTrigOk')?.addEventListener('click', () =>
@@ -1828,17 +1933,28 @@
       if (el) el.textContent = `${ax.actualPos.toFixed(2)} ${ax.unit} (${ax.isBusy ? 'BUSY' : 'IDLE'})`;
     });
 
-    // IO Matrix
-    const ioBox = document.getElementById('ioMatrixContainer');
-    if (ioBox && telemetry.ioStates) {
-      ioBox.innerHTML = telemetry.ioStates.map(io => `
-        <div class="io-item">
-          <span class="led ${io.value ? (io.direction === 'DI' ? 'on-di' : 'on-do') : ''}"></span>
-          <span class="mono" style="font-weight:700">${escapeHtml(io.id)}</span>
-          <span style="color:#94a3b8;margin-left:auto">${io.direction}${io.channel}</span>
-        </div>
-      `).join('');
+    // Sync active recipe & GEM ControlState dropdowns with Host RCMD / S7F3 updates
+    const rcpSel = document.getElementById('recipeSelect');
+    if (rcpSel && telemetry.allRecipes) {
+      if (rcpSel.options.length !== telemetry.allRecipes.length) {
+        rcpSel.innerHTML = telemetry.allRecipes.map(r =>
+          `<option value="${escapeHtml(r.id)}">${escapeHtml(r.name)} (${escapeHtml(r.id)})</option>`).join('');
+      }
+      if (telemetry.activeRecipeId && rcpSel.value !== telemetry.activeRecipeId && document.activeElement !== rcpSel) {
+        rcpSel.value = telemetry.activeRecipeId;
+      }
     }
+
+    const gemSel = document.getElementById('gemControlStateSelect');
+    if (gemSel && telemetry.gemControlState && document.activeElement !== gemSel) {
+      gemSel.value = telemetry.gemControlState;
+    }
+
+    // Tab 2: IO Matrix with Safe Force Overrides, Actuator Timing & IEC 61131-3 Visual Ladder (LD)
+    renderIoAndLadderCommissioning();
+
+    // Tab 10: SEMI E142 2D Wafer/Tray Map & SEMI E10 OEE + SOP Guide
+    renderWaferMapAndOee();
 
     // Fault checkboxes
     if (telemetry.faults) {
@@ -1961,6 +2077,216 @@
         const cls = l.category === 'ALARM' ? 'alarm' : '';
         return `<div class="log-line ${cls}"><span class="ts">${time}</span><span class="cat">[${escapeHtml(l.category)}]</span>${escapeHtml(l.message)}</div>`;
       }).join('');
+    }
+  }
+
+  function renderIoAndLadderCommissioning() {
+    if (!telemetry) return;
+    const forceMap = new Map((telemetry.ioForces || []).map(f => [f.ioId, f]));
+    const clrBtn = document.getElementById('clearAllForcesBtn');
+    if (clrBtn) {
+      clrBtn.textContent = `🚨 전체 Force 해제 (${forceMap.size})`;
+      clrBtn.classList.toggle('btn-abort', forceMap.size > 0);
+    }
+
+    const ioBox = document.getElementById('ioMatrixContainer');
+    if (ioBox && telemetry.ioStates) {
+      const sig = telemetry.ioStates.map(i => `${i.id}:${i.value ? 1 : 0}:${forceMap.has(i.id) ? (forceMap.get(i.id).forcedValue ? 'F1' : 'F0') : '-'}`).join('|');
+      if (sig !== lastIoSig) {
+        lastIoSig = sig;
+        ioBox.innerHTML = telemetry.ioStates.map(io => {
+          const f = forceMap.get(io.id);
+          const f1 = f && f.forcedValue === true;
+          const f0 = f && f.forcedValue === false;
+          return `
+            <div class="io-item ${f ? 'forced' : ''}">
+              <span class="led ${io.value ? (io.direction === 'DI' ? 'on-di' : 'on-do') : ''}"></span>
+              <span class="mono" style="font-weight:700;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;" title="${escapeHtml(io.description)}">${escapeHtml(io.id)}</span>
+              <span style="color:#94a3b8;margin-left:auto;font-size:10px;">${io.direction}${io.channel}</span>
+              <span class="force-btn-group">
+                <button class="force-mini-btn ${f1 ? 'active-force' : ''}" data-force-io="${escapeHtml(io.id)}" data-force-val="1" title="강제 ON (Force 1)">1</button>
+                <button class="force-mini-btn ${f0 ? 'active-force' : ''}" data-force-io="${escapeHtml(io.id)}" data-force-val="0" title="강제 OFF (Force 0)">0</button>
+                ${f ? `<button class="force-mini-btn" data-force-io="${escapeHtml(io.id)}" data-force-val="clear" title="Force 해제">×</button>` : ''}
+              </span>
+            </div>
+          `;
+        }).join('');
+      }
+    }
+
+    const timingBox = document.getElementById('actuatorTimingBox');
+    if (timingBox && telemetry.actuatorTimings) {
+      timingBox.innerHTML = telemetry.actuatorTimings.map(t => {
+        const col = t.healthGrade === 'Optimal' ? '#4ade80' : (t.healthGrade === 'Sluggish' ? '#fbbf24' : '#f87171');
+        return `
+          <div class="axis-mini">
+            <div class="axis-mini-top">
+              <span>${escapeHtml(t.deviceId)} (${escapeHtml(t.actionName)})</span>
+              <span style="color:${col}">${escapeHtml(t.healthGrade)}</span>
+            </div>
+            <div class="axis-mini-pos" style="font-size:12px;">응답 ${t.lastResponseMs} ms <span style="color:#94a3b8;font-size:10.5px;">(최대 ${t.maxResponseMs} / 한계 ${t.timeoutMs}ms)</span></div>
+          </div>
+        `;
+      }).join('');
+    }
+
+    const ldBox = document.getElementById('ladderRungsContainer');
+    if (ldBox && telemetry.ladderRungs) {
+      const lSig = JSON.stringify(telemetry.ladderRungs.map(r => [r.interlockId, r.isSafeCoilEnergized, r.parallelBranches.map(b => b.seriesContacts.map(c => [c.isEnergized, c.liveValueText]))]));
+      if (lSig !== lastLadderSig) {
+        lastLadderSig = lSig;
+        ldBox.innerHTML = telemetry.ladderRungs.map(r => {
+          const branchesHtml = r.parallelBranches.map((br, bIdx) => {
+            const contactsHtml = br.seriesContacts.map(c => `
+              <div class="ld-wire ${c.isEnergized ? 'energized' : ''}"></div>
+              <div class="ld-contact ${c.isEnergized ? 'energized' : 'open-trip'}">
+                <div style="font-size:10.5px;font-weight:800;">${c.isNormallyClosed ? '--| / |--' : '--|   |--'} ${escapeHtml(c.conditionTag)}</div>
+                <div style="font-size:11px;margin-top:2px;">${escapeHtml(c.symbol)}</div>
+                <div style="font-size:10px;opacity:0.85;margin-top:1px;">${escapeHtml(c.liveValueText)}</div>
+              </div>
+            `).join('');
+            return `
+              <div class="ld-schematic-row">
+                <div class="ld-power-rail"></div>
+                ${contactsHtml}
+                <div class="ld-wire ${br.isBranchEnergized ? 'energized' : ''}" style="flex:1;min-width:20px;"></div>
+                ${bIdx === 0 ? `<div class="ld-coil ${r.isSafeCoilEnergized ? 'energized' : 'tripped'}">${r.isSafeCoilEnergized ? `( SAFE PERMIT )` : `( BLOCK #${r.alarmCode} )`}</div>` : ''}
+              </div>
+            `;
+          }).join('');
+
+          return `
+            <div class="ld-rung">
+              <div class="ld-rung-head">
+                <span><strong class="mono" style="color:#38bdf8;">RUNG #${r.rungNumber} [${escapeHtml(r.interlockId)}]</strong> — ${escapeHtml(r.name)} <span style="color:#94a3b8;">(대상: ${escapeHtml(r.targetDeviceOrAxis)}.${escapeHtml(r.blockedOperation)})</span></span>
+                <span class="${r.isSafeCoilEnergized ? 'badge-ok' : 'badge-err'} mono">${r.isSafeCoilEnergized ? '⚡ 통전 (안전 허용)' : `🚨 차단됨 (ALM #${r.alarmCode})`}</span>
+              </div>
+              ${branchesHtml}
+            </div>
+          `;
+        }).join('');
+      }
+    }
+  }
+
+  function renderWaferMapAndOee() {
+    const wm = telemetry?.waferMap;
+    if (wm) {
+      const kpiBox = document.getElementById('waferKpiCards');
+      if (kpiBox) {
+        kpiBox.innerHTML = `
+          <div class="axis-mini"><div class="axis-mini-top"><span>SUBSTRATE ID</span></div><div class="axis-mini-pos">${escapeHtml(wm.substrateId)} (${wm.rows}×${wm.cols})</div></div>
+          <div class="axis-mini"><div class="axis-mini-top"><span>진행 다이 / 전체</span></div><div class="axis-mini-pos">${wm.processedCount} / ${wm.totalActiveDies} <span style="font-size:11px;color:#94a3b8;">(Skip ${wm.skippedCount})</span></div></div>
+          <div class="axis-mini"><div class="axis-mini-top"><span>BIN1 양품 / BIN9 불량</span></div><div class="axis-mini-pos"><span style="color:#4ade80">${wm.goodCount}</span> / <span style="color:#f87171">${wm.ngCount}</span></div></div>
+          <div class="axis-mini"><div class="axis-mini-top"><span>서브스트레이트 수율</span></div><div class="axis-mini-pos" style="color:${wm.yieldPct >= 95 ? '#4ade80' : '#fbbf24'}">${wm.yieldPct.toFixed(1)} %</div></div>
+        `;
+      }
+
+      const gridEl = document.getElementById('waferMapGrid');
+      if (gridEl && wm.cells) {
+        const wSig = `${wm.substrateId}:${wm.cells.map(c => c.binState).join('')}`;
+        if (wSig !== lastWaferSig) {
+          lastWaferSig = wSig;
+          const isRound = wm.substrateKind === 'Wafer300mm';
+          gridEl.className = `wafer-grid ${isRound ? 'round-wafer' : 'rect-tray'}`;
+          gridEl.style.gridTemplateColumns = `repeat(${wm.cols}, 30px)`;
+          gridEl.innerHTML = wm.cells.map(c => {
+            if (c.isEdgeExcluded) {
+              return `<div class="die-cell die-edge"></div>`;
+            }
+            const cls = c.binState === 0 ? 'die-skip'
+              : c.binState === 2 ? 'die-active'
+              : c.binState === 3 ? 'die-bin1'
+              : c.binState === 4 ? 'die-bin9'
+              : 'die-ready';
+            const lbl = c.binState === 0 ? 'SKP'
+              : c.binState === 2 ? '▶'
+              : c.binState === 3 ? 'OK'
+              : c.binState === 4 ? 'NG'
+              : c.seqOrder;
+            return `<div class="die-cell ${cls}" data-die-r="${c.row}" data-die-c="${c.col}" title="(${c.row},${c.col}) #${c.seqOrder} ${c.binCode}: ${escapeHtml(c.note)}">${lbl}</div>`;
+          }).join('');
+        }
+      }
+    }
+
+    const oee = telemetry?.oee;
+    if (oee) {
+      const e10Badge = document.getElementById('e10StateBadge');
+      if (e10Badge) {
+        e10Badge.textContent = `SEMI E10: ${oee.currentE10State}`;
+        e10Badge.className = `mono ${oee.currentE10State === 'UDT' ? 'badge-err' : 'badge-ok'}`;
+      }
+
+      const oeeKpis = document.getElementById('oeeKpiCards');
+      if (oeeKpis) {
+        const oeeCol = oee.oeePct >= 80 ? '#4ade80' : (oee.oeePct >= 60 ? '#38bdf8' : '#fbbf24');
+        oeeKpis.innerHTML = `
+          <div class="axis-mini"><div class="axis-mini-top"><span>종합설비효율 (OEE)</span></div><div class="axis-mini-pos" style="color:${oeeCol};font-size:17px;">${oee.oeePct.toFixed(1)} %</div></div>
+          <div class="axis-mini"><div class="axis-mini-top"><span>가동률 (Availability)</span></div><div class="axis-mini-pos">${oee.availabilityPct.toFixed(1)} %</div></div>
+          <div class="axis-mini"><div class="axis-mini-top"><span>성능효율 (Performance)</span></div><div class="axis-mini-pos">${oee.performancePct.toFixed(1)} %</div></div>
+          <div class="axis-mini"><div class="axis-mini-top"><span>양품률 (Quality)</span></div><div class="axis-mini-pos" style="color:${oee.qualityPct >= 95 ? '#4ade80' : '#f87171'}">${oee.qualityPct.toFixed(1)} %</div></div>
+        `;
+      }
+
+      const mtText = document.getElementById('oeeMtbfMttrText');
+      if (mtText) {
+        mtText.textContent = `MTBF: ${oee.mtbfSec.toFixed(1)}s | MTTR: ${oee.mttrSec.toFixed(1)}s | 비계획정지(고장): ${oee.failureCount}건`;
+      }
+
+      const totSec = Math.max(0.01, oee.productiveSec + oee.standbySec + oee.engineeringSec + oee.scheduledDowntimeSec + oee.unscheduledDowntimeSec);
+      const segments = [
+        { code: 'PRD(생산)', sec: oee.productiveSec, col: '#22c55e' },
+        { code: 'SBY(대기)', sec: oee.standbySec, col: '#38bdf8' },
+        { code: 'ENG(시운전)', sec: oee.engineeringSec, col: '#a855f7' },
+        { code: 'SDT(계획정지)', sec: oee.scheduledDowntimeSec, col: '#f59e0b' },
+        { code: 'UDT(고장정지)', sec: oee.unscheduledDowntimeSec, col: '#ef4444' }
+      ];
+
+      const barEl = document.getElementById('e10StackBar');
+      if (barEl) {
+        barEl.innerHTML = segments.map(s => {
+          const pct = (s.sec / totSec) * 100;
+          return pct > 0.2 ? `<div style="width:${pct.toFixed(2)}%;background:${s.col};" title="${s.code}: ${s.sec}s (${pct.toFixed(1)}%)"></div>` : '';
+        }).join('');
+      }
+
+      const legEl = document.getElementById('e10LegendBox');
+      if (legEl) {
+        legEl.innerHTML = segments.map(s => {
+          const pct = ((s.sec / totSec) * 100).toFixed(1);
+          return `<span><strong style="color:${s.col}">■ ${s.code}</strong>: ${s.sec.toFixed(1)}s (${pct}%)</span>`;
+        }).join('');
+      }
+
+      const sopBox = document.getElementById('sopChecklistContainer');
+      if (sopBox) {
+        const sSig = JSON.stringify(oee.activeSopGuides || []);
+        if (sSig !== lastOeeSig) {
+          lastOeeSig = sSig;
+          if (!oee.activeSopGuides?.length) {
+            sopBox.innerHTML = `
+              <div class="validation-box valid">
+                ✅ <strong>현재 활성 설비 알람 없음 (정상 운전 가능)</strong><br/>
+                안전 도어 개방(#1002), 클램프 끼임(#2001), 진공 누설(#2003), 비전 NG(#3001), FDC 과부하(#4001) 등 알람 발생 시 해당 알람 전용 표준 조치 절차서(SOP)가 즉시 표시됩니다.
+              </div>
+            `;
+          } else {
+            sopBox.innerHTML = oee.activeSopGuides.map(sop => `
+              <div class="sop-card">
+                <div style="display:flex;justify-content:space-between;align-items:center;">
+                  <strong style="color:#fca5a5;">📋 [${escapeHtml(sop.sopId)}] 알람 #${sop.alarmCode} (${escapeHtml(sop.alarmName)})</strong>
+                  <span class="mono" style="font-size:11px;color:#fbbf24;">예상 복구시간: ${sop.estimatedRecoveryMin}분</span>
+                </div>
+                <div style="font-size:11.5px;color:#fde68a;font-weight:700;">⚠️ ${escapeHtml(sop.safetyLockoutNote)}</div>
+                <div style="display:flex;flex-direction:column;gap:3px;font-size:11.5px;color:#e2e8f0;">
+                  ${sop.checkSteps.map(step => `<div>☑️ ${escapeHtml(step)}</div>`).join('')}
+                </div>
+              </div>
+            `).join('');
+          }
+        }
+      }
     }
   }
 

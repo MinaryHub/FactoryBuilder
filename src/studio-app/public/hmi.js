@@ -189,6 +189,35 @@
     document.getElementById('hmiTactText').textContent = `${(telemetry.lastCycleTimeMs || 0).toFixed(1)} ms`;
     document.getElementById('hmiUphText').textContent = `${(telemetry.estimatedUph || 0).toFixed(0)} UPH`;
 
+    if (telemetry.allRecipes) {
+      const sel = document.getElementById('hmiRecipeSelect');
+      if (sel) {
+        if (sel.options.length !== telemetry.allRecipes.length) {
+          sel.innerHTML = telemetry.allRecipes.map(r => `<option value="${esc(r.id)}">${esc(r.name)} (${esc(r.id)})</option>`).join('');
+        }
+        if (telemetry.activeRecipeId && sel.value !== telemetry.activeRecipeId && document.activeElement !== sel) {
+          sel.value = telemetry.activeRecipeId;
+        }
+      }
+    }
+
+    if (telemetry.gemControlState) {
+      const gChip = document.getElementById('hmiGemChip');
+      if (gChip) {
+        const isRem = telemetry.gemControlState === 'OnlineRemote';
+        gChip.textContent = isRem ? '🌐 GEM REMOTE' : (telemetry.gemControlState === 'OnlineLocal' ? '🏠 GEM LOCAL' : '⚫ GEM OFFLINE');
+        gChip.className = `mono ${isRem ? 'badge-ok' : 'paused-tag'}`;
+      }
+    }
+
+    if (telemetry.oee) {
+      const oChip = document.getElementById('hmiOeeChip');
+      if (oChip) {
+        oChip.textContent = `📊 OEE ${telemetry.oee.oeePct.toFixed(1)}% (${telemetry.oee.currentE10State})`;
+        oChip.className = `mono ${telemetry.oee.oeePct >= 75 ? 'badge-ok' : 'paused-tag'}`;
+      }
+    }
+
     if (telemetry.fdcHealth) {
       const h = telemetry.fdcHealth.overallHealthScore;
       const chip = document.getElementById('hmiHealthChip');
@@ -201,9 +230,11 @@
     const banner = document.getElementById('hmiAlarmBanner');
     if (telemetry.activeAlarms?.length > 0) {
       const a = telemetry.activeAlarms[0];
+      const sop = telemetry.oee?.activeSopGuides?.[0];
+      const sopHint = sop ? ` | SOP: ${sop.checkSteps.join(' -> ')}` : ` — 조치 가이드: ${a.causeHint}`;
       banner.classList.remove('hidden');
       document.getElementById('hmiAlarmText').textContent =
-        `🚨 [알람 #${a.code}] ${a.message} — 조치 가이드: ${a.causeHint}`;
+        `🚨 [알람 #${a.code}] ${a.message}${sopHint}`;
     } else {
       banner.classList.add('hidden');
     }

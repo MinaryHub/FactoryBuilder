@@ -115,7 +115,7 @@ public sealed class RecipeManager
                 Parameters = new Dictionary<string, double> { ["TargetLotQuantity"] = 5 }
             });
         }
-        _recipes = list.ToDictionary(r => r.Id);
+        _recipes = list.ToDictionary(r => r.Id, StringComparer.OrdinalIgnoreCase);
         ActiveRecipe = list[0];
     }
 
@@ -126,6 +126,15 @@ public sealed class RecipeManager
         if (!_recipes.TryGetValue(recipeId, out var found)) return false;
         ActiveRecipe = found;
         return true;
+    }
+
+    public void UpsertRecipe(RecipeSpec spec, bool activate = false)
+    {
+        _recipes[spec.Id] = spec;
+        if (activate || string.Equals(ActiveRecipe.Id, spec.Id, StringComparison.OrdinalIgnoreCase))
+        {
+            ActiveRecipe = spec;
+        }
     }
 
     public double GetParam(string key, double fallback = 0.0) =>

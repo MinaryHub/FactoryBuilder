@@ -3,7 +3,7 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>FactoryBuilder Touch HMI v1.1 — Shop-Floor Operator Panel</title>
+  <title>FactoryBuilder Touch HMI v1.4 — Shop-Floor Operator Panel (OEE · Wafer Map · GEM)</title>
   <link rel="stylesheet" href="/styles.css" />
   <style>
     .hmi-topbar {
@@ -82,7 +82,9 @@
       </div>
     </div>
 
-    <div style="display:flex;align-items:center;gap:10px;">
+    <div style="display:flex;align-items:center;gap:10px;flex-wrap:wrap;">
+      <span id="hmiGemChip" class="badge-ok mono" style="padding:6px 10px;font-size:12px;">🌐 GEM REMOTE</span>
+      <span id="hmiOeeChip" class="badge-ok mono" style="padding:6px 10px;font-size:12px;">📊 OEE --%</span>
       <span id="hmiHealthChip" class="badge-ok mono" style="padding:6px 10px;font-size:12px;">💚 HEALTH 100%</span>
       <select id="hmiRecipeSelect" class="recipe-select" style="padding:8px 10px;font-size:13px;"></select>
       <span id="hmiRoleBadge" class="role-badge operator">🔒 OPERATOR (운전자)</span>

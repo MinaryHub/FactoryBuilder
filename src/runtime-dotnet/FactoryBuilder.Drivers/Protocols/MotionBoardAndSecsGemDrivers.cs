@@ -1,4 +1,5 @@
 using System.Buffers.Binary;
+using System.Globalization;
 using System.Text;
 using FactoryBuilder.Core.Models;
 using FactoryBuilder.Core.Safety;
@@ -59,6 +60,29 @@ public sealed class MotionBoardSdkFieldDriver : IFieldDriverPlugin
 }
 
 /// <summary>
+/// SEMI E30 GEM Control State Model (VID ControlState: 1=EquipmentOffline, 4=OnlineLocal, 5=OnlineRemote).
+/// </summary>
+public enum GemControlState
+{
+    EquipmentOffline = 1,
+    OnlineLocal = 4,
+    OnlineRemote = 5
+}
+
+public sealed record SecsHostCommandResult(
+    bool Accepted,
+    byte HcackCode,
+    string HcackLabel,
+    string ControlState,
+    string Message);
+
+public sealed record SecsRecipeTransferResult(
+    bool Accepted,
+    byte Ackc7Code,
+    string Ppid,
+    string Message);
+
+/// <summary>
 /// SEMI E37 HSMS (High-Speed SECS Message Services) + SEMI E5/E30 GEM Equipment Driver.
 /// Encodes 10-byte HSMS headers + SECS-II items and logs SML (SECS Message Language) telegrams.
 /// </summary>
@@ -100,9 +124,15 @@ public sealed class SecsGemHsmsFieldDriver : IFieldDriverPlugin
     private long _txFrames;
     private long _rxFrames;
     private string _lastHex = "";
-    private string _lastActivity = "HSMS SELECTED (COMM ESTABLISHED)";
+    private string _lastActivity = "HSMS SELECTED (ONLINE-REMOTE)";
+    private GemControlState _controlState = GemControlState.OnlineRemote;
 
     public FieldDriverSpec Spec { get; }
+
+    public GemControlState ControlState
+    {
+        get { lock (_sync) return _controlState; }
+    }
 
     public SecsGemHsmsFieldDriver(FieldDriverSpec spec)
     {
@@ -113,28 +143,189 @@ public sealed class SecsGemHsmsFieldDriver : IFieldDriverPlugin
 
     public IReadOnlyList<SecsGemTraceEntry> RecentTraces
     {
-        get { lock (_sync) return _traces.TakeLast(50).Reverse().ToList(); }
+        get { lock (_sync) return _traces.TakeLast(60).Reverse().ToList(); }
     }
 
     public void SyncCycle(EquipmentRuntimeContext ctx)
     {
-        // Periodic HSMS Linktest / keepalive every 50 cycles
+        // Periodic HSMS Linktest / keepalive managed passively
+    }
+
+    public void SetControlState(GemControlState newState, string packMlState, string recipeId, int prodCount)
+    {
+        lock (_sync)
+        {
+            _controlState = newState;
+        }
+
+        if (newState == GemControlState.EquipmentOffline)
+        {
+            var req = HsmsSecsCodec.BuildHsmsDataFrame(0x0001, 1, 15, waitBit: true, ++_sysBytes, []);
+            RecordTrace("HOST->EQP", "S1F15", "Request OFF-LINE", "S1F15 W.", req, isTx: false);
+            var rsp = HsmsSecsCodec.BuildHsmsDataFrame(0x0001, 1, 16, waitBit: false, _sysBytes, [0x21, 0x01, 0x00]);
+            RecordTrace("EQP->HOST", "S1F16", "OFF-LINE Acknowledge (OFLACK=0)", "S1F16\n<B 0x00>.", rsp, isTx: true);
+        }
+        else
+        {
+            var req = HsmsSecsCodec.BuildHsmsDataFrame(0x0001, 1, 17, waitBit: true, ++_sysBytes, []);
+            RecordTrace("HOST->EQP", "S1F17", "Request ON-LINE", "S1F17 W.", req, isTx: false);
+            var rsp = HsmsSecsCodec.BuildHsmsDataFrame(0x0001, 1, 18, waitBit: false, _sysBytes, [0x21, 0x01, 0x00]);
+            RecordTrace("EQP->HOST", "S1F18", $"ON-LINE Ack ({newState})", "S1F18\n<B 0x00>.", rsp, isTx: true);
+            PublishEventReport(1010, $"ControlState->{newState}", packMlState, recipeId, prodCount);
+        }
+    }
+
+    public SecsHostCommandResult HandleHostRemoteCommand(
+        string rcmd,
+        IReadOnlyDictionary<string, string>? cpParams,
+        Func<string, IReadOnlyDictionary<string, string>, (byte Hcack, string Detail)> executor)
+    {
+        var normalizedRcmd = (rcmd ?? "").Trim().ToUpperInvariant();
+        var prms = cpParams ?? new Dictionary<string, string>();
+        var currentCtrl = ControlState;
+
+        var paramLines = new StringBuilder();
+        foreach (var kv in prms)
+        {
+            paramLines.AppendLine($"    <L [2] <A \"{kv.Key}\"> <A \"{kv.Value}\">>");
+        }
+
+        var inboundBody = HsmsSecsCodec.EncodeAsciiItem($"RCMD:{normalizedRcmd}");
+        var inboundHsms = HsmsSecsCodec.BuildHsmsDataFrame(0x0001, 2, 41, waitBit: true, ++_sysBytes, inboundBody);
+        var s2f41Sml =
+            $"S2F41 W /* Host Command Send ({normalizedRcmd}) */\n" +
+            $"<L [2]\n" +
+            $"  <A \"{normalizedRcmd}\">\n" +
+            $"  <L [{prms.Count}]\n" +
+            paramLines +
+            $"  >\n" +
+            $">.";
+        RecordTrace("HOST->EQP", "S2F41", $"RCMD {normalizedRcmd}", s2f41Sml, inboundHsms, isTx: false);
+
+        if (currentCtrl != GemControlState.OnlineRemote)
+        {
+            const byte hcackBlocked = 0x02; // Cannot Perform Now (SEMI E5 Table)
+            var rejHsms = HsmsSecsCodec.BuildHsmsDataFrame(0x0001, 2, 42, waitBit: false, _sysBytes, [0x21, 0x01, hcackBlocked]);
+            var rejSml =
+                $"S2F42 /* Host Command Acknowledge */\n" +
+                $"<L [2]\n" +
+                $"  <B 0x02> /* HCACK = Cannot Perform Now (State={currentCtrl}, requires OnlineRemote) */\n" +
+                $"  <L [0]>\n" +
+                $">.";
+            RecordTrace("EQP->HOST", "S2F42", $"HCACK=0x02 Rejected ({currentCtrl})", rejSml, rejHsms, isTx: true);
+            return new SecsHostCommandResult(
+                false,
+                hcackBlocked,
+                "HCACK_CANNOT_PERFORM_NOW",
+                currentCtrl.ToString(),
+                $"Host RCMD '{normalizedRcmd}' rejected (HCACK=0x02): Equipment is in '{currentCtrl}' mode (OnlineRemote required).");
+        }
+
+        var (hcack, detail) = executor(normalizedRcmd, prms);
+        var ackLabel = hcack switch
+        {
+            0x00 => "HCACK_OK",
+            0x01 => "HCACK_INVALID_COMMAND",
+            0x02 => "HCACK_CANNOT_PERFORM_NOW",
+            0x03 => "HCACK_PARAMETER_INVALID",
+            0x04 => "HCACK_PERFORMED_LATER",
+            _ => $"HCACK_0x{hcack:X2}"
+        };
+
+        var rspHsms = HsmsSecsCodec.BuildHsmsDataFrame(0x0001, 2, 42, waitBit: false, _sysBytes, [0x21, 0x01, hcack]);
+        var s2f42Sml =
+            $"S2F42 /* Host Command Acknowledge */\n" +
+            $"<L [2]\n" +
+            $"  <B 0x{hcack:X2}> /* {ackLabel}: {detail} */\n" +
+            $"  <L [0]>\n" +
+            $">.";
+        RecordTrace("EQP->HOST", "S2F42", $"{ackLabel} ({normalizedRcmd})", s2f42Sml, rspHsms, isTx: true);
+
+        return new SecsHostCommandResult(hcack is 0x00 or 0x04, hcack, ackLabel, currentCtrl.ToString(), detail);
+    }
+
+    public SecsRecipeTransferResult HandleHostRecipeDownloadS7F3(
+        string ppid,
+        string? displayName,
+        IReadOnlyDictionary<string, double> parameters,
+        Func<RecipeSpec, (byte Ackc7, string Detail)> installer)
+    {
+        var cleanPpid = (ppid ?? "").Trim();
+        var bodySummary = string.Join(", ", parameters.Select(kv => $"{kv.Key}={kv.Value.ToString("G", CultureInfo.InvariantCulture)}"));
+        var reqHsms = HsmsSecsCodec.BuildHsmsDataFrame(0x0001, 7, 3, waitBit: true, ++_sysBytes, HsmsSecsCodec.EncodeAsciiItem(cleanPpid));
+        var s7f3Sml =
+            $"S7F3 W /* Process Program Send */\n" +
+            $"<L [2]\n" +
+            $"  <A \"{cleanPpid}\"> /* PPID */\n" +
+            $"  <A \"{{{bodySummary}}}\"> /* PPBODY */\n" +
+            $">.";
+        RecordTrace("HOST->EQP", "S7F3", $"PP Send ({cleanPpid})", s7f3Sml, reqHsms, isTx: false);
+
+        if (ControlState == GemControlState.EquipmentOffline)
+        {
+            var rejHsms = HsmsSecsCodec.BuildHsmsDataFrame(0x0001, 7, 4, waitBit: false, _sysBytes, [0x21, 0x01, 0x01]);
+            RecordTrace("EQP->HOST", "S7F4", "ACKC7=0x01 Permission Denied (Offline)", "S7F4\n<B 0x01>.", rejHsms, isTx: true);
+            return new SecsRecipeTransferResult(false, 0x01, cleanPpid, "Rejected S7F3 download: Equipment is Offline (ACKC7=0x01).");
+        }
+
+        if (string.IsNullOrWhiteSpace(cleanPpid))
+        {
+            var badHsms = HsmsSecsCodec.BuildHsmsDataFrame(0x0001, 7, 4, waitBit: false, _sysBytes, [0x21, 0x01, 0x04]);
+            RecordTrace("EQP->HOST", "S7F4", "ACKC7=0x04 PPID Empty", "S7F4\n<B 0x04>.", badHsms, isTx: true);
+            return new SecsRecipeTransferResult(false, 0x04, cleanPpid, "PPID must not be empty (ACKC7=0x04).");
+        }
+
+        var spec = new RecipeSpec
+        {
+            Id = cleanPpid,
+            Name = string.IsNullOrWhiteSpace(displayName) ? $"MES Host PP ({cleanPpid})" : displayName.Trim(),
+            Parameters = new Dictionary<string, double>(parameters)
+        };
+
+        var (ackc7, detail) = installer(spec);
+        var ackHsms = HsmsSecsCodec.BuildHsmsDataFrame(0x0001, 7, 4, waitBit: false, _sysBytes, [0x21, 0x01, ackc7]);
+        var s7f4Sml = $"S7F4 /* Process Program Acknowledge */\n<B 0x{ackc7:X2}> /* {(ackc7 == 0 ? "Accepted" : detail)} */.";
+        RecordTrace("EQP->HOST", "S7F4", $"ACKC7=0x{ackc7:X2} ({cleanPpid})", s7f4Sml, ackHsms, isTx: true);
+
+        return new SecsRecipeTransferResult(ackc7 == 0x00, ackc7, cleanPpid, detail);
+    }
+
+    public IReadOnlyList<string> PublishRecipeDirectoryS7F19(IReadOnlyList<RecipeSpec> recipes)
+    {
+        var ids = recipes.Select(r => r.Id).ToList();
+        var reqHsms = HsmsSecsCodec.BuildHsmsDataFrame(0x0001, 7, 19, waitBit: true, ++_sysBytes, []);
+        RecordTrace("HOST->EQP", "S7F19", "Current EPPD Request", "S7F19 W.", reqHsms, isTx: false);
+
+        var sb = new StringBuilder();
+        sb.AppendLine($"S7F20 /* Current EPPD Data ({ids.Count} PPIDs) */");
+        sb.AppendLine($"<L [{ids.Count}]");
+        foreach (var id in ids)
+        {
+            sb.AppendLine($"  <A \"{id}\">");
+        }
+        sb.Append(">.");
+
+        var rspHsms = HsmsSecsCodec.BuildHsmsDataFrame(0x0001, 7, 20, waitBit: false, _sysBytes, HsmsSecsCodec.EncodeAsciiItem(string.Join(",", ids)));
+        RecordTrace("EQP->HOST", "S7F20", $"EPPD List ({ids.Count} Recipes)", sb.ToString(), rspHsms, isTx: true);
+        return ids;
     }
 
     public void PublishEstablishComm()
     {
-        var body = HsmsSecsCodec.EncodeAsciiItem("FactoryBuilder_v0.3");
+        var body = HsmsSecsCodec.EncodeAsciiItem("FactoryBuilder_v1.4");
         var hsms = HsmsSecsCodec.BuildHsmsDataFrame(0x0001, 1, 13, waitBit: true, ++_sysBytes, body);
-        var smlReq = "S1F13 W /* Establish Communications Request */\n<L [2]\n  <A \"FactoryBuilder\">\n  <A \"0.3.0\">\n>.";
+        var smlReq = "S1F13 W /* Establish Communications Request */\n<L [2]\n  <A \"FactoryBuilder\">\n  <A \"1.4.0\">\n>.";
         RecordTrace("EQP->HOST", "S1F13", "Establish Communications Req", smlReq, hsms, isTx: true);
 
         var ackHsms = HsmsSecsCodec.BuildHsmsDataFrame(0x0001, 1, 14, waitBit: false, _sysBytes, [0x21, 0x01, 0x00]);
-        var smlRsp = "S1F14 /* Establish Communications Ack */\n<L [2]\n  <B 0x00> /* COMMACK = Accepted */\n  <L [2] <A \"MES_HOST\"> <A \"1.0\">>\n>.";
+        var smlRsp = "S1F14 /* Establish Communications Ack */\n<L [2]\n  <B 0x00> /* COMMACK = Accepted */\n  <L [2] <A \"MES_EAP_HOST\"> <A \"1.4\">>\n>.";
         RecordTrace("HOST->EQP", "S1F14", "Establish Communications Ack", smlRsp, ackHsms, isTx: false);
     }
 
     public void PublishEventReport(int ceid, string eventName, string packMlState, string recipeId, int prodCount)
     {
+        if (ControlState == GemControlState.EquipmentOffline) return;
+
         var body = HsmsSecsCodec.EncodeAsciiItem($"{ceid}:{eventName}");
         var hsms = HsmsSecsCodec.BuildHsmsDataFrame(0x0001, 6, 11, waitBit: true, ++_sysBytes, body);
         var sml =
@@ -143,7 +334,7 @@ public sealed class SecsGemHsmsFieldDriver : IFieldDriverPlugin
             $"  <U4 {_sysBytes}> /* DATAID */\n" +
             $"  <U4 {ceid}> /* CEID */\n" +
             $"  <L [1]\n" +
-            $"    <L [2] <U4 100> <L [3] <A \"{packMlState}\"> <A \"{recipeId}\"> <U4 {prodCount}>>>\n" +
+            $"    <L [2] <U4 100> <L [4] <A \"{ControlState}\"> <A \"{packMlState}\"> <A \"{recipeId}\"> <U4 {prodCount}>>>\n" +
             $"  >\n" +
             $">.";
         RecordTrace("EQP->HOST", "S6F11", $"CEID {ceid} ({eventName})", sml, hsms, isTx: true);
@@ -157,6 +348,8 @@ public sealed class SecsGemHsmsFieldDriver : IFieldDriverPlugin
 
     public void PublishAlarmReport(int alarmCode, bool setAlarm, string alarmText)
     {
+        if (ControlState == GemControlState.EquipmentOffline) return;
+
         var alcd = setAlarm ? "0x86" : "0x06";
         var safeText = alarmText.Length > 60 ? alarmText[..60] : alarmText;
         var body = HsmsSecsCodec.EncodeAsciiItem(safeText);
@@ -177,15 +370,15 @@ public sealed class SecsGemHsmsFieldDriver : IFieldDriverPlugin
         }
     }
 
-    public bool TriggerManualExchange(string kind, string recipeId, string packMlState, int prodCount)
+    public bool TriggerManualExchange(string kind, string recipeId, string packMlState, int prodCount, IReadOnlyList<RecipeSpec>? allRecipes = null)
     {
         switch (kind)
         {
             case "S1F1":
                 var req = HsmsSecsCodec.BuildHsmsDataFrame(0x0001, 1, 1, waitBit: true, ++_sysBytes, []);
                 RecordTrace("EQP->HOST", "S1F1", "Are You There Request", "S1F1 W.", req, isTx: true);
-                var rsp = HsmsSecsCodec.BuildHsmsDataFrame(0x0001, 1, 2, waitBit: false, _sysBytes, HsmsSecsCodec.EncodeAsciiItem("ONLINE_REMOTE"));
-                RecordTrace("HOST->EQP", "S1F2", "On Line Data", "S1F2\n<L [2] <A \"FactoryBuilder\"> <A \"0.3.0\">>.", rsp, isTx: false);
+                var rsp = HsmsSecsCodec.BuildHsmsDataFrame(0x0001, 1, 2, waitBit: false, _sysBytes, HsmsSecsCodec.EncodeAsciiItem(ControlState.ToString()));
+                RecordTrace("HOST->EQP", "S1F2", "On Line Data", "S1F2\n<L [2] <A \"FactoryBuilder\"> <A \"1.4.0\">>.", rsp, isTx: false);
                 return true;
 
             case "S1F13":
@@ -194,6 +387,10 @@ public sealed class SecsGemHsmsFieldDriver : IFieldDriverPlugin
 
             case "S6F11":
                 PublishEventReport(9001, "ManualOperatorSnapshot", packMlState, recipeId, prodCount);
+                return true;
+
+            case "S7F19":
+                PublishRecipeDirectoryS7F19(allRecipes ?? [new RecipeSpec { Id = recipeId }]);
                 return true;
 
             default:
@@ -216,19 +413,32 @@ public sealed class SecsGemHsmsFieldDriver : IFieldDriverPlugin
         }
     }
 
-    public DriverTelemetrySnapshot GetSnapshot() => new(
-        Spec.Id,
-        Spec.Name,
-        Spec.Protocol,
-        Spec.Endpoint,
-        Spec.Enabled,
-        Spec.UseLoopbackSimulation,
-        Spec.Enabled ? "HSMS SELECTED" : "Disabled",
-        _txFrames,
-        _rxFrames,
-        0,
-        _lastHex,
-        _lastActivity);
+    public DriverTelemetrySnapshot GetSnapshot()
+    {
+        var ctrl = ControlState;
+        var stateLabel = !Spec.Enabled
+            ? "Disabled"
+            : ctrl switch
+            {
+                GemControlState.OnlineRemote => "HSMS ONLINE-REMOTE",
+                GemControlState.OnlineLocal => "HSMS ONLINE-LOCAL",
+                _ => "HSMS OFFLINE"
+            };
+
+        return new DriverTelemetrySnapshot(
+            Spec.Id,
+            Spec.Name,
+            Spec.Protocol,
+            Spec.Endpoint,
+            Spec.Enabled,
+            Spec.UseLoopbackSimulation,
+            stateLabel,
+            _txFrames,
+            _rxFrames,
+            0,
+            _lastHex,
+            _lastActivity);
+    }
 
     public void Dispose() { }
 }

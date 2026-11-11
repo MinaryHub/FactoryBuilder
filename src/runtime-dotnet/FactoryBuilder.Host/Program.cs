@@ -3,11 +3,14 @@ using System.Text;
 using System.Text.Json;
 using FactoryBuilder.Codegen;
 using FactoryBuilder.Core.Analytics;
+using FactoryBuilder.Core.Diagnostics;
 using FactoryBuilder.Core.Hal;
 using FactoryBuilder.Core.Management;
 using FactoryBuilder.Core.Models;
 using FactoryBuilder.Core.PackMl;
+using FactoryBuilder.Core.Production;
 using FactoryBuilder.Core.Vision;
+using FactoryBuilder.Drivers.Protocols;
 using FactoryBuilder.Sequencer;
 using FactoryBuilder.Sequencer.Testing;
 using Microsoft.Extensions.FileProviders;
@@ -102,6 +105,8 @@ object BuildTelemetrySnapshot()
         activeRecipeId = ctx.Recipes.ActiveRecipe.Id,
         activeRecipeName = ctx.Recipes.ActiveRecipe.Name,
         recipeParams = ctx.Recipes.ActiveRecipe.Parameters,
+        allRecipes = ctx.Recipes.AllRecipes.Select(r => new { r.Id, r.Name }),
+        gemControlState = controller.Drivers.GetGemControlState().ToString(),
         handshakeSignals = ctx.GetSignalSnapshots(),
         diMask,
         doMask,
@@ -158,6 +163,11 @@ object BuildTelemetrySnapshot()
             ng = controller.Vision.NgCount
         },
         fdcHealth = controller.Analytics.GetHealthSnapshot(),
+        ioForces = controller.Commissioning.GetActiveForces(),
+        actuatorTimings = controller.Commissioning.GetActuatorResponseStats(),
+        ladderRungs = controller.GetLadderRungs(),
+        waferMap = controller.WaferMap.GetSnapshot(),
+        oee = controller.OeeTracker.GetSnapshot(ctx.Alarms.ActiveAlarms),
         faults = controller.Simulator.Faults,
         activeAlarms = ctx.Alarms.ActiveAlarms,
         recentLogs = controller.RecentLogs.Take(35),
@@ -579,8 +589,116 @@ app.MapPost("/api/drivers/secsgem", (SecsGemTriggerDto dto) =>
         dto.MessageKind,
         controller.Context.Recipes.ActiveRecipe.Id,
         controller.PackMl.CurrentState.ToString(),
-        controller.ProductionCount);
+        controller.ProductionCount,
+        controller.Context.Recipes.AllRecipes);
     return Results.Json(new { accepted = ok, message = ok ? $"SECS/GEM {dto.MessageKind} transmitted." : "SECS/GEM driver unavailable." });
+});
+
+app.MapPost("/api/drivers/secsgem/control-state", (GemControlStateDto dto) =>
+{
+    if (!Enum.TryParse<GemControlState>(dto.State, ignoreCase: true, out var parsed))
+    {
+        return Results.BadRequest(new { accepted = false, message = $"Unknown GEM ControlState '{dto.State}'." });
+    }
+    var ok = controller.SetGemControlState(parsed);
+    return Results.Json(new
+    {
+        accepted = ok,
+        gemControlState = controller.Drivers.GetGemControlState().ToString(),
+        message = ok ? $"GEM Control State 전환: {parsed}" : "SECS/GEM driver unavailable."
+    }, EquipmentProject.JsonOptions);
+});
+
+app.MapPost("/api/drivers/secsgem/rcmd", (GemHostRcmdDto dto) =>
+{
+    var res = controller.ExecuteHostRemoteCommand(dto.Rcmd, dto.Parameters);
+    return Results.Json(res, EquipmentProject.JsonOptions);
+});
+
+app.MapPost("/api/drivers/secsgem/s7-download", (HttpRequest req, GemRecipeDownloadDto dto) =>
+{
+    if (CheckRoleGuard(req, UserRole.Engineer, "HostRecipeDownloadS7F3") is { } denied) return denied;
+    var prms = dto.Parameters ?? new Dictionary<string, double>
+    {
+        ["TargetLotQuantity"] = 8,
+        ["BondDwellMs"] = 110,
+        ["VisionToleranceMm"] = 0.12
+    };
+    var res = controller.DownloadHostRecipeS7F3(dto.Ppid, dto.Name, prms, dto.SelectImmediately);
+    return Results.Json(res, EquipmentProject.JsonOptions);
+});
+
+app.MapGet("/api/production/wafermap", () =>
+    Results.Json(controller.WaferMap.GetSnapshot(), EquipmentProject.JsonOptions));
+
+app.MapPost("/api/production/wafermap/toggle-skip", (WaferDieSkipDto dto) =>
+{
+    var ok = controller.WaferMap.ToggleDieSkip(dto.Row, dto.Col);
+    if (ok)
+    {
+        controller.AuditStore.Append("WaferDieSkip", $"({dto.Row},{dto.Col})", $"Toggled die skip mask at Row={dto.Row}, Col={dto.Col}.");
+    }
+    return Results.Json(new { accepted = ok, waferMap = controller.WaferMap.GetSnapshot() }, EquipmentProject.JsonOptions);
+});
+
+app.MapPost("/api/production/wafermap/reset", () =>
+{
+    var eq = controller.Context.Project.Equipment;
+    controller.WaferMap.ResetMap(eq.Id, eq.Domain);
+    controller.AuditStore.Append("WaferMapReset", eq.Id, "Initialized new SEMI E142 substrate map.");
+    return Results.Json(new { accepted = true, waferMap = controller.WaferMap.GetSnapshot() }, EquipmentProject.JsonOptions);
+});
+
+app.MapGet("/api/production/wafermap/export.xml", () =>
+{
+    var eqId = controller.Context.Project.Equipment.Id;
+    var rcpId = controller.Context.Recipes.ActiveRecipe.Id;
+    var xml = controller.WaferMap.ExportSemiE142Xml(eqId, rcpId);
+    var snap = controller.WaferMap.GetSnapshot();
+    return Results.File(Encoding.UTF8.GetBytes(xml), "application/xml; charset=utf-8", $"SEMI_E142_{snap.SubstrateId}_{eqId}.xml");
+});
+
+app.MapGet("/api/production/oee", () =>
+    Results.Json(controller.OeeTracker.GetSnapshot(controller.Context.Alarms.ActiveAlarms), EquipmentProject.JsonOptions));
+
+app.MapPost("/api/production/oee/reset", () =>
+{
+    controller.OeeTracker.ResetShiftCounters(zeroBaseline: false);
+    controller.AuditStore.Append("OeeShiftReset", controller.Context.Project.Equipment.Id, "Reset SEMI E10 shift OEE/MTBF/MTTR counters.");
+    return Results.Json(new { accepted = true, oee = controller.OeeTracker.GetSnapshot(controller.Context.Alarms.ActiveAlarms) }, EquipmentProject.JsonOptions);
+});
+
+app.MapGet("/api/diagnostics/commissioning", () => Results.Json(new
+{
+    ioForces = controller.Commissioning.GetActiveForces(),
+    actuatorTimings = controller.Commissioning.GetActuatorResponseStats(),
+    ladderRungs = controller.GetLadderRungs()
+}, EquipmentProject.JsonOptions));
+
+app.MapPost("/api/diagnostics/io-force", (HttpRequest req, IoForceRequestDto dto) =>
+{
+    if (CheckRoleGuard(req, UserRole.Engineer, "IoForceOverride") is { } denied) return denied;
+    var res = controller.Commissioning.SetForce(controller.Context, dto.IoId, dto.ForcedValue);
+    if (res.Accepted)
+    {
+        controller.AuditStore.Append("IoForce", dto.IoId, res.Message);
+        controller.LogEvent("Commissioning", res.Message);
+    }
+    return Results.Json(new
+    {
+        accepted = res.Accepted,
+        message = res.Message,
+        ioForces = controller.Commissioning.GetActiveForces()
+    }, EquipmentProject.JsonOptions);
+});
+
+app.MapPost("/api/diagnostics/io-force/clear", (HttpRequest req) =>
+{
+    if (CheckRoleGuard(req, UserRole.Engineer, "IoForceClearAll") is { } denied) return denied;
+    var cleared = controller.Commissioning.ClearAllForces(controller.Context);
+    controller.AuditStore.Append("IoForceClearAll", controller.Context.Project.Equipment.Id, $"Cleared {cleared} active I/O force overrides.");
+    controller.LogEvent("Commissioning", $"Cleared all ({cleared}) I/O force overrides.");
+    return Results.Json(new { accepted = true, clearedCount = cleared, ioForces = controller.Commissioning.GetActiveForces() }, EquipmentProject.JsonOptions);
 });
 
 app.MapGet("/api/status", () => Results.Json(BuildTelemetrySnapshot(), EquipmentProject.JsonOptions));
@@ -743,3 +861,8 @@ public sealed record VisionTriggerDto(
     bool ArchiveAlways = false);
 public sealed record VisionCalibrateDto(List<CalibrationPointPair> Points);
 public sealed record FdcSimulateDto(string Mode);
+public sealed record GemControlStateDto(string State);
+public sealed record GemHostRcmdDto(string Rcmd, Dictionary<string, string>? Parameters);
+public sealed record GemRecipeDownloadDto(string Ppid, string? Name, Dictionary<string, double>? Parameters, bool SelectImmediately = true);
+public sealed record WaferDieSkipDto(int Row, int Col);
+public sealed record IoForceRequestDto(string IoId, bool? ForcedValue);

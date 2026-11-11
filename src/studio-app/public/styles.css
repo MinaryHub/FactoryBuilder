@@ -335,3 +335,91 @@ body {
 .sml-item.alarm-sml { border-left-color: var(--accent-red); }
 .sml-head { display: flex; justify-content: space-between; font-size: 11px; margin-bottom: 4px; color: var(--text-muted); }
 .sml-body { font-family: var(--font-mono); font-size: 11px; color: #e2e8f0; white-space: pre-wrap; }
+
+/* Phase 8 (v1.4.0): I/O Force, IEC 61131-3 Ladder (LD), SEMI E142 Wafer Map & SEMI E10 OEE */
+.io-item.forced {
+  border-color: #f59e0b;
+  background: rgba(245, 158, 11, 0.13);
+}
+.force-btn-group { display: inline-flex; gap: 2px; margin-left: 4px; }
+.force-mini-btn {
+  background: #172033; color: #94a3b8; border: 1px solid #334155;
+  border-radius: 3px; padding: 1px 5px; font-size: 9.5px; cursor: pointer; font-family: var(--font-mono);
+}
+.force-mini-btn:hover { border-color: #38bdf8; color: #e2e8f0; }
+.force-mini-btn.active-force { background: #d97706; color: #fff; border-color: #fbbf24; font-weight: 700; }
+
+.ld-container { display: flex; flex-direction: column; gap: 8px; margin-top: 8px; }
+.ld-rung {
+  background: #070b13; border: 1px solid #24324d; border-radius: 6px; padding: 8px 12px;
+  display: flex; flex-direction: column; gap: 6px;
+}
+.ld-rung-head { display: flex; justify-content: space-between; align-items: center; font-size: 11.5px; }
+.ld-schematic-row {
+  display: flex; align-items: center; gap: 0; overflow-x: auto; padding: 6px 4px;
+  font-family: var(--font-mono);
+}
+.ld-power-rail {
+  width: 4px; align-self: stretch; min-height: 36px; background: #22c55e;
+  box-shadow: 0 0 8px rgba(34, 197, 94, 0.65); border-radius: 2px;
+}
+.ld-wire { width: 18px; height: 2px; background: #334155; flex-shrink: 0; }
+.ld-wire.energized { background: #22c55e; box-shadow: 0 0 6px rgba(34, 197, 94, 0.6); }
+.ld-contact {
+  border: 1.5px solid #475569; background: #0f172a; border-radius: 5px;
+  padding: 4px 8px; min-width: 118px; text-align: center; flex-shrink: 0;
+}
+.ld-contact.energized {
+  border-color: #22c55e; background: rgba(34, 197, 94, 0.14); color: #bbf7d0;
+  box-shadow: 0 0 10px rgba(34, 197, 94, 0.2);
+}
+.ld-contact.open-trip {
+  border-color: #ef4444; background: rgba(239, 68, 68, 0.14); color: #fecaca;
+}
+.ld-coil {
+  margin-left: auto; border: 2px solid #475569; border-radius: 16px;
+  padding: 4px 12px; font-weight: 800; font-size: 11px; flex-shrink: 0;
+}
+.ld-coil.energized { border-color: #22c55e; background: rgba(34, 197, 94, 0.18); color: #4ade80; }
+.ld-coil.tripped { border-color: #ef4444; background: rgba(239, 68, 68, 0.22); color: #f87171; }
+
+.wafer-stage-wrap {
+  display: flex; flex-direction: column; align-items: center; justify-content: center;
+  background: radial-gradient(circle at center, #0d1729 0%, #060a12 75%);
+  border: 1px solid #263450; border-radius: 10px; padding: 14px; position: relative;
+}
+.wafer-grid {
+  display: grid; gap: 3px; padding: 10px;
+}
+.wafer-grid.round-wafer {
+  border-radius: 50%; border: 2px solid #334155; background: rgba(15, 23, 42, 0.72);
+  box-shadow: inset 0 0 24px rgba(56, 189, 248, 0.12);
+}
+.wafer-grid.rect-tray {
+  border-radius: 8px; border: 2px solid #475569; background: rgba(15, 23, 42, 0.82);
+}
+.die-cell {
+  width: 30px; height: 28px; border-radius: 3px; font-size: 9.5px; font-family: var(--font-mono);
+  display: flex; align-items: center; justify-content: center; cursor: pointer;
+  border: 1px solid rgba(148, 163, 184, 0.22); color: #cbd5e1; user-select: none; transition: transform 0.1s;
+}
+.die-cell:hover { transform: scale(1.12); z-index: 2; border-color: #fff; }
+.die-cell.die-edge { visibility: hidden; pointer-events: none; }
+.die-cell.die-ready { background: #162238; color: #94a3b8; }
+.die-cell.die-active {
+  background: rgba(14, 165, 233, 0.35); border: 1.5px solid #38bdf8; color: #e0f2fe;
+  font-weight: 800; box-shadow: 0 0 10px rgba(56, 189, 248, 0.65);
+}
+.die-cell.die-bin1 { background: rgba(34, 197, 94, 0.32); border-color: #22c55e; color: #bbf7d0; font-weight: 700; }
+.die-cell.die-bin9 { background: rgba(239, 68, 68, 0.38); border-color: #ef4444; color: #fecaca; font-weight: 800; }
+.die-cell.die-skip { background: rgba(100, 116, 139, 0.25); border-style: dashed; color: #64748b; text-decoration: line-through; }
+
+.e10-stack-bar {
+  display: flex; width: 100%; height: 22px; border-radius: 6px; overflow: hidden;
+  border: 1px solid #28344e; background: #0b111e; margin: 8px 0;
+}
+.sop-card {
+  background: #0c1322; border: 1px solid #ef4444; border-left: 4px solid #ef4444;
+  border-radius: 6px; padding: 10px 12px; display: flex; flex-direction: column; gap: 6px;
+}
+

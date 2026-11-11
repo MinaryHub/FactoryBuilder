@@ -136,12 +136,69 @@ public sealed class FieldDriverManager : IDisposable
         }
     }
 
-    public bool TriggerManualGemMessage(string kind, string recipeId, string packMlState, int prodCount)
+    public bool TriggerManualGemMessage(string kind, string recipeId, string packMlState, int prodCount, IReadOnlyList<RecipeSpec>? allRecipes = null)
     {
         lock (_sync)
         {
             if (_secsGemDriver is null) return false;
-            return _secsGemDriver.TriggerManualExchange(kind, recipeId, packMlState, prodCount);
+            return _secsGemDriver.TriggerManualExchange(kind, recipeId, packMlState, prodCount, allRecipes);
+        }
+    }
+
+    public GemControlState GetGemControlState()
+    {
+        lock (_sync)
+        {
+            return _secsGemDriver?.ControlState ?? GemControlState.EquipmentOffline;
+        }
+    }
+
+    public bool SetGemControlState(GemControlState newState, string packMlState, string recipeId, int prodCount)
+    {
+        lock (_sync)
+        {
+            if (_secsGemDriver is null) return false;
+            _secsGemDriver.SetControlState(newState, packMlState, recipeId, prodCount);
+            return true;
+        }
+    }
+
+    public SecsHostCommandResult DispatchHostRemoteCommand(
+        string rcmd,
+        IReadOnlyDictionary<string, string>? cpParams,
+        Func<string, IReadOnlyDictionary<string, string>, (byte Hcack, string Detail)> executor)
+    {
+        lock (_sync)
+        {
+            if (_secsGemDriver is null)
+            {
+                return new SecsHostCommandResult(false, 0x02, "NO_SECSGEM_DRIVER", "EquipmentOffline", "SECS/GEM driver is not configured.");
+            }
+            return _secsGemDriver.HandleHostRemoteCommand(rcmd, cpParams, executor);
+        }
+    }
+
+    public SecsRecipeTransferResult DispatchHostRecipeDownloadS7F3(
+        string ppid,
+        string? displayName,
+        IReadOnlyDictionary<string, double> parameters,
+        Func<RecipeSpec, (byte Ackc7, string Detail)> installer)
+    {
+        lock (_sync)
+        {
+            if (_secsGemDriver is null)
+            {
+                return new SecsRecipeTransferResult(false, 0x01, ppid, "SECS/GEM driver is not configured.");
+            }
+            return _secsGemDriver.HandleHostRecipeDownloadS7F3(ppid, displayName, parameters, installer);
+        }
+    }
+
+    public IReadOnlyList<string> RequestRecipeDirectoryS7F19(IReadOnlyList<RecipeSpec> recipes)
+    {
+        lock (_sync)
+        {
+            return _secsGemDriver?.PublishRecipeDirectoryS7F19(recipes) ?? [];
         }
     }
 

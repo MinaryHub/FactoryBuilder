@@ -1,9 +1,11 @@
 using FactoryBuilder.Codegen;
 using FactoryBuilder.Core.Analytics;
+using FactoryBuilder.Core.Diagnostics;
 using FactoryBuilder.Core.Hal;
 using FactoryBuilder.Core.Management;
 using FactoryBuilder.Core.Models;
 using FactoryBuilder.Core.PackMl;
+using FactoryBuilder.Core.Production;
 using FactoryBuilder.Core.Vision;
 using FactoryBuilder.Drivers.HardwareSdk;
 using FactoryBuilder.Drivers.Protocols;
@@ -11,7 +13,7 @@ using FactoryBuilder.Sequencer;
 using FactoryBuilder.Sequencer.Scripting;
 using FactoryBuilder.Sequencer.Testing;
 
-Console.WriteLine("=== FactoryBuilder v1.3 (Phase 1~7) End-to-End Verification Suite ===");
+Console.WriteLine("=== FactoryBuilder v1.4 (Phase 1~8) End-to-End Verification Suite ===");
 
 var repoRoot = FindRepoRoot(AppContext.BaseDirectory)
                ?? throw new InvalidOperationException("Could not locate FactoryBuilder repository root.");
@@ -666,7 +668,214 @@ var batteryProject = EquipmentProject.LoadFromFile(batteryPath);
     }
 }
 
-Console.WriteLine($"\nALL {passed}/34 FACTORYBUILDER v1.3 VERIFICATION TESTS PASSED SUCCESSFULLY.");
+// Test 35: Bidirectional SECS/GEM ControlState & Host S2F41/S2F42 RCMD (OnlineLocal Reject vs OnlineRemote Execute)
+{
+    var tempGemDir = Path.Combine(Path.GetTempPath(), $"fb_gem_test_{Guid.NewGuid():N}");
+    try
+    {
+        var cloneProj = EquipmentProject.LoadFromFile(samplePath);
+        using var ctrl = new EquipmentController(cloneProj, new ManagedProcessImageBus(), tempGemDir);
+
+        Assert(ctrl.SetGemControlState(GemControlState.OnlineLocal), "Should switch GEM to OnlineLocal.");
+        var blockedRes = ctrl.ExecuteHostRemoteCommand("START");
+        Assert(!blockedRes.Accepted && blockedRes.HcackCode == 0x02,
+            $"OnlineLocal must reject Host RCMD START with HCACK=0x02, got 0x{blockedRes.HcackCode:X2}.");
+
+        Assert(ctrl.SetGemControlState(GemControlState.OnlineRemote), "Should switch GEM to OnlineRemote.");
+        var secondRcp = cloneProj.Recipes.Last().Id;
+        var ppRes = ctrl.ExecuteHostRemoteCommand("PP-SELECT", new Dictionary<string, string> { ["PPID"] = secondRcp });
+        Assert(ppRes.Accepted && ppRes.HcackCode == 0x00, $"OnlineRemote PP-SELECT should return HCACK=0x00, got: {ppRes.Message}");
+        Assert(ctrl.Context.Recipes.ActiveRecipe.Id == secondRcp, "Active recipe should match Host PP-SELECT.");
+
+        var startRes = ctrl.ExecuteHostRemoteCommand("START");
+        Assert(startRes.Accepted && startRes.HcackCode == 0x00 && ctrl.PackMl.CurrentState == PackMlState.Execute,
+            $"Host RCMD START should transition PackML to Execute, state={ctrl.PackMl.CurrentState}");
+
+        var pauseRes = ctrl.ExecuteHostRemoteCommand("PAUSE");
+        Assert(pauseRes.Accepted && ctrl.PackMl.CurrentState == PackMlState.Held, "Host RCMD PAUSE should hold equipment.");
+
+        var resumeRes = ctrl.ExecuteHostRemoteCommand("RESUME");
+        Assert(resumeRes.Accepted && ctrl.PackMl.CurrentState == PackMlState.Execute, "Host RCMD RESUME should unhold equipment.");
+
+        var traces = ctrl.Drivers.GetSecsGemTraces();
+        Assert(traces.Any(t => t.StreamFunction == "S2F41") && traces.Any(t => t.StreamFunction == "S2F42"),
+            "SML trace log should record both S2F41 and S2F42 frames.");
+
+        Console.WriteLine($"[PASS] Test 35: Bidirectional SECS/GEM S2F41/S2F42 RCMD (OnlineLocal HCACK=0x02 block & OnlineRemote PP-SELECT/START) verified.");
+        passed++;
+    }
+    finally
+    {
+        if (Directory.Exists(tempGemDir)) Directory.Delete(tempGemDir, recursive: true);
+    }
+}
+
+// Test 36: SECS/GEM S7F3/S7F4 Host Process Program Download & S7F19/S7F20 EPPD Directory
+{
+    var tempS7Dir = Path.Combine(Path.GetTempPath(), $"fb_s7_test_{Guid.NewGuid():N}");
+    try
+    {
+        var cloneProj = EquipmentProject.LoadFromFile(samplePath);
+        using var ctrl = new EquipmentController(cloneProj, new ManagedProcessImageBus(), tempS7Dir);
+
+        var dlRes = ctrl.DownloadHostRecipeS7F3(
+            "RCP_HOST_ULTRA_BOND",
+            "MES Ultra Fine Pitch Recipe",
+            new Dictionary<string, double>
+            {
+                ["TargetLotQuantity"] = 12,
+                ["PickDwellMs"] = 30,
+                ["BondDwellMs"] = 95,
+                ["VisionToleranceMm"] = 0.08
+            },
+            selectImmediately: true);
+
+        Assert(dlRes.Accepted && dlRes.Ackc7Code == 0x00, $"S7F3 download should return ACKC7=0x00, got: {dlRes.Message}");
+        Assert(ctrl.Context.Recipes.ActiveRecipe.Id == "RCP_HOST_ULTRA_BOND", "Downloaded S7F3 recipe should become active.");
+        Assert(Math.Abs(ctrl.Context.Recipes.GetParam("BondDwellMs") - 95.0) < 1e-6, "Recipe parameter BondDwellMs should equal 95.");
+
+        var eppd = ctrl.Drivers.RequestRecipeDirectoryS7F19(ctrl.Context.Recipes.AllRecipes);
+        Assert(eppd.Contains("RCP_HOST_ULTRA_BOND"), "S7F20 EPPD directory must contain newly downloaded PPID.");
+
+        Console.WriteLine($"[PASS] Test 36: SECS/GEM S7F3/S7F4 Host Recipe Download & S7F19/S7F20 EPPD ({eppd.Count} PPIDs) verified.");
+        passed++;
+    }
+    finally
+    {
+        if (Directory.Exists(tempS7Dir)) Directory.Delete(tempS7Dir, recursive: true);
+    }
+}
+
+// Test 37: SEMI E142 2D Wafer (Circular Mask) & Prismatic Cell Tray Bin Map Progression + XML Export
+{
+    var mapMgr = new SubstrateMapManager("SemiDieBonder_01", "Semiconductor");
+    var initSnap = mapMgr.GetSnapshot();
+    Assert(initSnap.SubstrateKind == "Wafer300mm" && initSnap.Rows == 11 && initSnap.Cols == 11, "Semiconductor domain must create 11x11 circular wafer map.");
+    Assert(initSnap.TotalActiveDies is > 70 and < 110, $"Circular wafer edge exclusion should yield ~89 dies, got {initSnap.TotalActiveDies}.");
+
+    // Skip current active cursor die and verify cursor advances
+    var prevCursor = (initSnap.ActiveCursorRow, initSnap.ActiveCursorCol);
+    Assert(mapMgr.ToggleDieSkip(prevCursor.ActiveCursorRow, prevCursor.ActiveCursorCol), "ToggleDieSkip on active die should succeed.");
+    var afterSkip = mapMgr.GetSnapshot();
+    Assert(afterSkip.SkippedCount == 1 && (afterSkip.ActiveCursorRow != prevCursor.ActiveCursorRow || afterSkip.ActiveCursorCol != prevCursor.ActiveCursorCol),
+        "Skipping active die should increment SkippedCount and advance active cursor.");
+
+    mapMgr.RecordDieCompleted(true, 0.012, -0.005, 1780.0);
+    mapMgr.RecordDieCompleted(false, 0.240, -0.180, 1820.0, "Vision Align OutOfTol");
+    var progSnap = mapMgr.GetSnapshot();
+    Assert(progSnap.GoodCount == 1 && progSnap.NgCount == 1 && Math.Abs(progSnap.YieldPct - 50.0) < 0.01,
+        $"Expected 1 BIN1 + 1 BIN9 (50% yield), got Good={progSnap.GoodCount}, NG={progSnap.NgCount}");
+
+    var xml = mapMgr.ExportSemiE142Xml("SemiDieBonder_01", "RCP_01");
+    Assert(xml.Contains("urn:semi-org:xsd.E142-1.V1005.SubstrateMap") && xml.Contains("<BinCode>"),
+        "SEMI E142 XML export must contain E142 namespace and BinCode rows.");
+
+    mapMgr.ResetMap("BatteryStacker_01", "SecondaryBattery");
+    var traySnap = mapMgr.GetSnapshot();
+    Assert(traySnap.SubstrateKind == "PrismaticCellTray" && traySnap.TotalActiveDies == 48, "Battery domain must create 6x8 (48-cell) tray map.");
+
+    Console.WriteLine($"[PASS] Test 37: SEMI E142 2D Wafer ({initSnap.TotalActiveDies} dies) & Battery Tray (48 cells) Bin Map + XML export verified.");
+    passed++;
+}
+
+// Test 38: Safe I/O Force Commissioning Override & E-Stop Hardware Safety Block
+{
+    var tempForceDir = Path.Combine(Path.GetTempPath(), $"fb_force_test_{Guid.NewGuid():N}");
+    try
+    {
+        var cloneProj = EquipmentProject.LoadFromFile(samplePath);
+        using var ctrl = new EquipmentController(cloneProj, new ManagedProcessImageBus(), tempForceDir);
+
+        // Force DI_SafetyDoorClosed = false (0) and verify it stays false even after virtual physics scan!
+        var forceDiRes = ctrl.Commissioning.SetForce(ctrl.Context, "DI_SafetyDoorClosed", false);
+        Assert(forceDiRes.Accepted, "Forcing DI_SafetyDoorClosed LOW should succeed.");
+        ctrl.StepCycle(10.0);
+        Assert(!ctrl.Context.ReadIoBit("DI_SafetyDoorClosed"),
+            "Forced DI_SafetyDoorClosed=false must persist after Simulator.StepPhysics scan!");
+
+        // Trip E-Stop and verify DO Force ON is strictly rejected
+        ctrl.Context.Bus.TripEStop();
+        var unsafeDoRes = ctrl.Commissioning.SetForce(ctrl.Context, "DO_TowerLampGreen", true);
+        Assert(!unsafeDoRes.Accepted, "Forcing DO HIGH while E-Stop is latched must be blocked.");
+
+        ctrl.Context.Bus.ClearEStop();
+        var cleared = ctrl.Commissioning.ClearAllForces(ctrl.Context);
+        Assert(cleared == 1 && ctrl.Commissioning.ActiveForceCount == 0, "ClearAllForces should remove all active overrides.");
+        ctrl.StepCycle(10.0);
+        Assert(ctrl.Context.ReadIoBit("DI_SafetyDoorClosed"), "After clearing force, simulator should restore DI_SafetyDoorClosed=true.");
+
+        Console.WriteLine("[PASS] Test 38: I/O Force Override persistence across physics scans & E-Stop DO safety block verified.");
+        passed++;
+    }
+    finally
+    {
+        if (Directory.Exists(tempForceDir)) Directory.Delete(tempForceDir, recursive: true);
+    }
+}
+
+// Test 39: IEC 61131-3 Visual Ladder (LD) Rung Compiler Live Contact & Coil Evaluation
+{
+    var tempLdDir = Path.Combine(Path.GetTempPath(), $"fb_ld_test_{Guid.NewGuid():N}");
+    try
+    {
+        var cloneProj = EquipmentProject.LoadFromFile(samplePath);
+        using var ctrl = new EquipmentController(cloneProj, new ManagedProcessImageBus(), tempLdDir);
+        ctrl.SendPackMlCommand(PackMlCommand.Reset);
+
+        var rungsSafe = ctrl.GetLadderRungs();
+        Assert(rungsSafe.Count == cloneProj.Interlocks.Count && rungsSafe.All(r => r.IsSafeCoilEnergized),
+            "All interlock ladder rungs should be energized (SAFE) after Reset at Home.");
+
+        // Open safety door via simulator fault -> safety door ladder rung must de-energize!
+        ctrl.Simulator.Faults.SafetyDoorOpen = true;
+        ctrl.StepCycle(10.0);
+        var rungsTripped = ctrl.GetLadderRungs();
+        var doorRung = rungsTripped.First(r => r.GuardExpression.Contains("DI_SafetyDoorClosed", StringComparison.OrdinalIgnoreCase));
+        Assert(!doorRung.IsSafeCoilEnergized && doorRung.AsciiSchematic.Contains("TRIP!"),
+            $"SafetyDoor ladder rung should trip when door opens, schematic={doorRung.AsciiSchematic}");
+
+        Console.WriteLine($"[PASS] Test 39: IEC 61131-3 Visual Ladder (LD) Compiler ({rungsSafe.Count} rungs live contact/coil evaluation) verified.");
+        passed++;
+    }
+    finally
+    {
+        if (Directory.Exists(tempLdDir)) Directory.Delete(tempLdDir, recursive: true);
+    }
+}
+
+// Test 40: SEMI E10 State Time Accumulator, OEE (Availability x Performance x Quality), MTBF/MTTR & SOP Guide
+{
+    var oeeTracker = new SemiE10OeeTracker(seedWarmShiftBaseline: false) { IdealCycleTimeMs = 1000.0 };
+
+    // 4,000ms Productive (Execute) -> 4 units produced (3 Good, 1 NG)
+    oeeTracker.AccumulateScan(4000.0, PackMlState.Execute, hasActiveAlarm: false, estopLatched: false, isEngineeringMode: false);
+    oeeTracker.RecordUnitProcessed(true);
+    oeeTracker.RecordUnitProcessed(true);
+    oeeTracker.RecordUnitProcessed(true);
+    oeeTracker.RecordUnitProcessed(false);
+
+    // 1,000ms Unscheduled Downtime (Alarm active -> 1 failure event)
+    oeeTracker.AccumulateScan(1000.0, PackMlState.Held, hasActiveAlarm: true, estopLatched: false, isEngineeringMode: false);
+
+    var almMgr = new AlarmManager(project.Alarms);
+    almMgr.Raise(2001, "UnitTest.Clamp");
+    var snap = oeeTracker.GetSnapshot(almMgr.ActiveAlarms);
+
+    // Availability = 4000 / 5000 = 80%, Performance = (1000 * 4) / 4000 = 100%, Quality = 3 / 4 = 75% => OEE = 0.8 * 1.0 * 0.75 = 60.0%
+    Assert(Math.Abs(snap.AvailabilityPct - 80.0) < 0.05, $"Expected Availability=80%, got {snap.AvailabilityPct}%");
+    Assert(Math.Abs(snap.PerformancePct - 100.0) < 0.05, $"Expected Performance=100%, got {snap.PerformancePct}%");
+    Assert(Math.Abs(snap.QualityPct - 75.0) < 0.05, $"Expected Quality=75%, got {snap.QualityPct}%");
+    Assert(Math.Abs(snap.OeePct - 60.0) < 0.05, $"Expected OEE=60.0%, got {snap.OeePct}%");
+    Assert(snap.FailureCount == 1 && Math.Abs(snap.MtbfSec - 4.0) < 0.05 && Math.Abs(snap.MttrSec - 1.0) < 0.05,
+        $"Expected FailureCount=1, MTBF=4.0s, MTTR=1.0s; got F={snap.FailureCount}, MTBF={snap.MtbfSec}, MTTR={snap.MttrSec}");
+    Assert(snap.ActiveSopGuides.Count == 1 && snap.ActiveSopGuides[0].SopId == "SOP-PNEU-2001",
+        "Active alarm #2001 must generate SOP-PNEU-2001 recovery guide.");
+
+    Console.WriteLine($"[PASS] Test 40: SEMI E10 OEE ({snap.OeePct:F1}% = A:{snap.AvailabilityPct}% x P:{snap.PerformancePct}% x Q:{snap.QualityPct}%), MTBF/MTTR & SOP verified.");
+    passed++;
+}
+
+Console.WriteLine($"\nALL {passed}/40 FACTORYBUILDER v1.4 VERIFICATION TESTS PASSED SUCCESSFULLY.");
 
 static string? FindRepoRoot(string startDir)
 {

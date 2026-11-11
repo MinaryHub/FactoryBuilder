@@ -3,7 +3,7 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>FactoryBuilder Studio v1.3 — SQLite Historian, SPC Cpk/FDC, Vision &amp; HW-SDK</title>
+  <title>FactoryBuilder Studio v1.4 — Bidirectional SECS/GEM, Wafer Map, Ladder &amp; SEMI E10 OEE</title>
   <link rel="stylesheet" href="/styles.css" />
 </head>
 <body>
@@ -11,7 +11,7 @@
     <div class="brand-block">
       <div class="brand-logo">FB</div>
       <div>
-        <div class="brand-title">FactoryBuilder Studio <span class="version-tag">v1.3.0 SPC/FDC &amp; SQLite</span></div>
+        <div class="brand-title">FactoryBuilder Studio <span class="version-tag">v1.4.0 Fab Mass-Prod</span></div>
         <div class="brand-sub" id="equipTitle">Loading Equipment Project...</div>
       </div>
     </div>
@@ -62,17 +62,19 @@
       <button class="btn btn-clear btn-sm" data-packml="Clear">알람 해제 (CLEAR)</button>
     </div>
   </div>
+  <div id="manualFeedbackToast" class="toast hidden" style="margin:6px 16px 0 16px;"></div>
 
   <nav class="tabbar">
-    <button class="tab-btn active" data-tab="tab-twin">1. 다중 유닛 FSM 저작 &amp; 스텝 디버거</button>
-    <button class="tab-btn" data-tab="tab-hal">2. 하드웨어·티칭·인터락·레시피 빌더</button>
-    <button class="tab-btn" data-tab="tab-codegen">3. C# 코드생성 &amp; 버전 Diff</button>
-    <button class="tab-btn" data-tab="tab-drivers">4. 하드웨어 SDK · EtherCAT · GEM</button>
-    <button class="tab-btn" data-tab="tab-logs">5. 영구 감사(Audit) 이력</button>
+    <button class="tab-btn active" data-tab="tab-twin">1. 다중 유닛 FSM &amp; 트윈</button>
+    <button class="tab-btn" data-tab="tab-hal">2. 하드웨어 · Force · 래더(LD)</button>
+    <button class="tab-btn" data-tab="tab-codegen">3. 코드생성 &amp; Diff</button>
+    <button class="tab-btn" data-tab="tab-drivers">4. SDK · EtherCAT · 양방향 GEM</button>
+    <button class="tab-btn" data-tab="tab-logs">5. 감사(Audit) 이력</button>
     <button class="tab-btn" data-tab="tab-fat">6. FAT 검증</button>
     <button class="tab-btn" data-tab="tab-scope">7. 오실로스코프</button>
     <button class="tab-btn" data-tab="tab-vision">8. 비전 &amp; 캘리브레이션</button>
-    <button class="tab-btn" data-tab="tab-spc">9. SQLite · SPC/FDC 분석</button>
+    <button class="tab-btn" data-tab="tab-spc">9. SQLite · SPC/FDC</button>
+    <button class="tab-btn" data-tab="tab-wafer-oee">10. 웨이퍼 맵 &amp; OEE 분석</button>
     <div class="tabbar-right">
       <span id="dirtyIndicator" class="dirty-badge hidden">● 미저장 변경사항 있음</span>
       <span id="wsStatusDot" class="ws-dot offline"></span>
@@ -166,9 +168,8 @@
       </div>
     </section>
 
-    <!-- TAB 2: Full Hardware, Teaching, Interlock & Recipe CRUD Builder -->
+    <!-- TAB 2: Full Hardware, I/O Force Commissioning, IEC 61131-3 Ladder & Interlock CRUD Builder -->
     <section id="tab-hal" class="tab-panel">
-      <div id="manualFeedbackToast" class="toast hidden" style="margin-bottom:10px;"></div>
       <div class="hal-grid">
         <div class="card">
           <div class="card-header">
@@ -183,11 +184,16 @@
         <div class="card">
           <div class="card-header">
             <div>
-              <h2>복합 디바이스 · 레시피 파라미터 · I/O 접점 구성</h2>
+              <h2>복합 디바이스 · 센서 응답시간(ms) · I/O 강제(Force) 시운전</h2>
+              <span class="subtext">각 I/O 우측 [1]/[0]/[해제] 버튼으로 시운전 중 강제 배선 검증 수행 (E-Stop 시 DO 강제 차단)</span>
             </div>
-            <button class="btn btn-sm" id="addIoPointBtn">+ I/O 접점 추가</button>
+            <div style="display:flex;gap:5px;">
+              <button class="btn btn-sm btn-danger-outline" id="clearAllForcesBtn">🚨 전체 Force 해제 (0)</button>
+              <button class="btn btn-sm" id="addIoPointBtn">+ I/O 추가</button>
+            </div>
           </div>
           <div id="devicesManualContainer" class="devices-manual"></div>
+          <div id="actuatorTimingBox" class="axis-bars" style="margin:6px 0;"></div>
           <div class="recipe-editor-box" id="recipeEditorContainer"></div>
           <div class="io-matrix-grid" id="ioMatrixContainer"></div>
         </div>
@@ -195,11 +201,12 @@
         <div class="card full-span">
           <div class="card-header">
             <div>
-              <h2>3중 방어 선언형 인터락 매트릭스 편집기 (Safety Interlock CRUD)</h2>
-              <span class="subtext">수식 예: Axis_Z.ActualPos &lt;= 5.0, DI_SafetyDoorClosed == 1, HS_StageEmpty == 1</span>
+              <h2>IEC 61131-3 실시간 비주얼 래더(LD) 인터락 모니터 &amp; 규칙 편집기</h2>
+              <span class="subtext">모션/센서 실시간 상태에 따라 통전(녹색 네온) / 차단(적색 트립) 접점 및 안전 코일이 즉각 갱신됩니다.</span>
             </div>
             <button class="btn btn-sm" id="addInterlockBtn">+ 인터락 규칙 추가</button>
           </div>
+          <div id="ladderRungsContainer" class="ld-container" style="margin-bottom:12px;"></div>
           <table class="data-table" id="interlockTable">
             <thead>
               <tr>
@@ -284,10 +291,11 @@
             </div>
             <div style="display:flex;gap:5px;flex-wrap:wrap;">
               <button class="btn btn-sm btn-reset" id="btnViewEtherCat">SDK &amp; EtherCAT 토폴로지</button>
-              <button class="btn btn-sm" id="btnViewGem">SECS/GEM SML</button>
+              <button class="btn btn-sm" id="btnViewGem">양방향 SECS/GEM 관제</button>
               <button class="btn btn-sm" id="btnViewOpcUa">OPC-UA 노드 트리</button>
               <button class="btn btn-sm" data-gem-test="S1F1">S1F1</button>
               <button class="btn btn-sm" data-gem-test="S6F11">S6F11</button>
+              <button class="btn btn-sm" data-gem-test="S7F19">S7F19(레시피목록)</button>
             </div>
           </div>
           <div class="audit-scroll" id="etherCatBrowserBox" style="height:520px;">
@@ -299,7 +307,23 @@
               <tbody></tbody>
             </table>
           </div>
-          <div class="sml-console hidden" id="secsGemConsole"></div>
+          <div class="hidden" id="secsGemPaneWrap" style="display:flex;flex-direction:column;gap:8px;">
+            <div style="background:#0a101d;border:1px solid #28344e;border-radius:6px;padding:8px 10px;display:flex;flex-wrap:wrap;gap:6px;align-items:center;">
+              <strong style="font-size:11.5px;color:#38bdf8;">MES/EAP 호스트 원격 관제:</strong>
+              <select id="gemControlStateSelect" class="recipe-select" title="SEMI E30 GEM Control State">
+                <option value="OnlineRemote">🟢 Online-Remote (호스트 원격 허용)</option>
+                <option value="OnlineLocal">🟡 Online-Local (현장 운전 전용·RCMD 거부)</option>
+                <option value="EquipmentOffline">⚫ Equipment-Offline (통신 격리)</option>
+              </select>
+              <button class="btn btn-sm btn-reset" data-host-rcmd="PP-SELECT">S2F41 PP-SELECT</button>
+              <button class="btn btn-sm btn-start" data-host-rcmd="START">S2F41 START</button>
+              <button class="btn btn-sm btn-hold" data-host-rcmd="PAUSE">S2F41 PAUSE</button>
+              <button class="btn btn-sm btn-unhold" data-host-rcmd="RESUME">S2F41 RESUME</button>
+              <button class="btn btn-sm btn-stop" data-host-rcmd="STOP">S2F41 STOP</button>
+              <button class="btn btn-sm btn-save" id="btnHostDownloadS7F3">📥 S7F3 레시피 다운로드</button>
+            </div>
+            <div class="sml-console" id="secsGemConsole" style="height:445px;"></div>
+          </div>
           <div class="audit-scroll hidden" id="opcUaBrowserBox" style="height:520px;">
             <table class="data-table" id="opcUaNodesTable">
               <thead>
@@ -557,6 +581,73 @@
               <tbody></tbody>
             </table>
           </div>
+        </div>
+      </div>
+    </section>
+
+    <!-- TAB 10: SEMI E142 2D Wafer / Cell Tray Bin Map & SEMI E10 OEE / MTBF / MTTR / SOP Analytics -->
+    <section id="tab-wafer-oee" class="tab-panel">
+      <div class="split-grid">
+        <div class="card">
+          <div class="card-header">
+            <div>
+              <h2>SEMI E142 2D 웨이퍼 / 각형 셀 트레이 빈 맵 (Substrate Bin Map)</h2>
+              <span class="subtext">지그재그(Boustrophedon) 스캔 실시간 연동 · 임의 다이/셀 클릭 시 상세 오프셋 조회 및 작업 제외(Skip) 토글</span>
+            </div>
+            <div style="display:flex;gap:6px;">
+              <button class="btn btn-sm" id="btnResetWaferMap">🔄 신규 맵 로드</button>
+              <a class="btn btn-sm btn-reset" href="/api/production/wafermap/export.xml" download style="text-decoration:none;">📥 SEMI E142 XML 추출</a>
+            </div>
+          </div>
+
+          <div class="axis-bars" id="waferKpiCards" style="margin-bottom:8px;"></div>
+
+          <div class="wafer-stage-wrap">
+            <div id="waferMapGrid" class="wafer-grid round-wafer"></div>
+            <div style="display:flex;gap:12px;margin-top:10px;font-size:11px;color:#94a3b8;flex-wrap:wrap;">
+              <span>🟦 <strong>ACTIVE</strong>: 현재 작업 위치</span>
+              <span>🟩 <strong>BIN1</strong>: 양품 본딩 완료</span>
+              <span>🟥 <strong>BIN9</strong>: 비전/공정 NG</span>
+              <span>⬜ <strong>READY</strong>: 대기 다이</span>
+              <span>⬛ <strong>SKIP</strong>: 작업 제외(클릭 토글)</span>
+            </div>
+          </div>
+
+          <div id="waferSelectedDieBox" class="validation-box" style="margin-top:8px;">
+            다이를 클릭하면 좌표 <strong>(Row, Col)</strong>, 스캔 순번, 비전 정렬 오차 <strong>(ΔX, ΔY)</strong> 조회 및 <strong>Skip 마스크 토글</strong>을 수행합니다.
+          </div>
+        </div>
+
+        <div class="card">
+          <div class="card-header">
+            <div>
+              <h2>SEMI E10 설비 가동 상태 &amp; 종합설비효율 OEE (가동률 × 성능 × 양품률)</h2>
+              <span class="subtext">실시간 SEMI E10 6대 상태 시간 누적 · MTBF / MTTR 신뢰성 지표 · 알람 발생 시 표준 복구 절차서(SOP) 자동 표시</span>
+            </div>
+            <div style="display:flex;gap:6px;align-items:center;">
+              <span class="badge-ok mono" id="e10StateBadge">E10: SBY</span>
+              <button class="btn btn-sm" id="btnResetOeeShift">교대조 리셋</button>
+            </div>
+          </div>
+
+          <div class="axis-bars" id="oeeKpiCards" style="margin-bottom:6px;"></div>
+
+          <div style="background:#080d17;border:1px solid #263450;border-radius:8px;padding:10px 12px;margin-bottom:10px;">
+            <div style="display:flex;justify-content:space-between;font-size:11.5px;font-weight:700;">
+              <span>SEMI E10 설비 시간 점유율 분포 (Shift Time Distribution)</span>
+              <span class="mono" id="oeeMtbfMttrText" style="color:#38bdf8;">MTBF: 0.0s | MTTR: 0.0s | 고장: 0건</span>
+            </div>
+            <div id="e10StackBar" class="e10-stack-bar"></div>
+            <div id="e10LegendBox" class="mono" style="display:flex;gap:12px;flex-wrap:wrap;font-size:11px;color:#cbd5e1;"></div>
+          </div>
+
+          <div class="card-header">
+            <div>
+              <h2>현장 표준 고장 조치 절차서 (Active Alarm SOP Troubleshooting Guide)</h2>
+              <span class="subtext">설비 알람 발생 시 안전 잠금(LOTO) 지침 및 단계별 복구 체크리스트가 자동 활성화됩니다.</span>
+            </div>
+          </div>
+          <div id="sopChecklistContainer" style="display:flex;flex-direction:column;gap:8px;overflow-y:auto;max-height:265px;"></div>
         </div>
       </div>
     </section>
