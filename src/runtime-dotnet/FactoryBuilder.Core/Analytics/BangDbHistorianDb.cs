@@ -2,6 +2,7 @@ using System.Diagnostics;
 using System.Globalization;
 using System.Text;
 using System.Text.Json;
+using FactoryBuilder.Core.Traceability;
 
 namespace FactoryBuilder.Core.Analytics;
 
@@ -71,6 +72,7 @@ public sealed class BangDbHistorianDb : IDisposable
     private readonly List<CycleSpcSample> _memSamples = [];
     private readonly List<LotHistorySummary> _memLots = [];
     private readonly List<FdcAnomalyRecord> _memAnomalies = [];
+    private readonly List<UnitGenealogyRecord> _memGenealogy = [];
     private long _memSeq;
 
     public string BackendEngine { get; private set; } = "In-Memory Ephemeral Store";
@@ -267,6 +269,28 @@ public sealed class BangDbHistorianDb : IDisposable
                 diagnosis TEXT NOT NULL
             );
             CREATE INDEX IF NOT EXISTS idx_fdc_equip_id ON fdc_anomaly_events(equipment_id, id);
+
+            CREATE TABLE IF NOT EXISTS unit_genealogy_records (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                unit_serial_id TEXT NOT NULL,
+                carrier_id TEXT NOT NULL,
+                lot_id TEXT NOT NULL,
+                substrate_coord TEXT NOT NULL,
+                equipment_id TEXT NOT NULL,
+                recipe_id TEXT NOT NULL,
+                ts_utc TEXT NOT NULL,
+                raw_vision_dx_mm REAL NOT NULL,
+                raw_vision_dy_mm REAL NOT NULL,
+                applied_r2r_x_um REAL NOT NULL,
+                applied_r2r_y_um REAL NOT NULL,
+                residual_err_um REAL NOT NULL,
+                bond_tact_ms REAL NOT NULL,
+                peak_vacuum_kpa REAL NOT NULL,
+                servo_torque_pct REAL NOT NULL,
+                verdict TEXT NOT NULL
+            );
+            CREATE INDEX IF NOT EXISTS idx_genealogy_serial ON unit_genealogy_records(unit_serial_id);
+            CREATE INDEX IF NOT EXISTS idx_genealogy_equip_id ON unit_genealogy_records(equipment_id, id);
             """;
 
         ExecNonQuery(ddl);
@@ -627,6 +651,133 @@ public sealed class BangDbHistorianDb : IDisposable
         {
             sb.AppendLine(string.Create(CultureInfo.InvariantCulture,
                 $"{r.Id},{r.TimestampUtc:O},{r.EquipmentId},{r.RecipeId},{r.LotSeq},{r.CycleTactMs:F1},{r.VisionDxMm:F4},{r.VisionDyMm:F4},{r.VisionDThetaDeg:F3},{r.BondZPosMm:F2},{r.PeakVacuumKpa:F2},{r.ServoTorquePct:F2},{r.VibrationRmsG:F4},{r.Verdict}"));
+        }
+        return sb.ToString();
+    }
+
+    public long InsertUnitGenealogy(UnitGenealogyRecord rec)
+    {
+        lock (_sync)
+        {
+            if (!IsBangDbActive)
+            {
+                var assigned = rec with { Id = ++_memSeq };
+                _memGenealogy.Add(assigned);
+                if (_memGenealogy.Count > 2000) _memGenealogy.RemoveAt(0);
+                return assigned.Id;
+            }
+
+            const string sql = """
+                INSERT INTO unit_genealogy_records
+                (unit_serial_id, carrier_id, lot_id, substrate_coord, equipment_id, recipe_id, ts_utc, raw_vision_dx_mm, raw_vision_dy_mm, applied_r2r_x_um, applied_r2r_y_um, residual_err_um, bond_tact_ms, peak_vacuum_kpa, servo_torque_pct, verdict)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                """;
+
+            return ExecInsert(sql, [
+                rec.UnitSerialId,
+                rec.CarrierId,
+                rec.LotId,
+                rec.SubstrateCoord,
+                rec.EquipmentId,
+                rec.RecipeId,
+                rec.TimestampUtc.ToString("O"),
+                rec.RawVisionDxMm,
+                rec.RawVisionDyMm,
+                rec.AppliedR2ROffsetXUm,
+                rec.AppliedR2ROffsetYUm,
+                rec.ResidualErrorUm,
+                rec.BondTactMs,
+                rec.PeakVacuumKpa,
+                rec.ServoTorquePct,
+                rec.Verdict
+            ]);
+        }
+    }
+
+    public IReadOnlyList<UnitGenealogyRecord> QueryUnitGenealogy(string equipmentId, string? searchQuery = null, int limit = 60)
+    {
+        lock (_sync)
+        {
+            var q = (searchQuery ?? "").Trim();
+            if (!IsBangDbActive)
+            {
+                return _memGenealogy
+                    .Where(r => r.EquipmentId.Equals(equipmentId, StringComparison.OrdinalIgnoreCase) &&
+                                (string.IsNullOrEmpty(q) ||
+                                 r.UnitSerialId.Contains(q, StringComparison.OrdinalIgnoreCase) ||
+                                 r.CarrierId.Contains(q, StringComparison.OrdinalIgnoreCase) ||
+                                 r.LotId.Contains(q, StringComparison.OrdinalIgnoreCase) ||
+                                 r.SubstrateCoord.Contains(q, StringComparison.OrdinalIgnoreCase)))
+                    .OrderByDescending(r => r.Id)
+                    .Take(limit)
+                    .ToList();
+            }
+
+            string sql;
+            object?[] args;
+            if (string.IsNullOrEmpty(q))
+            {
+                sql = """
+                    SELECT id, unit_serial_id, carrier_id, lot_id, substrate_coord, equipment_id, recipe_id, ts_utc, raw_vision_dx_mm, raw_vision_dy_mm, applied_r2r_x_um, applied_r2r_y_um, residual_err_um, bond_tact_ms, peak_vacuum_kpa, servo_torque_pct, verdict
+                    FROM unit_genealogy_records
+                    WHERE equipment_id = ?
+                    ORDER BY id DESC
+                    LIMIT ?
+                    """;
+                args = [equipmentId, limit];
+            }
+            else
+            {
+                var pattern = $"%{q}%";
+                sql = """
+                    SELECT id, unit_serial_id, carrier_id, lot_id, substrate_coord, equipment_id, recipe_id, ts_utc, raw_vision_dx_mm, raw_vision_dy_mm, applied_r2r_x_um, applied_r2r_y_um, residual_err_um, bond_tact_ms, peak_vacuum_kpa, servo_torque_pct, verdict
+                    FROM unit_genealogy_records
+                    WHERE equipment_id = ?
+                      AND (unit_serial_id LIKE ? OR carrier_id LIKE ? OR lot_id LIKE ? OR substrate_coord LIKE ?)
+                    ORDER BY id DESC
+                    LIMIT ?
+                    """;
+                args = [equipmentId, pattern, pattern, pattern, pattern, limit];
+            }
+
+            using var doc = SendCommand("query", sql, args);
+            var rowsEl = doc.RootElement.GetProperty("rows");
+            var list = new List<UnitGenealogyRecord>(rowsEl.GetArrayLength());
+            foreach (var r in rowsEl.EnumerateArray())
+            {
+                DateTime.TryParse(GetStr(r[7]), CultureInfo.InvariantCulture, DateTimeStyles.RoundtripKind, out var ts);
+                list.Add(new UnitGenealogyRecord(
+                    GetInt64(r[0]),
+                    GetStr(r[1]),
+                    GetStr(r[2]),
+                    GetStr(r[3]),
+                    GetStr(r[4]),
+                    GetStr(r[5]),
+                    GetStr(r[6]),
+                    ts,
+                    GetDouble(r[8]),
+                    GetDouble(r[9]),
+                    GetDouble(r[10]),
+                    GetDouble(r[11]),
+                    GetDouble(r[12]),
+                    GetDouble(r[13]),
+                    GetDouble(r[14]),
+                    GetDouble(r[15]),
+                    GetStr(r[16])));
+            }
+            return list;
+        }
+    }
+
+    public string ExportUnitGenealogyCsv(string equipmentId, int limit = 500)
+    {
+        var rows = QueryUnitGenealogy(equipmentId, null, limit);
+        var sb = new StringBuilder();
+        sb.AppendLine("Id,UnitSerialId,CarrierId,LotId,SubstrateCoord,EquipmentId,RecipeId,TimestampUtc,RawVisionDxMm,RawVisionDyMm,AppliedR2ROffsetXUm,AppliedR2ROffsetYUm,ResidualErrorUm,BondTactMs,PeakVacuumKpa,ServoTorquePct,Verdict");
+        foreach (var r in rows)
+        {
+            sb.AppendLine(string.Create(CultureInfo.InvariantCulture,
+                $"{r.Id},{r.UnitSerialId},{r.CarrierId},{r.LotId},{r.SubstrateCoord},{r.EquipmentId},{r.RecipeId},{r.TimestampUtc:O},{r.RawVisionDxMm:F4},{r.RawVisionDyMm:F4},{r.AppliedR2ROffsetXUm:F2},{r.AppliedR2ROffsetYUm:F2},{r.ResidualErrorUm:F2},{r.BondTactMs:F1},{r.PeakVacuumKpa:F2},{r.ServoTorquePct:F2},{r.Verdict}"));
         }
         return sb.ToString();
     }

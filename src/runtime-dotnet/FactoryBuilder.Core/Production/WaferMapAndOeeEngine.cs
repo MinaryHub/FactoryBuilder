@@ -635,6 +635,30 @@ public sealed class SemiE10OeeTracker
                     "2. [광학 커튼 정상화] 스위치 복귀로 HO_AVBL=1, ES=1 신호 점등 확인",
                     "3. [E84 에러 초기화] 및 [알람 해제] 후 OHT/AGV 반송 재요청"
                 ]),
+            6001 => new SopGuideEntry(
+                "SOP-TRACE-6001",
+                alm.Code,
+                alm.Name,
+                alm.Severity,
+                "자재 파손 주의: 교차 적재(Cross-Slot)된 웨이퍼/셀이 매핑 암이나 그리퍼에 충돌하지 않도록 수동 반출 필수",
+                5.0,
+                [
+                    "1. [탭 12: 자재추적 · R2R · 블랙박스]의 25슬롯 매핑 바에서 적색(Cross-Slot) 슬롯 위치 확인",
+                    "2. 로드포트 도어 클로즈 및 캐리어 반출 후 클린룸 메뉴얼 트위저로 적재 불량 자재 재정렬",
+                    "3. 정상 캐리어 재스캔 및 호스트 [S3F17 ProceedWithCarrier] 승인 후 운전 재개"
+                ]),
+            6002 => new SopGuideEntry(
+                "SOP-APC-6002",
+                alm.Code,
+                alm.Name,
+                alm.Severity,
+                "기구 간섭 주의: 과도한 R2R 보정 누적은 스테이지 스트로크 한계 간섭을 유발할 수 있으므로 가드밴드 클램프 유지",
+                6.0,
+                [
+                    "1. [탭 12: 자재추적 · R2R · 블랙박스] R2R 보정 차트에서 열변위 드리프트 추세 및 클램프 포화 여부 확인",
+                    "2. 스핀들 냉각수/팬 상태 및 비전 카메라 브래킷 볼트 풀림 점검",
+                    "3. [탭 8: 비전 & 캘리브레이션]에서 Hand-Eye 재교정 수행 후 [R2R 오프셋 초기화] 실행"
+                ]),
             _ => new SopGuideEntry(
                 $"SOP-GEN-{alm.Code}",
                 alm.Code,

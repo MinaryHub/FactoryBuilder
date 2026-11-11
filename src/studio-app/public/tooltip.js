@@ -280,6 +280,14 @@
       desc: '천장 OHT / 바닥 AGV 무인 반송차가 설비 로드포트(LP1)에 자재(FOUP/트레이)를 자동으로 싣고 내리는 8핀 광통신(SEMI E84)과, 앞·뒤 공정 4대 설비 라인 전체의 병목(TOC)·균형률을 한눈에 지휘합니다.',
       tip: '[📥 캐리어 자동 반입(Load)]을 누르면 무인 반송차가 새 자재를 내려놓고 자동으로 LOT 생산까지 시작합니다!'
     },
+    {
+      selector: '[data-tab="tab-trace-apc"]',
+      key: 'nav-12',
+      badge: '탭 12 · 역추적 · R2R · 블랙박스',
+      title: '1️⃣2️⃣ RFID/BCR 전수 자재 역추적 · Run-to-Run 자동 보정 · 3D 블랙박스 리플레이',
+      desc: '개별 칩·배터리 셀의 출생기록부(BangDB e-DHR)를 1:1 추적하고, 열변위 오차를 스스로 잡아주는 폐루프 자동 보정(R2R APC)과, 알람 사고 순간을 3D 슬로모션으로 되감아 보는 블랙박스를 제공합니다.',
+      tip: '무인 야간 가동 중 알람이 나도 블랙박스 슬라이더를 움직이면 사고 3초 전~직후 모터 위치와 센서를 0.02초 단위로 범인 색출하듯 확인할 수 있습니다!'
+    },
 
     // --- Tab 1 Controls ---
     {
@@ -980,6 +988,72 @@
       title: '🏭 인라인 공정 호기별 실시간 상태 카드 (CELL-01 ~ CELL-04)',
       desc: '전단 공급(1호기) → 현재 메인 제어 설비(2호기 LIVE) → 후단 접합(3호기) → 최종 검사(4호기)의 택트타임, 시간당 생산량(UPH), 재공품(WIP), OEE, 예지보전 건강도를 나란히 비교합니다.',
       tip: '하늘색 테두리(LIVE KERNEL)가 현재 Studio와 연결된 실제 물리 커널 설비이며, 주황색 테두리(🎯 BOTTLENECK)가 현재 라인에서 가장 느린 병목 호기입니다.'
+    },
+
+    // --- Tab 12 Controls (RFID/S3F17 Genealogy, R2R Closed-Loop APC & 3D Blackbox Flight Recorder) ---
+    {
+      selector: '#btnRfidScanNormal, #btnRfidScanCrossSlot',
+      key: 'rfid-scan',
+      badge: 'SEMI E87/E99 자재 검수',
+      title: '📡 로드포트 RFID 태그 판독 & 25슬롯 광학 매핑 스캔',
+      desc: '새로 도착한 웨이퍼 통(FOUP)이나 배터리 트레이의 무선 칩(RFID)을 읽고, 레이저 센서로 25개 칸에 자재가 비스듬히 겹쳐 꽂히지 않았는지(Cross-Slot) 검사합니다.',
+      tip: '[⚠️ 슬롯 #7 교차 적재 시험]을 누르면 7번 칸이 비스듬히 꽂힌 위험 상황을 재현하여 #6001 알람과 함께 설비 가동(START)을 원천 차단합니다!'
+    },
+    {
+      selector: '#btnHostS3F17Proceed, #btnHostS3F17Cancel',
+      key: 'host-s3f17',
+      badge: 'MES 작업 착공 승인',
+      title: '✅ SECS/GEM S3F17 호스트 캐리어 착공 승인 / 취소',
+      desc: '공장 중앙 컴퓨터(MES)가 캐리어 번호와 슬롯맵을 대조한 뒤 "이 자재를 가공해도 좋다(ProceedWithCarrier)" 또는 "보류 자재니 멈춰라(CancelCarrier)"고 내리는 공식 지령입니다.',
+      tip: '교차 적재(Cross-Slot) 불량이 있는 상태에서는 호스트가 승인을 보내도 설비가 안전을 위해 스스로 거부(CAACK=0x03)합니다.'
+    },
+    {
+      selector: '#rfidSlotMapGrid, .slot-pill, #rfidMetaBar',
+      key: 'slotmap-bar',
+      badge: '25슬롯 적재 상태',
+      title: '🗂️ 캐리어 RFID 정보 & 25-슬롯 광학 매퍼 시각화 바',
+      desc: '1번부터 25번 슬롯까지 자재 유무를 보여줍니다. 초록색은 정상 적재, 회색은 빈 칸, 빨간색 점멸(X)은 두 칸에 걸쳐 비스듬히 꽂힌 위험 불량(Cross-Slot)입니다.',
+      tip: '로봇 팔이 비스듬한 웨이퍼를 꺼내려다 수천만 원어치 웨이퍼가 연쇄 파손되는 사고를 막아주는 필수 안전장치입니다.'
+    },
+    {
+      selector: '#genealogySearchInput, #btnGenealogySearch, #genealogyTable, a[href="/api/traceability/genealogy/export.csv"]',
+      key: 'unit-genealogy',
+      badge: 'BangDB 전수 출생기록부',
+      title: '🧬 단품 바코드 1:1 역추적 (Lot Genealogy / e-DHR)',
+      desc: '생산된 개별 칩·배터리 셀 하나하나마다 고유 시리얼 번호를 부여하고, 어느 캐리어 몇 번 좌표에서 어떤 레시피·비전 오차·R2R 보정·진공압으로 만들어졌는지 BangDB에 영구 보존합니다.',
+      tip: '나중에 특정 셀이나 칩에 문제가 생겼을 때 시리얼 번호만 검색하면 당시 설비 상태 전체를 0.01초 만에 역추적할 수 있습니다.'
+    },
+    {
+      selector: '#chkR2REnabled, #btnR2RToggleDrift, #btnR2RSimBatch, #btnR2RReset, #inpR2RLambda, #inpR2RClamp',
+      key: 'r2r-controls',
+      badge: '폐루프 지능형 보정',
+      title: '🎯 Run-to-Run (R2R) EWMA 자동 오프셋 보정 제어기 (APC)',
+      desc: '장비가 오래 돌면 모터와 헤드가 따뜻해지면서 열팽창으로 조금씩 위치가 틀어집니다(열변위). R2R 제어기는 직전 비전 검사 오차를 보고 다음 작업 위치를 마이크로미터(1/1000mm) 단위로 자동 반대방향 보정합니다.',
+      tip: '[⚡ 6사이클 연속 드리프트 시험]을 눌러보세요! APC를 켰을 때와 껐을 때 잔류 오차 차이가 극명하게 비교됩니다.'
+    },
+    {
+      selector: '#r2rKpiCards, #r2rTrendCanvas',
+      key: 'r2r-chart',
+      badge: '미보정 vs 보정 비교',
+      title: '📉 열변위 미보정 오차(주황 점선) vs R2R 보정 후 잔차(초록 실선)',
+      desc: '주황색 점선은 보정을 안 했을 때 열팽창으로 점점 커지는 오차이고, 초록색 실선은 R2R 제어기가 실시간으로 눌러 잡은 실제 최종 오차입니다.',
+      tip: '보정 요구량이 빨간 점선(Clamp 가드밴드)을 넘어가면 기구 충돌 방지를 위해 #6002 정비 경고를 띄웁니다.'
+    },
+    {
+      selector: '#blackboxIncidentSelect, #btnBlackboxFreezeNow, #btnBlackboxPlayPause, #btnBlackboxJumpZero',
+      key: 'blackbox-controls',
+      badge: '무인 야간 사고 판독기',
+      title: '📼 설비 사고 블랙박스 캡슐 선택 & 0.2배속 슬로모션 재생',
+      desc: '자동차 블랙박스처럼 평소 50Hz(0.02초 간격)로 설비 움직임을 계속 돌돌 말며 기록하다가, 알람이나 비상정지가 터지는 순간 직전 3초~직후 0.3초를 영구 캡슐로 딱 얼려 보존합니다.',
+      tip: '새벽 무인 가동 중 멈춘 설비도 아침에 출근해 [▶ 슬로모션 재생]만 누르면 무슨 일이 있었는지 그대로 재현됩니다!'
+    },
+    {
+      selector: '#blackboxTwinCanvas, #blackboxScrubberBox, #blackboxTimelineSlider, #blackboxFrameInspector',
+      key: 'blackbox-scrubber',
+      badge: '3D 타임머신 리플레이',
+      title: '⏪ 3D 디지털 트윈 타임트래블 슬라이더 & 프레임 정밀 분석창',
+      desc: '슬라이더를 좌우로 움직이면 사고 발생 전(-ms) → 알람 순간(t = 0.0ms 💥) → 정지 직후(+ms)의 실제 3D 설비 자세, 모터 좌표, 센서(DI/DO) 켜짐 상태가 시간 여행하듯 복원됩니다.',
+      tip: '블랙박스 3D 화면도 마우스로 드래그해 원하는 각도로 돌려가며 충돌 지점을 정밀 관찰할 수 있습니다!'
     }
   ];
 

@@ -82,6 +82,13 @@ public sealed record SecsRecipeTransferResult(
     string Ppid,
     string Message);
 
+public sealed record SecsCarrierActionResult(
+    bool Accepted,
+    byte CaackCode,
+    string CarrierId,
+    string CarrierAction,
+    string Message);
+
 /// <summary>
 /// SEMI E37 HSMS (High-Speed SECS Message Services) + SEMI E5/E30 GEM Equipment Driver.
 /// Encodes 10-byte HSMS headers + SECS-II items and logs SML (SECS Message Language) telegrams.
@@ -308,6 +315,51 @@ public sealed class SecsGemHsmsFieldDriver : IFieldDriverPlugin
         var rspHsms = HsmsSecsCodec.BuildHsmsDataFrame(0x0001, 7, 20, waitBit: false, _sysBytes, HsmsSecsCodec.EncodeAsciiItem(string.Join(",", ids)));
         RecordTrace("EQP->HOST", "S7F20", $"EPPD List ({ids.Count} Recipes)", sb.ToString(), rspHsms, isTx: true);
         return ids;
+    }
+
+    public SecsCarrierActionResult HandleHostCarrierActionS3F17(
+        string carrierAction,
+        string carrierId,
+        string lotId,
+        IReadOnlyList<int> slotMap,
+        Func<string, string, IReadOnlyList<int>, (bool Accepted, byte Caack, string Detail)> handler)
+    {
+        var act = (carrierAction ?? "ProceedWithCarrier").Trim();
+        var cid = (carrierId ?? "FOUP-301A").Trim();
+        var slotStr = string.Join(" ", slotMap);
+        var reqHsms = HsmsSecsCodec.BuildHsmsDataFrame(0x0001, 3, 17, waitBit: true, ++_sysBytes, HsmsSecsCodec.EncodeAsciiItem($"{act}:{cid}"));
+        var s3f17Sml =
+            $"S3F17 W /* Carrier Action Request (SEMI E87 CMS) */\n" +
+            $"<L [5]\n" +
+            $"  <U4 {_sysBytes}> /* DATAID */\n" +
+            $"  <A \"{act}\"> /* CARRIERACTION */\n" +
+            $"  <A \"{cid}\"> /* CARRIERSPEC */\n" +
+            $"  <U1 1> /* PTN = LP1 */\n" +
+            $"  <L [2]\n" +
+            $"    <L [2] <A \"LOTID\"> <A \"{lotId}\">>\n" +
+            $"    <L [2] <A \"SLOTMAP\"> <U1 [{slotMap.Count}] {slotStr}>>\n" +
+            $"  >\n" +
+            $">.";
+        RecordTrace("HOST->EQP", "S3F17", $"CarrierAction {act} ({cid})", s3f17Sml, reqHsms, isTx: false);
+
+        if (ControlState == GemControlState.EquipmentOffline)
+        {
+            var rejHsms = HsmsSecsCodec.BuildHsmsDataFrame(0x0001, 3, 18, waitBit: false, _sysBytes, [0x21, 0x01, 0x02]);
+            RecordTrace("EQP->HOST", "S3F18", "CAACK=0x02 Cannot Perform Now (Offline)", "S3F18\n<L [2] <B 0x02> <L [0]>>.", rejHsms, isTx: true);
+            return new SecsCarrierActionResult(false, 0x02, cid, act, "Rejected S3F17 CarrierAction: Equipment is Offline (CAACK=0x02).");
+        }
+
+        var (accepted, caack, detail) = handler(act, cid, slotMap);
+        var rspHsms = HsmsSecsCodec.BuildHsmsDataFrame(0x0001, 3, 18, waitBit: false, _sysBytes, [0x21, 0x01, caack]);
+        var s3f18Sml =
+            $"S3F18 /* Carrier Action Acknowledge */\n" +
+            $"<L [2]\n" +
+            $"  <B 0x{caack:X2}> /* CAACK: {detail} */\n" +
+            $"  <L [0]>\n" +
+            $">.";
+        RecordTrace("EQP->HOST", "S3F18", $"CAACK=0x{caack:X2} ({act})", s3f18Sml, rspHsms, isTx: true);
+
+        return new SecsCarrierActionResult(accepted && caack == 0x00, caack, cid, act, detail);
     }
 
     public void PublishEstablishComm()

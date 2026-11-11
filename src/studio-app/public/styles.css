@@ -626,5 +626,57 @@ body {
   background: linear-gradient(180deg, rgba(239,68,68,0.14), #0b1220);
 }
 
+/* Tab 12: RFID SlotMap, R2R APC & 3D Blackbox Time-Travel Styles */
+.slotmap-bar-grid {
+  display: grid;
+  grid-template-columns: repeat(25, 1fr);
+  gap: 3px;
+  padding: 6px;
+  background: #070b14;
+  border: 1px solid #263450;
+  border-radius: 6px;
+}
+.slot-pill {
+  height: 24px;
+  border-radius: 3px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  font-size: 9px;
+  font-weight: 800;
+  background: #1e293b;
+  color: #64748b;
+  border: 1px solid #334155;
+}
+.slot-pill.present {
+  background: rgba(34, 197, 94, 0.22);
+  border-color: #22c55e;
+  color: #86efac;
+}
+.slot-pill.cross {
+  background: rgba(239, 68, 68, 0.38);
+  border-color: #ef4444;
+  color: #fecaca;
+  animation: pulseCrossSlot 0.8s infinite alternate;
+}
+@keyframes pulseCrossSlot {
+  from { transform: scaleY(1.0); box-shadow: 0 0 4px #ef4444; }
+  to { transform: scaleY(1.14); box-shadow: 0 0 12px #ef4444; }
+}
+
+.blackbox-scrubber-box {
+  background: #080f1d;
+  border: 1px solid #293856;
+  border-radius: 8px;
+  padding: 10px 12px;
+  margin: 8px 0;
+}
+.blackbox-slider {
+  width: 100%;
+  accent-color: #38bdf8;
+  cursor: pointer;
+}
+
+
 
 

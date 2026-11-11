@@ -490,6 +490,28 @@
         "Retry",
         "Abort"
       ]
+    },
+    {
+      "code": 6001,
+      "name": "ALM_CARRIER_SLOTMAP_REJECT",
+      "severity": "Heavy",
+      "message": "캐리어 RFID 검증 거부 또는 슬롯맵 교차 적재(Cross-Slot) 감지로 S3F17 착공이 차단되었습니다.",
+      "causeHint": "FOUP 슬롯 #7 웨이퍼 경사 적재(Cross-Slot) 또는 MES 보류(Hold) Lot 여부 확인",
+      "recoveryOptions": [
+        "Retry",
+        "Abort"
+      ]
+    },
+    {
+      "code": 6002,
+      "name": "ALM_R2R_OFFSET_CLAMP_EXCEEDED",
+      "severity": "Warning",
+      "message": "Run-to-Run(R2R) 폐루프 자동 공정 보정량이 안전 가드밴드(±220um) 한계를 초과했습니다.",
+      "causeHint": "본드헤드 열변위 과다 누적 또는 카메라 브래킷 점검 후 캘리브레이션 재수행",
+      "recoveryOptions": [
+        "Retry",
+        "Ignore"
+      ]
     }
   ],
   "recipes": [

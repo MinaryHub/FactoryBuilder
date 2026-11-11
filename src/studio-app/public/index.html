@@ -76,6 +76,7 @@
     <button class="tab-btn" data-tab="tab-spc">9. BangDB · SPC/FDC</button>
     <button class="tab-btn" data-tab="tab-wafer-oee">10. 웨이퍼 맵 &amp; OEE 분석</button>
     <button class="tab-btn" data-tab="tab-logistics">11. E84 물류 &amp; 라인 관제</button>
+    <button class="tab-btn" data-tab="tab-trace-apc">12. 자재추적 · R2R · 블랙박스</button>
     <div class="tabbar-right">
       <span id="dirtyIndicator" class="dirty-badge hidden">● 미저장 변경사항 있음</span>
       <span id="wsStatusDot" class="ws-dot offline"></span>
@@ -756,6 +757,130 @@
 
           <div class="audit-scroll" style="max-height:110px;">
             <div id="fleetEventList" class="mono" style="font-size:11px;color:#94a3b8;display:flex;flex-direction:column;gap:3px;"></div>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <!-- TAB 12: RFID/S3F17 Genealogy (e-DHR), Run-to-Run (R2R) Closed-Loop APC & 3D Blackbox Flight Recorder -->
+    <section id="tab-trace-apc" class="tab-panel">
+      <div class="split-grid" style="grid-template-columns:1.12fr 0.98fr;">
+        <div style="display:flex;flex-direction:column;gap:12px;">
+          <!-- Pillar 1: RFID / S3F17 Carrier SlotMap & BangDB Unit Genealogy -->
+          <div class="card">
+            <div class="card-header">
+              <div>
+                <h2>로드포트 RFID · 25슬롯 매핑(SEMI E87 S3F17) &amp; BangDB 전수 역추적(e-DHR)</h2>
+                <span class="subtext">캐리어/슬롯맵 교차 적재 검증(#6001) 및 개별 다이·셀 단위 자재-레시피-비전-R2R-토크 1:1 계보 추적</span>
+              </div>
+              <span class="badge-ok mono" id="rfidStatusBadge">VERIFIED_PROCEED</span>
+            </div>
+
+            <div style="display:flex;flex-wrap:wrap;gap:6px;margin-bottom:8px;">
+              <button class="btn btn-sm btn-start" id="btnRfidScanNormal">📡 정상 캐리어 RFID + 매핑 스캔</button>
+              <button class="btn btn-sm btn-abort" id="btnRfidScanCrossSlot">⚠️ 슬롯 #7 교차 적재(Cross-Slot) 시험</button>
+              <button class="btn btn-sm btn-unhold" id="btnHostS3F17Proceed">✅ 호스트 S3F17 착공 승인</button>
+              <button class="btn btn-sm btn-hold" id="btnHostS3F17Cancel">🚫 호스트 S3F17 취소(Cancel)</button>
+              <a class="btn btn-sm" href="/api/traceability/genealogy/export.csv" style="text-decoration:none;">📥 BangDB e-DHR CSV 추출</a>
+            </div>
+
+            <div id="rfidMetaBar" class="mono" style="font-size:11px;color:#cbd5e1;background:#080e1a;border:1px solid #263450;border-radius:6px;padding:6px 10px;margin-bottom:6px;">
+              UID: - | Carrier: - | Lot: -
+            </div>
+
+            <div style="font-size:10.5px;color:#94a3b8;margin-bottom:3px;display:flex;justify-content:space-between;">
+              <span>광학 매퍼 25-슬롯 적재 상태 (초록=정상 재하 · 회색=빈 슬롯 · 적색 점멸=Cross-Slot 불량)</span>
+              <span class="mono" id="rfidValidSlotText">24 / 25 매</span>
+            </div>
+            <div class="slotmap-bar-grid" id="rfidSlotMapGrid" style="margin-bottom:8px;"></div>
+
+            <div style="display:flex;gap:6px;align-items:center;margin-bottom:6px;">
+              <input id="genealogySearchInput" type="text" class="inline-input mono" style="flex:1;padding:5px 8px;font-size:12px;" placeholder="🔍 시리얼(DIE-.../CELL-...), 캐리어(FOUP-...), Lot ID 또는 좌표(R03C04) 검색..." />
+              <button class="btn btn-sm btn-reset" id="btnGenealogySearch">검색</button>
+            </div>
+
+            <div class="audit-scroll" style="max-height:145px;">
+              <table class="data-table" id="genealogyTable">
+                <thead>
+                  <tr>
+                    <th>단품 시리얼 ID</th>
+                    <th>캐리어 / Lot</th>
+                    <th>좌표</th>
+                    <th>Raw 비전(mm)</th>
+                    <th>R2R 보정(um)</th>
+                    <th>잔차(um)</th>
+                    <th>진공/토크</th>
+                    <th>판정</th>
+                  </tr>
+                </thead>
+                <tbody></tbody>
+              </table>
+            </div>
+          </div>
+
+          <!-- Pillar 2: Run-to-Run (R2R) EWMA Closed-Loop APC Controller -->
+          <div class="card">
+            <div class="card-header">
+              <div>
+                <h2>Run-to-Run (R2R) EWMA 폐루프 자동 공정 보정기 (Closed-Loop APC)</h2>
+                <span class="subtext">본드헤드/스핀들 열변위 드리프트를 실시간 학습하여 다음 사이클 목표 좌표를 마이크로미터(um) 단위로 역보정</span>
+              </div>
+              <span class="badge-ok mono" id="r2rStatusBadge">APC ON</span>
+            </div>
+
+            <div style="display:flex;flex-wrap:wrap;gap:6px;align-items:center;margin-bottom:8px;">
+              <label style="font-size:12px;display:flex;align-items:center;gap:4px;cursor:pointer;">
+                <input type="checkbox" id="chkR2REnabled" checked />
+                <span>폐루프 R2R 자동 보정 활성화</span>
+              </label>
+              <button class="btn btn-sm btn-hold" id="btnR2RToggleDrift">🔥 열변위 드리프트 주입: OFF</button>
+              <button class="btn btn-sm btn-start" id="btnR2RSimBatch">⚡ 6사이클 연속 드리프트 시험</button>
+              <button class="btn btn-sm btn-reset" id="btnR2RReset">🔄 오프셋 0점 초기화</button>
+              <span class="mono" style="font-size:11px;color:#94a3b8;margin-left:auto;">
+                λ=<input id="inpR2RLambda" type="number" step="0.05" min="0.1" max="0.9" value="0.55" class="inline-input mono" style="width:52px;padding:2px 4px;" />
+                Clamp±<input id="inpR2RClamp" type="number" step="10" min="50" max="400" value="220" class="inline-input mono" style="width:56px;padding:2px 4px;" />um
+              </span>
+            </div>
+
+            <div class="axis-bars" id="r2rKpiCards" style="margin-bottom:8px;"></div>
+            <canvas id="r2rTrendCanvas" style="width:100%;height:150px;background:#060a12;border:1px solid #28344e;border-radius:6px;"></canvas>
+          </div>
+        </div>
+
+        <!-- Pillar 3: 50Hz Post-Mortem Blackbox Flight Recorder & 3D Digital Twin Time-Travel Replay -->
+        <div class="card" style="display:flex;flex-direction:column;">
+          <div class="card-header">
+            <div>
+              <h2>사고 전후 블랙박스 포렌식 리플레이어 &amp; 3D 타임트래블 (Flight Recorder)</h2>
+              <span class="subtext">알람/비상정지 발생 순간 직전 ~ 직후 전 축 좌표·실린더·진공·I/O를 50Hz로 동결 보존하여 3D 트윈으로 역재생</span>
+            </div>
+            <span class="badge-ok mono" id="blackboxBufferBadge">Rolling 160f</span>
+          </div>
+
+          <div style="display:flex;flex-wrap:wrap;gap:6px;align-items:center;margin-bottom:8px;">
+            <select id="blackboxIncidentSelect" class="recipe-select mono" style="flex:1;min-width:200px;"></select>
+            <button class="btn btn-sm btn-start" id="btnBlackboxFreezeNow">📼 현재 순간 스냅샷 동결</button>
+            <button class="btn btn-sm btn-unhold" id="btnBlackboxPlayPause">▶ 슬로모션 재생</button>
+            <button class="btn btn-sm btn-reset" id="btnBlackboxJumpZero">🎯 t=0ms 알람 시점</button>
+          </div>
+
+          <canvas id="blackboxTwinCanvas" style="width:100%;height:275px;background:#070c16;border:1px solid #28344e;border-radius:8px;"></canvas>
+
+          <div class="blackbox-scrubber-box" id="blackboxScrubberBox">
+            <div style="display:flex;justify-content:space-between;align-items:center;font-size:12px;margin-bottom:4px;">
+              <strong id="blackboxIncidentTitle" style="color:#f8fafc;">동결된 사고 캡슐 대기 중 (알람 발생 시 자동 녹화 또는 [현재 순간 스냅샷 동결] 클릭)</strong>
+              <span class="mono" id="blackboxTimeReadout" style="color:#38bdf8;font-weight:800;">t = 0.0 ms</span>
+            </div>
+            <input type="range" id="blackboxTimelineSlider" class="blackbox-slider" min="0" max="0" value="0" />
+            <div class="mono" style="display:flex;justify-content:space-between;font-size:10.5px;color:#94a3b8;margin-top:2px;">
+              <span id="blackboxMinTimeLbl">-0 ms</span>
+              <span style="color:#f87171;font-weight:700;">▲ t = 0.0 ms (Trigger)</span>
+              <span id="blackboxMaxTimeLbl">+0 ms</span>
+            </div>
+          </div>
+
+          <div id="blackboxFrameInspector" class="mono" style="flex:1;background:#070c16;border:1px solid #263450;border-radius:8px;padding:10px;font-size:11.5px;color:#cbd5e1;overflow-y:auto;">
+            상단 [📼 현재 순간 스냅샷 동결]을 누르거나 안전 도어/커튼 알람을 발생시키면 직전 기구 궤적과 I/O 상태가 이곳에 시간대별로 복원됩니다.
           </div>
         </div>
       </div>

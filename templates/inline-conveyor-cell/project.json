@@ -411,6 +411,28 @@
         "Retry",
         "Abort"
       ]
+    },
+    {
+      "code": 6001,
+      "name": "ALM_CARRIER_SLOTMAP_REJECT",
+      "severity": "Heavy",
+      "message": "배터리 트레이 RFID/바코드 불일치 또는 슬롯맵 불량으로 S3F17 착공이 차단되었습니다.",
+      "causeHint": "트레이 셀 적재 정렬 상태 및 MES 작업지시 바코드 확인",
+      "recoveryOptions": [
+        "Retry",
+        "Abort"
+      ]
+    },
+    {
+      "code": 6002,
+      "name": "ALM_R2R_OFFSET_CLAMP_EXCEEDED",
+      "severity": "Warning",
+      "message": "Run-to-Run(R2R) 스태킹 로봇 자동 위치 보정량이 가드밴드 한계를 초과했습니다.",
+      "causeHint": "그리퍼 티칭 원점 편차 및 비전 카메라 마운트 점검",
+      "recoveryOptions": [
+        "Retry",
+        "Ignore"
+      ]
     }
   ],
   "recipes": [

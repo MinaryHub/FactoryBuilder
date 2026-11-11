@@ -7,6 +7,7 @@ using FactoryBuilder.Core.Models;
 using FactoryBuilder.Core.PackMl;
 using FactoryBuilder.Core.Production;
 using FactoryBuilder.Core.Safety;
+using FactoryBuilder.Core.Traceability;
 using FactoryBuilder.Core.Vision;
 using FactoryBuilder.Drivers;
 using FactoryBuilder.Drivers.Protocols;
@@ -335,6 +336,9 @@ public sealed class EquipmentController : IDisposable
     public IoForceCommissioningManager Commissioning { get; }
     public SemiE84Handshaker E84Port { get; }
     public MultiCellFleetSupervisor FleetSupervisor { get; }
+    public RfidAndGenealogyManager Genealogy { get; }
+    public RunToRunApcController R2RController { get; }
+    public BlackboxFlightRecorder Blackbox { get; } = new(160, 15);
     public HighSpeedTraceBuffer TraceBuffer { get; } = new(500);
     public PackMlStateMachine PackMl { get; } = new();
     public IReadOnlyList<FsmUnitRunner> Units { get; private set; } = [];
@@ -354,6 +358,8 @@ public sealed class EquipmentController : IDisposable
         OeeTracker = new SemiE10OeeTracker(seedWarmShiftBaseline: true);
         Commissioning = new IoForceCommissioningManager(project);
         E84Port = new SemiE84Handshaker(project.Equipment.Domain);
+        Genealogy = new RfidAndGenealogyManager(project.Equipment.Domain);
+        R2RController = new RunToRunApcController();
         Drivers = new FieldDriverManager(project.FieldDrivers);
         RegisterBuiltInHooks();
         Context = new EquipmentRuntimeContext(project, bus);
@@ -446,6 +452,7 @@ public sealed class EquipmentController : IDisposable
             WaferMap.ResetMap(updatedProject.Equipment.Id, updatedProject.Equipment.Domain);
             Commissioning.RebuildTrackers(updatedProject);
             E84Port.ConfigureDomain(updatedProject.Equipment.Domain);
+            Genealogy.ConfigureDomain(updatedProject.Equipment.Domain);
             FleetSupervisor.ReconfigureDomain(updatedProject.Equipment.Domain, Context.Recipes.ActiveRecipe.Id);
             Drivers.Rebuild(updatedProject.FieldDrivers);
             Context.Alarms.AlarmRaised += OnAlarmRaised;
@@ -594,6 +601,12 @@ public sealed class EquipmentController : IDisposable
     {
         if (cmd == PackMlCommand.Start)
         {
+            if (!Genealogy.IsCarrierClearedForProduction)
+            {
+                Context.Alarms.Raise(6001, "LP1.RFID_CMS", "캐리어 슬롯맵 교차 적재(Cross-Slot) 또는 호스트 취소 상태여서 착공이 차단되었습니다.");
+                return CommandResult.Rejected("캐리어 검증 불합격(#6001): 슬롯맵 교차 적재 또는 호스트 취소 상태입니다.", 6001);
+            }
+
             var guard = Context.Interlocks.CheckCommandAllowed("*", "SystemExecute");
             if (!guard.Accepted) return guard;
         }
@@ -605,6 +618,91 @@ public sealed class EquipmentController : IDisposable
 
         HandlePackMlTransientImmediate();
         return CommandResult.Ok($"PackML -> {PackMl.CurrentState}");
+    }
+
+    public SecsCarrierActionResult ExecuteHostCarrierActionS3F17(
+        string carrierAction,
+        string? carrierId = null,
+        IReadOnlyList<int>? slotMap = null)
+    {
+        lock (_sync)
+        {
+            var tag = Genealogy.GetTagSnapshot();
+            var effCarrier = string.IsNullOrWhiteSpace(carrierId) ? tag.CarrierId : carrierId.Trim();
+            var effSlots = slotMap ?? tag.SlotMap;
+            int? pendingAlarm = null;
+
+            var res = Drivers.DispatchCarrierActionS3F17(
+                carrierAction,
+                effCarrier,
+                tag.LotId,
+                effSlots,
+                (act, cid, slots) =>
+                {
+                    var (accepted, caack, almCode, detail) = Genealogy.ApplyHostCarrierAction(act, cid, slots);
+                    pendingAlarm = almCode;
+                    return (accepted, caack, detail);
+                });
+
+            if (pendingAlarm.HasValue)
+            {
+                Context.Alarms.Raise(pendingAlarm.Value, "LP1.S3F17", res.Message);
+                if (PackMl.CurrentState == PackMlState.Execute)
+                {
+                    PackMl.TryApplyCommand(PackMlCommand.Hold, out _);
+                    HandlePackMlTransientImmediate();
+                }
+            }
+            else if (res.Accepted)
+            {
+                Drivers.NotifySecsGemEvent(8712, "SlotMapVerified", PackMl.CurrentState.ToString(), Context.Recipes.ActiveRecipe.Id, ProductionCount);
+                AuditStore.Append("CarrierS3F17", effCarrier, $"S3F17 {carrierAction} -> CAACK=0x{res.CaackCode:X2} ({res.Message})");
+                LogEvent("SECS/GEM", $"S3F17 {carrierAction} '{effCarrier}' verified (CAACK=0x00).");
+            }
+
+            return res;
+        }
+    }
+
+    public (CarrierRfidTagSnapshot Tag, SecsCarrierActionResult? HostResult) ScanCarrierRfidAndVerify(
+        string? carrierId = null,
+        bool injectCrossSlot = false,
+        bool autoHostProceed = true)
+    {
+        lock (_sync)
+        {
+            var cid = string.IsNullOrWhiteSpace(carrierId) ? E84Port.CurrentCarrierId : carrierId.Trim();
+            var tag = Genealogy.ScanCarrierTag(cid, injectCrossSlot: injectCrossSlot);
+            Drivers.NotifySecsGemEvent(8710, "CarrierTagRead", PackMl.CurrentState.ToString(), Context.Recipes.ActiveRecipe.Id, ProductionCount);
+            AuditStore.Append("RfidScan", tag.CarrierId, $"RFID UID={tag.RfidUidHex}, Lot={tag.LotId}, CrossSlot={injectCrossSlot}");
+            LogEvent("RFID", $"Read tag '{tag.CarrierId}' (Lot={tag.LotId}, UID={tag.RfidUidHex}, CrossSlot={injectCrossSlot}).");
+
+            SecsCarrierActionResult? hostRes = null;
+            if (autoHostProceed)
+            {
+                hostRes = ExecuteHostCarrierActionS3F17("ProceedWithCarrier", tag.CarrierId, tag.SlotMap);
+            }
+
+            return (Genealogy.GetTagSnapshot(), hostRes);
+        }
+    }
+
+    public string ManualFreezeBlackbox(string? reason = null)
+    {
+        lock (_sync)
+        {
+            var note = string.IsNullOrWhiteSpace(reason) ? "엔지니어 수동 블랙박스 스냅샷 동결" : reason.Trim();
+            var incId = Blackbox.TriggerCapture(
+                0,
+                "MANUAL_SNAPSHOT",
+                note,
+                Context.Project.Equipment.Id,
+                Context.Recipes.ActiveRecipe.Id,
+                freezeImmediately: true);
+            AuditStore.Append("BlackboxFreeze", incId, note);
+            LogEvent("Blackbox", $"Incident capsule '{incId}' frozen ({note}).");
+            return incId;
+        }
     }
 
     public FleetLineDashboardSnapshot GetFleetDashboardSnapshot()
@@ -710,7 +808,8 @@ public sealed class EquipmentController : IDisposable
                 var eq = Context.Project.Equipment;
                 WaferMap.ResetMap(eq.Id, eq.Domain);
                 Drivers.NotifySecsGemEvent(8701, "E84_CarrierLoaded", PackMl.CurrentState.ToString(), Context.Recipes.ActiveRecipe.Id, ProductionCount);
-                LogEvent("E84", $"Carrier '{E84Port.CurrentCarrierId}' docked via {E84Port.VehicleType} -> Auto-Lot initialized.");
+                ScanCarrierRfidAndVerify(E84Port.CurrentCarrierId, injectCrossSlot: false, autoHostProceed: true);
+                LogEvent("E84", $"Carrier '{E84Port.CurrentCarrierId}' docked via {E84Port.VehicleType} -> RFID/S3F17 verified & Auto-Lot initialized.");
 
                 if (PackMl.CurrentState is PackMlState.Stopped or PackMlState.Complete)
                 {
@@ -738,6 +837,12 @@ public sealed class EquipmentController : IDisposable
 
             // Capture 100Hz Digital Storage Oscilloscope Sample
             TraceBuffer.CaptureCycle(Context, Simulator, PackMl.CurrentState.ToString(), dtMs);
+
+            // Capture 50Hz Blackbox Flight Recorder Kinematic & I/O Frame
+            var cylMap = Simulator.GetCylinderTelemetry().ToDictionary(c => c.Id, c => c.StrokeRatio, StringComparer.OrdinalIgnoreCase);
+            var vacMap = Simulator.GetVacuumTelemetry().ToDictionary(v => v.Id, v => v.PressureKpa, StringComparer.OrdinalIgnoreCase);
+            var unitTuples = Units.Select(u => (u.UnitId, u.ActiveStateId, u.ActiveStateName)).ToList();
+            Blackbox.RecordCyclicFrame(Context, PackMl.CurrentState.ToString(), unitTuples, cylMap, vacMap, dtMs);
 
             if (PackMl.CurrentState is PackMlState.Execute or PackMlState.Starting or PackMlState.Unholding)
             {
@@ -863,6 +968,7 @@ public sealed class EquipmentController : IDisposable
 
     private void OnAlarmRaised(ActiveAlarmEntry alm)
     {
+        Blackbox.TriggerCapture(alm.Code, alm.Name, alm.Message, Context.Project.Equipment.Id, Context.Recipes.ActiveRecipe.Id);
         Drivers.NotifyAlarmRaised(alm);
         AuditStore.Append("AlarmRaised", $"#{alm.Code} {alm.Name}", $"{alm.Severity}: {alm.Message} ({alm.SourceContext})");
         LogEvent("ALARM", $"[{alm.Code}] {alm.Name}: {alm.Message}");
@@ -897,16 +1003,49 @@ public sealed class EquipmentController : IDisposable
         if (peakVac > -10.0) peakVac = -82.0; // Default nominal if vacuum channel was idle in conveyor cell
 
         var passed = vis?.Passed != false;
+        var rawDx = vis?.OffsetDxMm ?? 0.0;
+        var rawDy = vis?.OffsetDyMm ?? 0.0;
+        var rawDTheta = vis?.OffsetDThetaDeg ?? 0.0;
+
+        var effDx = rawDx;
+        var effDy = rawDy;
         var primaryCountingUnit = Units.FirstOrDefault(u => u.HasCycleCompleteNode);
         if (primaryCountingUnit is null || string.Equals(primaryCountingUnit.UnitId, unitId, StringComparison.OrdinalIgnoreCase))
         {
-            WaferMap.RecordDieCompleted(
+            var r2r = R2RController.EvaluateAndStepCycle(rawDx, rawDy, rawDTheta);
+            effDx = r2r.EffectiveDxMm;
+            effDy = r2r.EffectiveDyMm;
+
+            if (r2r.ExceededGuardband)
+            {
+                Context.Alarms.Raise(6002, "APC.R2R", r2r.ClampDetail);
+            }
+
+            var dieCell = WaferMap.RecordDieCompleted(
                 passed,
-                vis?.OffsetDxMm ?? 0.0,
-                vis?.OffsetDyMm ?? 0.0,
+                effDx,
+                effDy,
                 tactMs,
                 passed ? "Good Bonded (Bin 1)" : (vis?.VerdictCode ?? "Process NG"));
             OeeTracker.RecordUnitProcessed(passed);
+
+            var fdcSnap = Analytics.GetHealthSnapshot();
+            var servoTorque = fdcSnap.Channels.FirstOrDefault(c => c.ParameterName.Contains("Torque", StringComparison.OrdinalIgnoreCase))?.LatestValue ?? 34.5;
+            var genRec = Genealogy.CreateUnitRecord(
+                Context.Project.Equipment.Id,
+                Context.Recipes.ActiveRecipe.Id,
+                dieCell?.Row ?? 0,
+                dieCell?.Col ?? cycleSeq,
+                rawDx,
+                rawDy,
+                r2r.AppliedOffsetXUm,
+                r2r.AppliedOffsetYUm,
+                r2r.ResidualRadialUm,
+                tactMs,
+                peakVac,
+                servoTorque,
+                passed);
+            Analytics.Historian.InsertUnitGenealogy(genRec);
         }
 
         var (_, anomalies) = Analytics.RecordCompletedCycle(
@@ -914,9 +1053,9 @@ public sealed class EquipmentController : IDisposable
             Context.Recipes.ActiveRecipe.Id,
             cycleSeq,
             tactMs,
-            vis?.OffsetDxMm ?? 0.0,
-            vis?.OffsetDyMm ?? 0.0,
-            vis?.OffsetDThetaDeg ?? 0.0,
+            effDx,
+            effDy,
+            rawDTheta,
             38.0,
             peakVac,
             verdict: passed ? "OK" : "NG");
@@ -959,8 +1098,24 @@ public sealed class EquipmentController : IDisposable
 
             if (!rec.Passed)
             {
-                WaferMap.RecordDieCompleted(false, rec.OffsetDxMm, rec.OffsetDyMm, 0.0, $"Vision NG ({rec.VerdictCode})");
+                var ngDie = WaferMap.RecordDieCompleted(false, rec.OffsetDxMm, rec.OffsetDyMm, 0.0, $"Vision NG ({rec.VerdictCode})");
                 OeeTracker.RecordUnitProcessed(false);
+                var ngRadUm = Math.Sqrt(rec.OffsetDxMm * rec.OffsetDxMm + rec.OffsetDyMm * rec.OffsetDyMm) * 1000.0;
+                var ngGen = Genealogy.CreateUnitRecord(
+                    ctx.Project.Equipment.Id,
+                    ctx.Recipes.ActiveRecipe.Id,
+                    ngDie?.Row ?? 0,
+                    ngDie?.Col ?? 0,
+                    rec.OffsetDxMm,
+                    rec.OffsetDyMm,
+                    0.0,
+                    0.0,
+                    ngRadUm,
+                    0.0,
+                    -80.0,
+                    35.0,
+                    passed: false);
+                Analytics.Historian.InsertUnitGenealogy(ngGen);
                 AuditStore.Append("VisionNg", rec.InspectionId, $"{rec.VerdictCode}: {rec.VerdictDetail}");
                 return new CustomHookOutcome(false, 3001, rec.VerdictDetail);
             }

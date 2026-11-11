@@ -202,6 +202,23 @@ public sealed class FieldDriverManager : IDisposable
         }
     }
 
+    public SecsCarrierActionResult DispatchCarrierActionS3F17(
+        string carrierAction,
+        string carrierId,
+        string lotId,
+        IReadOnlyList<int> slotMap,
+        Func<string, string, IReadOnlyList<int>, (bool Accepted, byte Caack, string Detail)> handler)
+    {
+        lock (_sync)
+        {
+            if (_secsGemDriver is null)
+            {
+                return new SecsCarrierActionResult(false, 0x02, carrierId, carrierAction, "SECS/GEM driver is not configured.");
+            }
+            return _secsGemDriver.HandleHostCarrierActionS3F17(carrierAction, carrierId, lotId, slotMap, handler);
+        }
+    }
+
     public IReadOnlyList<string> RequestRecipeDirectoryS7F19(IReadOnlyList<RecipeSpec> recipes)
     {
         lock (_sync)

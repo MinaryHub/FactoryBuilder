@@ -7,6 +7,7 @@ using FactoryBuilder.Core.Management;
 using FactoryBuilder.Core.Models;
 using FactoryBuilder.Core.PackMl;
 using FactoryBuilder.Core.Production;
+using FactoryBuilder.Core.Traceability;
 using FactoryBuilder.Core.Vision;
 using FactoryBuilder.Drivers.HardwareSdk;
 using FactoryBuilder.Drivers.Protocols;
@@ -14,7 +15,7 @@ using FactoryBuilder.Sequencer;
 using FactoryBuilder.Sequencer.Scripting;
 using FactoryBuilder.Sequencer.Testing;
 
-Console.WriteLine("=== FactoryBuilder v1.6 (Phase 1~10) End-to-End Verification Suite ===");
+Console.WriteLine("=== FactoryBuilder v1.7 (Phase 1~11) End-to-End Verification Suite ===");
 
 var repoRoot = FindRepoRoot(AppContext.BaseDirectory)
                ?? throw new InvalidOperationException("Could not locate FactoryBuilder repository root.");
@@ -1049,7 +1050,171 @@ var batteryProject = EquipmentProject.LoadFromFile(batteryPath);
     }
 }
 
-Console.WriteLine($"\nALL {passed}/44 FACTORYBUILDER v1.6 VERIFICATION TESTS PASSED SUCCESSFULLY.");
+// Test 45: SEMI E87/E99 LoadPort RFID, 25-Slot Optical Cross-Slot Interlock (#6001) & S3F17/S3F18 Verification
+{
+    var tempRfidDir = Path.Combine(Path.GetTempPath(), $"fb_rfid_test_{Guid.NewGuid():N}");
+    try
+    {
+        var cloneProj = EquipmentProject.LoadFromFile(samplePath);
+        using var ctrl = new EquipmentController(cloneProj, new ManagedProcessImageBus(), tempRfidDir);
+        ctrl.SendPackMlCommand(PackMlCommand.Reset);
+
+        // 1) Scan carrier with Cross-Slotted Wafer (#7) -> S3F17 ProceedWithCarrier must be rejected (CAACK=0x03) & raise #6001!
+        var (badTag, badHost) = ctrl.ScanCarrierRfidAndVerify("FOUP-CROSS07", injectCrossSlot: true, autoHostProceed: true);
+        Assert(badTag.HasCrossSlotFault && badHost is { Accepted: false, CaackCode: 0x03 },
+            $"Cross-slotted FOUP must reject S3F17 with CAACK=0x03; got Accepted={badHost?.Accepted}, CAACK={badHost?.CaackCode}");
+        Assert(ctrl.Context.Alarms.ActiveAlarms.Any(a => a.Code == 6001),
+            "Alarm #6001 (ALM_CARRIER_SLOTMAP_REJECT) must be raised on Cross-Slot detection.");
+
+        // Attempt to start production with unverified/cross-slotted carrier -> must be blocked!
+        var blockedStart = ctrl.SendPackMlCommand(PackMlCommand.Start);
+        Assert(!blockedStart.Accepted && ctrl.PackMl.CurrentState != PackMlState.Execute,
+            "PackML Start must be blocked when Carrier SlotMap verification failed (#6001).");
+
+        // 2) Clear alarm & scan clean carrier FOUP-888Z -> S3F17 ProceedWithCarrier CAACK=0x00 & CEID 8712
+        ctrl.SendPackMlCommand(PackMlCommand.Reset);
+        var (goodTag, goodHost) = ctrl.ScanCarrierRfidAndVerify("FOUP-888Z", injectCrossSlot: false, autoHostProceed: true);
+        Assert(!goodTag.HasCrossSlotFault && goodHost is { Accepted: true, CaackCode: 0x00 },
+            $"Valid carrier FOUP-888Z should pass S3F17 with CAACK=0x00, got {goodHost?.Message}");
+        var traces = ctrl.Drivers.GetSecsGemTraces();
+        Assert(traces.Any(t => t.StreamFunction == "S3F17") && traces.Any(t => t.StreamFunction == "S3F18") &&
+               traces.Any(t => t.StreamFunction == "S6F11" && t.Title.Contains("8712", StringComparison.Ordinal)),
+            "SECS/GEM trace log must contain S3F17, S3F18, and S6F11 CEID 8712 (SlotMapVerified).");
+
+        var okStart = ctrl.SendPackMlCommand(PackMlCommand.Start);
+        Assert(okStart.Accepted && ctrl.PackMl.CurrentState == PackMlState.Execute,
+            "PackML Start should succeed once S3F17 ProceedWithCarrier is verified.");
+
+        Console.WriteLine($"[PASS] Test 45: SEMI E87 RFID & 25-Slot Mapper Cross-Slot Block (#6001) + S3F17/S3F18 ('{goodTag.CarrierId}', {goodTag.LotId}) verified.");
+        passed++;
+    }
+    finally
+    {
+        if (Directory.Exists(tempRfidDir)) Directory.Delete(tempRfidDir, recursive: true);
+    }
+}
+
+// Test 46: BangDB Persistent Unit Genealogy (e-DHR) 1:1 Forward/Backward Serial Traceability & CSV Export
+{
+    var tempGenDir = Path.Combine(Path.GetTempPath(), $"fb_genealogy_test_{Guid.NewGuid():N}");
+    try
+    {
+        var cloneProj = EquipmentProject.LoadFromFile(samplePath);
+        using var ctrl = new EquipmentController(cloneProj, new ManagedProcessImageBus(), tempGenDir);
+        ctrl.ScanCarrierRfidAndVerify("FOUP-901K", injectCrossSlot: false, autoHostProceed: true);
+        ctrl.SendPackMlCommand(PackMlCommand.Reset);
+        ctrl.SendPackMlCommand(PackMlCommand.Start);
+
+        for (var i = 0; i < 2000 && ctrl.PackMl.CurrentState != PackMlState.Complete; i++)
+        {
+            ctrl.StepCycle(15.0);
+        }
+        Assert(ctrl.PackMl.CurrentState == PackMlState.Complete && ctrl.ProductionCount == 5,
+            $"Expected 5-die lot completion for Genealogy test, got State={ctrl.PackMl.CurrentState}, Count={ctrl.ProductionCount}");
+
+        var eqId = cloneProj.Equipment.Id;
+        var allGen = ctrl.Analytics.Historian.QueryUnitGenealogy(eqId, null, 20);
+        Assert(allGen.Count == 5 && allGen.All(g => g.CarrierId == "FOUP-901K" && g.Verdict == "BIN1_GOOD"),
+            $"Expected 5 persisted BIN1_GOOD genealogy records in BangDB for FOUP-901K, got {allGen.Count}");
+
+        // Search specific single die serial ID in BangDB index
+        var targetSerial = allGen[2].UnitSerialId;
+        var singleHit = ctrl.Analytics.Historian.QueryUnitGenealogy(eqId, targetSerial, 5);
+        Assert(singleHit.Count == 1 && singleHit[0].UnitSerialId == targetSerial,
+            $"Exact serial lookup for '{targetSerial}' must return 1 matching record.");
+
+        var csv = ctrl.Analytics.Historian.ExportUnitGenealogyCsv(eqId, 20);
+        Assert(csv.Contains("UnitSerialId,CarrierId,LotId", StringComparison.Ordinal) && csv.Contains(targetSerial, StringComparison.Ordinal),
+            "Exported e-DHR CSV must contain header and persisted UnitSerialId.");
+
+        Console.WriteLine($"[PASS] Test 46: BangDB Unit Genealogy e-DHR ({allGen.Count} dies persisted, Serial='{targetSerial}' indexed lookup & CSV) verified.");
+        passed++;
+    }
+    finally
+    {
+        if (Directory.Exists(tempGenDir)) Directory.Delete(tempGenDir, recursive: true);
+    }
+}
+
+// Test 47: Run-to-Run (R2R) EWMA Closed-Loop APC Thermal Drift Suppression & Guardband Clamp (#6002)
+{
+    // 1) Open-loop (APC Disabled) under +15um/cycle thermal drift -> error diverges > 140um
+    var openR2R = new RunToRunApcController { Enabled = false, InjectThermalDrift = true, DriftRateXUmPerCycle = 15.0, DriftRateYUmPerCycle = -10.0 };
+    openR2R.ResetOffsets(clearHistory: true);
+    openR2R.InjectThermalDrift = true;
+    for (var i = 0; i < 10; i++) openR2R.EvaluateAndStepCycle(0.002, -0.001, 0.01);
+    var openSnap = openR2R.GetSnapshot();
+
+    // 2) Closed-loop (APC Enabled, lambda=0.60) under identical thermal drift -> error tightly suppressed!
+    var closedR2R = new RunToRunApcController { Enabled = true, LambdaGain = 0.60, GuardbandLimitUm = 220.0, DriftRateXUmPerCycle = 15.0, DriftRateYUmPerCycle = -10.0 };
+    closedR2R.ResetOffsets(clearHistory: true);
+    closedR2R.InjectThermalDrift = true;
+    for (var i = 0; i < 10; i++) closedR2R.EvaluateAndStepCycle(0.002, -0.001, 0.01);
+    var closedSnap = closedR2R.GetSnapshot();
+
+    Assert(openSnap.AvgResidualUm > 90.0 && closedSnap.AvgResidualUm < 35.0 && closedSnap.ErrorReductionPct > 60.0,
+        $"Expected R2R APC to suppress thermal drift (Open={openSnap.AvgResidualUm}um vs Closed={closedSnap.AvgResidualUm}um, Reduction={closedSnap.ErrorReductionPct}%)");
+
+    // 3) Push drift past +/-220um guardband -> must clamp offset & trigger ExceededGuardband (#6002)
+    var clampedHit = false;
+    for (var i = 0; i < 12; i++)
+    {
+        var step = closedR2R.EvaluateAndStepCycle(0.005, 0.0, 0.0);
+        if (step.ExceededGuardband) clampedHit = true;
+    }
+    var clampedSnap = closedR2R.GetSnapshot();
+    Assert(clampedHit && clampedSnap.IsClampAlarmLatched && Math.Abs(clampedSnap.CurrentOffsetXUm) <= 220.01,
+        $"R2R offset must clamp at +/-220um guardband; got Hit={clampedHit}, OffsetX={clampedSnap.CurrentOffsetXUm}um");
+
+    Console.WriteLine($"[PASS] Test 47: Run-to-Run (R2R) Closed-Loop APC (Open {openSnap.AvgResidualUm:F1}um -> Closed {closedSnap.AvgResidualUm:F1}um, -{closedSnap.ErrorReductionPct:F1}% & ±220um Clamp) verified.");
+    passed++;
+}
+
+// Test 48: 50Hz Blackbox Flight Recorder Pre/Post-Crash Kinematic & I/O Capsule Capture (#1002 SafetyDoor Crash)
+{
+    var tempBbDir = Path.Combine(Path.GetTempPath(), $"fb_blackbox_test_{Guid.NewGuid():N}");
+    try
+    {
+        var cloneProj = EquipmentProject.LoadFromFile(samplePath);
+        using var ctrl = new EquipmentController(cloneProj, new ManagedProcessImageBus(), tempBbDir);
+        ctrl.SendPackMlCommand(PackMlCommand.Reset);
+        ctrl.SendPackMlCommand(PackMlCommand.Start);
+
+        // Run normal multi-axis production for 50 scans (500ms pre-crash motion history)
+        for (var i = 0; i < 50; i++) ctrl.StepCycle(10.0);
+
+        // Open Safety Door mid-flight -> triggers #1002 ALM_SAFETY_DOOR_OPEN + E-Stop + Blackbox Incident Trigger!
+        ctrl.Simulator.Faults.SafetyDoorOpen = true;
+        ctrl.StepCycle(10.0);
+
+        // Step 35 additional scans so post-trigger settle window (15 frames @ 20ms) finalizes the capsule!
+        for (var i = 0; i < 35; i++) ctrl.StepCycle(10.0);
+
+        var cap = ctrl.Blackbox.GetIncidentCapsule();
+        Assert(cap is not null, "Expected frozen Blackbox capsule.");
+        Assert(cap.Summary.TriggerAlarmCode == 1002,
+            $"Expected frozen Blackbox capsule for Alarm #1002, got {cap.Summary.TriggerAlarmCode}");
+        Assert(cap.Frames.Count >= 25 && cap.Summary.PreWindowMs >= 300.0 && cap.Summary.PostWindowMs >= 200.0,
+            $"Expected both pre-trigger (>=300ms) and post-trigger (>=200ms) windows; got Frames={cap.Frames.Count}, Pre={cap.Summary.PreWindowMs}ms, Post={cap.Summary.PostWindowMs}ms");
+
+        var trigFrame = cap.Frames[cap.Summary.TriggerFrameIndex];
+        var firstPreFrame = cap.Frames[0];
+        var lastPostFrame = cap.Frames[^1];
+        Assert(Math.Abs(trigFrame.RelativeOffsetMs) < 0.01 && firstPreFrame.RelativeOffsetMs < 0 && lastPostFrame.RelativeOffsetMs > 0,
+            "Blackbox timeline must center trigger frame at t=0.0ms with negative pre-frames and positive post-frames.");
+        Assert(!firstPreFrame.EStopLatched && lastPostFrame.EStopLatched && lastPostFrame.DoMask == 0UL,
+            "Pre-crash frame must show normal operation (EStop=false) while post-crash frame shows EStop=true & DO=0x0000.");
+
+        Console.WriteLine($"[PASS] Test 48: 50Hz Blackbox Flight Recorder ('{cap.Summary.IncidentId}', {cap.Frames.Count} frames: -{cap.Summary.PreWindowMs:F0}ms..+{cap.Summary.PostWindowMs:F0}ms) verified.");
+        passed++;
+    }
+    finally
+    {
+        if (Directory.Exists(tempBbDir)) Directory.Delete(tempBbDir, recursive: true);
+    }
+}
+
+Console.WriteLine($"\nALL {passed}/48 FACTORYBUILDER v1.7 VERIFICATION TESTS PASSED SUCCESSFULLY.");
 
 static string? FindRepoRoot(string startDir)
 {

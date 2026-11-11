@@ -223,8 +223,12 @@
     const cChip = document.getElementById('hmiCarrierChip');
     if (cChip && telemetry.e84CarrierId !== undefined) {
       const hasCarrier = !!telemetry.e84CarrierPresent;
-      cChip.textContent = hasCarrier ? `📦 LP1: ${telemetry.e84CarrierId}` : '📭 LP1: EMPTY';
-      cChip.className = `mono ${hasCarrier ? 'badge-ok' : 'paused-tag'}`;
+      const rfidOk = !telemetry.rfidTag || telemetry.rfidTag.verificationStatus === 'VERIFIED_PROCEED';
+      const lotInfo = telemetry.rfidTag?.lotId ? ` · ${telemetry.rfidTag.lotId}` : '';
+      cChip.textContent = hasCarrier
+        ? `${rfidOk ? '📦' : '🚨'} LP1: ${telemetry.e84CarrierId}${lotInfo}`
+        : '📭 LP1: EMPTY';
+      cChip.className = `mono ${hasCarrier && rfidOk ? 'badge-ok' : (hasCarrier ? 'badge-err' : 'paused-tag')}`;
     }
 
     if (telemetry.oee) {

@@ -11,6 +11,7 @@
   let selectedCodeFileIndex = 0;
   let twinMode = '3d';
   let twin3dEngine = null;
+  let blackboxTwin3dEngine = null;
   let studioRole = 'Engineer';
   let studioToken = '';
   let calPointsDraft = [];
@@ -30,6 +31,10 @@
     if (canvas3d && window.FactoryTwin3D) {
       twin3dEngine = new window.FactoryTwin3D(canvas3d);
     }
+    const bbCanvas = document.getElementById('blackboxTwinCanvas');
+    if (bbCanvas && window.FactoryTwin3D) {
+      blackboxTwin3dEngine = new window.FactoryTwin3D(bbCanvas);
+    }
     bindGlobalControls();
     await loadTemplates();
     await loadProject();
@@ -41,6 +46,7 @@
     setInterval(pollOscilloscopeIfActive, 180);
     setInterval(pollAnalyticsIfActive, 1200);
     setInterval(pollLogisticsIfActive, 180);
+    setInterval(pollTraceabilityIfActive, 1000);
   }
 
   function markDirty(flag = true) {
@@ -64,6 +70,7 @@
         if (btn.dataset.tab === 'tab-spc') pollAnalyticsIfActive(true);
         if (btn.dataset.tab === 'tab-scope') pollOscilloscopeIfActive(true);
         if (btn.dataset.tab === 'tab-logistics') pollLogisticsIfActive(true);
+        if (btn.dataset.tab === 'tab-trace-apc') pollTraceabilityIfActive(true);
       });
     });
 
@@ -287,6 +294,85 @@
     });
     document.getElementById('btnFleetInjectDown')?.addEventListener('click', () => sendFleetCmd('INJECT_PEER_DOWN', 'CELL-03'));
     document.getElementById('btnFleetClearDown')?.addEventListener('click', () => sendFleetCmd('CLEAR_PEER_DOWN', 'ALL'));
+
+    // Tab 12 RFID/S3F17 Genealogy, R2R Closed-Loop APC & 3D Blackbox Flight Recorder
+    document.getElementById('btnRfidScanNormal')?.addEventListener('click', async () => {
+      const res = await postJson('/api/traceability/rfid/scan', { injectCrossSlot: false, autoHostProceed: true });
+      showToast(res.message || '정상 캐리어 RFID 스캔 완료', !!res.accepted);
+      await pollTraceabilityIfActive(true);
+    });
+    document.getElementById('btnRfidScanCrossSlot')?.addEventListener('click', async () => {
+      const res = await postJson('/api/traceability/rfid/scan', { injectCrossSlot: true, autoHostProceed: true });
+      showToast(res.message || '슬롯 #7 Cross-Slot 감지!', false);
+      await pollTraceabilityIfActive(true);
+    });
+    document.getElementById('btnHostS3F17Proceed')?.addEventListener('click', async () => {
+      const res = await postJson('/api/traceability/s3f17', { carrierAction: 'ProceedWithCarrier' });
+      showToast(res.message || 'S3F17 ProceedWithCarrier 처리됨', !!res.accepted);
+      await pollTraceabilityIfActive(true);
+    });
+    document.getElementById('btnHostS3F17Cancel')?.addEventListener('click', async () => {
+      const res = await postJson('/api/traceability/s3f17', { carrierAction: 'CancelCarrier' });
+      showToast(res.message || 'S3F17 CancelCarrier 처리됨', false);
+      await pollTraceabilityIfActive(true);
+    });
+    document.getElementById('btnGenealogySearch')?.addEventListener('click', () => pollTraceabilityIfActive(true));
+    document.getElementById('genealogySearchInput')?.addEventListener('keydown', e => {
+      if (e.key === 'Enter') pollTraceabilityIfActive(true);
+    });
+
+    document.getElementById('chkR2REnabled')?.addEventListener('change', async e => {
+      const res = await postJson('/api/traceability/r2r/config', { enabled: e.target.checked });
+      showToast(res.message || 'R2R APC 전환', true);
+      await pollTraceabilityIfActive(true);
+    });
+    document.getElementById('btnR2RToggleDrift')?.addEventListener('click', async () => {
+      const next = !(latestTraceState?.r2r?.injectThermalDrift);
+      const res = await postJson('/api/traceability/r2r/config', { injectThermalDrift: next });
+      showToast(next ? '스핀들 열변위 드리프트 주입 ON (+14.5um/cycle)' : '열변위 드리프트 해제 (자연 냉각)', !next);
+      await pollTraceabilityIfActive(true);
+    });
+    document.getElementById('btnR2RSimBatch')?.addEventListener('click', async () => {
+      const lambdaGain = parseFloat(document.getElementById('inpR2RLambda')?.value || '0.55');
+      const guardbandLimitUm = parseFloat(document.getElementById('inpR2RClamp')?.value || '220');
+      const res = await postJson('/api/traceability/r2r/config', {
+        injectThermalDrift: true,
+        lambdaGain,
+        guardbandLimitUm,
+        simulateDriftCycles: 6
+      });
+      showToast(res.message || '6사이클 R2R 시뮬레이션 완료', true);
+      await pollTraceabilityIfActive(true);
+    });
+    document.getElementById('btnR2RReset')?.addEventListener('click', async () => {
+      const res = await postJson('/api/traceability/r2r/config', { resetOffsets: true });
+      showToast(res.message || 'R2R 오프셋 초기화', true);
+      await pollTraceabilityIfActive(true);
+    });
+
+    document.getElementById('btnBlackboxFreezeNow')?.addEventListener('click', async () => {
+      const res = await postJson('/api/traceability/blackbox/freeze', { reason: 'Studio 엔지니어 수동 동결 스냅샷' });
+      showToast(res.message || '블랙박스 동결 완료', true);
+      if (res.capsule) {
+        setActiveBlackboxCapsule(res.capsule, res.incidents || []);
+      } else {
+        await pollTraceabilityIfActive(true);
+      }
+    });
+    document.getElementById('blackboxIncidentSelect')?.addEventListener('change', async e => {
+      await loadBlackboxCapsuleById(e.target.value);
+    });
+    document.getElementById('blackboxTimelineSlider')?.addEventListener('input', e => {
+      stopBlackboxPlayback();
+      renderBlackboxFrameAtIndex(parseInt(e.target.value, 10));
+    });
+    document.getElementById('btnBlackboxJumpZero')?.addEventListener('click', () => {
+      stopBlackboxPlayback();
+      if (activeBlackboxCapsule) {
+        renderBlackboxFrameAtIndex(activeBlackboxCapsule.summary.triggerFrameIndex);
+      }
+    });
+    document.getElementById('btnBlackboxPlayPause')?.addEventListener('click', toggleBlackboxPlayback);
 
     // Tab 8 Vision & Calibration Controls
     document.getElementById('btnVisTrigOk')?.addEventListener('click', () =>
@@ -2647,6 +2733,338 @@
     if (evBox) {
       evBox.innerHTML = (fleet.fleetEvents || []).map(e => `<div>${escapeHtml(e)}</div>`).join('');
     }
+  }
+
+  // --- Tab 12: RFID/S3F17 Genealogy (e-DHR), Run-to-Run (R2R) APC & 3D Blackbox Flight Recorder ---
+  let latestTraceState = null;
+  let activeBlackboxCapsule = null;
+  let lastLoadedIncidentId = '';
+  let blackboxPlayTimer = null;
+
+  async function pollTraceabilityIfActive(force = false) {
+    const tab = document.getElementById('tab-trace-apc');
+    if (!force && (!tab || !tab.classList.contains('active'))) return;
+    try {
+      const q = document.getElementById('genealogySearchInput')?.value || '';
+      const resp = await fetch(`/api/traceability/dashboard?query=${encodeURIComponent(q)}`);
+      const data = await resp.json();
+      latestTraceState = data;
+      renderRfidAndGenealogy(data.rfid, data.genealogyRows || []);
+      renderR2RPanel(data.r2r);
+      await syncBlackboxIncidents(data.blackboxIncidents || [], data.blackboxRollingFrames || 0);
+    } catch {
+      // Ignore transient poll errors
+    }
+  }
+
+  function renderRfidAndGenealogy(rfid, rows) {
+    if (rfid) {
+      const isOk = rfid.verificationStatus === 'VERIFIED_PROCEED';
+      const badge = document.getElementById('rfidStatusBadge');
+      if (badge) {
+        badge.textContent = `${rfid.carrierId} · ${rfid.verificationStatus}`;
+        badge.className = `mono ${isOk ? 'badge-ok' : 'badge-err'}`;
+      }
+
+      const meta = document.getElementById('rfidMetaBar');
+      if (meta) {
+        meta.innerHTML = `🏷️ UID: <strong style="color:#38bdf8;">${escapeHtml(rfid.rfidUidHex)}</strong> | Lot: <strong style="color:#4ade80;">${escapeHtml(rfid.lotId)}</strong> | 자재: ${escapeHtml(rfid.materialGrade)} | Host: ${escapeHtml(rfid.lastHostAction)}`;
+      }
+
+      const validTxt = document.getElementById('rfidValidSlotText');
+      if (validTxt) {
+        validTxt.textContent = `${rfid.validSlotCount} / ${(rfid.slotMap || []).length} 매`;
+      }
+
+      const grid = document.getElementById('rfidSlotMapGrid');
+      if (grid) {
+        grid.innerHTML = (rfid.slotMap || []).map((st, idx) => {
+          const cls = st === 2 ? 'slot-pill cross' : (st === 1 ? 'slot-pill present' : 'slot-pill');
+          const lbl = st === 2 ? 'X' : (idx + 1);
+          return `<div class="${cls}" title="Slot #${idx + 1}: ${st === 2 ? 'CROSS-SLOTTED (불량!)' : (st === 1 ? 'Present' : 'Empty')}">${lbl}</div>`;
+        }).join('');
+      }
+    }
+
+    const tbody = document.querySelector('#genealogyTable tbody');
+    if (tbody) {
+      tbody.innerHTML = rows.length
+        ? rows.map(r => {
+            const ok = r.verdict === 'BIN1_GOOD';
+            return `<tr>
+              <td class="mono" style="color:#38bdf8;font-weight:700;">${escapeHtml(r.unitSerialId)}</td>
+              <td class="mono">${escapeHtml(r.carrierId)}<br/><span style="color:#64748b;font-size:10px;">${escapeHtml(r.lotId)}</span></td>
+              <td class="mono">${escapeHtml(r.substrateCoord)}</td>
+              <td class="mono">${r.rawVisionDxMm.toFixed(3)}, ${r.rawVisionDyMm.toFixed(3)}</td>
+              <td class="mono" style="color:#a78bfa;">${r.appliedR2ROffsetXUm.toFixed(1)}, ${r.appliedR2ROffsetYUm.toFixed(1)}</td>
+              <td class="mono" style="color:${r.residualErrorUm <= 45 ? '#4ade80' : '#fbbf24'};font-weight:700;">${r.residualErrorUm.toFixed(1)}</td>
+              <td class="mono">${r.peakVacuumKpa.toFixed(0)}kPa / ${r.servoTorquePct.toFixed(0)}%</td>
+              <td><span class="verdict-pill ${ok ? 'verdict-ok' : 'verdict-fail'}">${ok ? 'BIN1' : 'BIN9'}</span></td>
+            </tr>`;
+          }).join('')
+        : '<tr><td colspan="8" style="text-align:center;color:#64748b;padding:12px;">아직 생산된 단품 e-DHR 이력이 없습니다. 자동운전(START) 또는 R2R 시뮬레이션을 실행하십시오.</td></tr>';
+    }
+  }
+
+  function renderR2RPanel(r2r) {
+    if (!r2r) return;
+    const badge = document.getElementById('r2rStatusBadge');
+    if (badge) {
+      badge.textContent = r2r.isClampAlarmLatched
+        ? `⚠️ CLAMP LIMIT (±${r2r.guardbandLimitUm}um)`
+        : `${r2r.enabled ? '🟢 APC ON' : '⚪ APC OFF'} · 오차절감 ${r2r.errorReductionPct.toFixed(1)}%`;
+      badge.className = `mono ${r2r.isClampAlarmLatched ? 'badge-err' : (r2r.enabled ? 'badge-ok' : 'paused-tag')}`;
+    }
+
+    const chk = document.getElementById('chkR2REnabled');
+    if (chk) chk.checked = !!r2r.enabled;
+
+    const btnDrift = document.getElementById('btnR2RToggleDrift');
+    if (btnDrift) {
+      btnDrift.textContent = r2r.injectThermalDrift ? '🔥 열변위 드리프트 주입: ON' : '🔥 열변위 드리프트 주입: OFF';
+      btnDrift.className = `btn btn-sm ${r2r.injectThermalDrift ? 'btn-abort' : 'btn-hold'}`;
+    }
+
+    const kpiBox = document.getElementById('r2rKpiCards');
+    if (kpiBox) {
+      kpiBox.innerHTML = `
+        <div class="axis-mini"><div class="axis-mini-top"><span>현재 R2R 역보정량 (X, Y)</span></div><div class="axis-mini-pos" style="color:#a78bfa;">${r2r.currentOffsetXUm.toFixed(1)}, ${r2r.currentOffsetYUm.toFixed(1)} um</div></div>
+        <div class="axis-mini"><div class="axis-mini-top"><span>누적 스핀들 열변위</span></div><div class="axis-mini-pos" style="color:${Math.abs(r2r.accumulatedThermalXUm) > 60 ? '#fb923c' : '#cbd5e1'};">${r2r.accumulatedThermalXUm.toFixed(1)}, ${r2r.accumulatedThermalYUm.toFixed(1)} um</div></div>
+        <div class="axis-mini"><div class="axis-mini-top"><span>미보정 평균 → 보정 후 잔차</span></div><div class="axis-mini-pos" style="color:#4ade80;">${r2r.avgUncompensatedUm.toFixed(1)} → ${r2r.avgResidualUm.toFixed(1)} um</div></div>
+        <div class="axis-mini"><div class="axis-mini-top"><span>APC 오차 억제율</span></div><div class="axis-mini-pos" style="color:#38bdf8;">${r2r.errorReductionPct.toFixed(1)} %</div></div>
+      `;
+    }
+
+    drawR2RTrendChart(r2r);
+  }
+
+  function drawR2RTrendChart(r2r) {
+    const canvas = document.getElementById('r2rTrendCanvas');
+    if (!canvas) return;
+    const pts = r2r.history || [];
+    const dpr = window.devicePixelRatio || 1;
+    const rect = canvas.getBoundingClientRect();
+    const w = Math.max(320, rect.width || 520);
+    const h = Math.max(130, rect.height || 150);
+    if (canvas.width !== Math.round(w * dpr) || canvas.height !== Math.round(h * dpr)) {
+      canvas.width = Math.round(w * dpr);
+      canvas.height = Math.round(h * dpr);
+    }
+    const ctx = canvas.getContext('2d');
+    ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+    ctx.clearRect(0, 0, w, h);
+
+    const padL = 46;
+    const padR = 14;
+    const padT = 20;
+    const padB = 20;
+    const pw = w - padL - padR;
+    const ph = h - padT - padB;
+
+    const maxVal = Math.max(120, r2r.guardbandLimitUm * 1.05, ...pts.map(p => Math.max(p.uncompensatedErrorUm, p.residualRadialUm)));
+    const yOf = val => padT + ph - (Math.min(maxVal, Math.max(0, val)) / maxVal) * ph;
+
+    // Guardband line
+    const yClamp = yOf(r2r.guardbandLimitUm);
+    ctx.setLineDash([4, 4]);
+    ctx.strokeStyle = 'rgba(239, 68, 68, 0.7)';
+    ctx.beginPath(); ctx.moveTo(padL, yClamp); ctx.lineTo(w - padR, yClamp); ctx.stroke();
+    ctx.setLineDash([]);
+    ctx.font = '10px Consolas, monospace';
+    ctx.fillStyle = '#f87171';
+    ctx.fillText(`Clamp ${r2r.guardbandLimitUm}um`, padL + 4, Math.max(11, yClamp - 4));
+
+    // Zero baseline & Y labels
+    ctx.strokeStyle = '#1e293b';
+    ctx.beginPath(); ctx.moveTo(padL, padT + ph); ctx.lineTo(w - padR, padT + ph); ctx.stroke();
+    ctx.fillStyle = '#94a3b8';
+    ctx.fillText(`${Math.round(maxVal)}u`, 4, padT + 8);
+    ctx.fillText('0u', 18, padT + ph);
+
+    // Legend
+    ctx.fillStyle = '#fb923c';
+    ctx.fillText('--- 미보정 열변위 오차(um)', w - 275, 13);
+    ctx.fillStyle = '#4ade80';
+    ctx.fillText('━━ R2R 보정 후 잔차(um)', w - 135, 13);
+
+    if (pts.length < 2) return;
+    const stepX = pw / (pts.length - 1);
+
+    // 1) Orange dashed curve: Uncompensated thermal drift error
+    ctx.setLineDash([5, 3]);
+    ctx.strokeStyle = '#fb923c';
+    ctx.lineWidth = 1.6;
+    ctx.beginPath();
+    pts.forEach((p, i) => {
+      const x = padL + i * stepX;
+      const y = yOf(p.uncompensatedErrorUm);
+      if (i === 0) ctx.moveTo(x, y); else ctx.lineTo(x, y);
+    });
+    ctx.stroke();
+    ctx.setLineDash([]);
+
+    // 2) Neon green solid curve: Closed-loop R2R residual error
+    ctx.strokeStyle = '#4ade80';
+    ctx.lineWidth = 2.1;
+    ctx.beginPath();
+    pts.forEach((p, i) => {
+      const x = padL + i * stepX;
+      const y = yOf(p.residualRadialUm);
+      if (i === 0) ctx.moveTo(x, y); else ctx.lineTo(x, y);
+    });
+    ctx.stroke();
+  }
+
+  async function syncBlackboxIncidents(incidents, rollingFrames) {
+    const bufBadge = document.getElementById('blackboxBufferBadge');
+    if (bufBadge) {
+      bufBadge.textContent = `50Hz 버퍼 ${rollingFrames}f · 캡슐 ${incidents.length}건`;
+    }
+
+    const sel = document.getElementById('blackboxIncidentSelect');
+    if (!sel) return;
+
+    if (!incidents.length) {
+      sel.innerHTML = '<option value="">(보존된 사고 캡슐 없음 — 알람 발생 시 자동 동결)</option>';
+      if (!activeBlackboxCapsule && telemetry && blackboxTwin3dEngine) {
+        blackboxTwin3dEngine.render(telemetry, project);
+      }
+      return;
+    }
+
+    const sig = incidents.map(i => i.incidentId).join(',');
+    if (sel.dataset.sig !== sig) {
+      sel.dataset.sig = sig;
+      sel.innerHTML = incidents.map(inc => {
+        const alarmTag = inc.triggerAlarmCode > 0 ? `#${inc.triggerAlarmCode}` : 'SNAPSHOT';
+        return `<option value="${escapeHtml(inc.incidentId)}">[${escapeHtml(inc.incidentId)}] ${alarmTag} ${escapeHtml(inc.triggerTitle)} (${inc.frameCount}f)</option>`;
+      }).join('');
+    }
+
+    if (!activeBlackboxCapsule || (incidents[0].incidentId !== lastLoadedIncidentId && !blackboxPlayTimer)) {
+      await loadBlackboxCapsuleById(incidents[0].incidentId);
+    }
+  }
+
+  async function loadBlackboxCapsuleById(incidentId) {
+    if (!incidentId) return;
+    const resp = await fetch(`/api/traceability/blackbox/capsule?incidentId=${encodeURIComponent(incidentId)}`);
+    const data = await resp.json();
+    if (data.found && data.capsule) {
+      setActiveBlackboxCapsule(data.capsule, data.incidents || []);
+    }
+  }
+
+  function setActiveBlackboxCapsule(capsule, incidents) {
+    stopBlackboxPlayback();
+    activeBlackboxCapsule = capsule;
+    lastLoadedIncidentId = capsule.summary.incidentId;
+
+    const sel = document.getElementById('blackboxIncidentSelect');
+    if (sel && incidents?.length) {
+      sel.dataset.sig = incidents.map(i => i.incidentId).join(',');
+      sel.innerHTML = incidents.map(inc => {
+        const alarmTag = inc.triggerAlarmCode > 0 ? `#${inc.triggerAlarmCode}` : 'SNAPSHOT';
+        return `<option value="${escapeHtml(inc.incidentId)}">[${escapeHtml(inc.incidentId)}] ${alarmTag} ${escapeHtml(inc.triggerTitle)} (${inc.frameCount}f)</option>`;
+      }).join('');
+      sel.value = capsule.summary.incidentId;
+    }
+
+    const slider = document.getElementById('blackboxTimelineSlider');
+    if (slider) {
+      slider.min = '0';
+      slider.max = String(Math.max(0, capsule.frames.length - 1));
+      slider.value = String(capsule.summary.triggerFrameIndex);
+    }
+
+    const minLbl = document.getElementById('blackboxMinTimeLbl');
+    const maxLbl = document.getElementById('blackboxMaxTimeLbl');
+    if (minLbl) minLbl.textContent = `-${capsule.summary.preWindowMs.toFixed(0)} ms`;
+    if (maxLbl) maxLbl.textContent = `+${capsule.summary.postWindowMs.toFixed(0)} ms`;
+
+    const titleEl = document.getElementById('blackboxIncidentTitle');
+    if (titleEl) {
+      titleEl.textContent = `📼 [${capsule.summary.incidentId}] ${capsule.summary.triggerTitle} — ${capsule.summary.triggerDetail}`;
+    }
+
+    renderBlackboxFrameAtIndex(capsule.summary.triggerFrameIndex);
+  }
+
+  function renderBlackboxFrameAtIndex(idx) {
+    if (!activeBlackboxCapsule || !activeBlackboxCapsule.frames?.length) return;
+    const clamped = Math.max(0, Math.min(activeBlackboxCapsule.frames.length - 1, idx));
+    const frame = activeBlackboxCapsule.frames[clamped];
+    const slider = document.getElementById('blackboxTimelineSlider');
+    if (slider && parseInt(slider.value, 10) !== clamped) {
+      slider.value = String(clamped);
+    }
+
+    const t = frame.relativeOffsetMs;
+    const isTrig = clamped === activeBlackboxCapsule.summary.triggerFrameIndex;
+    const timeEl = document.getElementById('blackboxTimeReadout');
+    if (timeEl) {
+      timeEl.textContent = `Frame ${clamped + 1}/${activeBlackboxCapsule.frames.length} · t = ${t >= 0 ? '+' : ''}${t.toFixed(1)} ms${isTrig ? ' [💥 TRIGGER]' : ''}`;
+      timeEl.style.color = isTrig ? '#f87171' : (t < 0 ? '#38bdf8' : '#fbbf24');
+    }
+
+    if (blackboxTwin3dEngine) {
+      blackboxTwin3dEngine.render(frame, project);
+    }
+
+    const insp = document.getElementById('blackboxFrameInspector');
+    if (insp) {
+      const axesHtml = (frame.axes || []).map(a => `${escapeHtml(a.id)}: <strong>${a.actualPos.toFixed(2)}</strong> (목표 ${a.targetPos.toFixed(1)}${a.isBusy ? ' MOVING' : ''})`).join(' | ');
+      const unitsHtml = (frame.units || []).map(u => `<span style="color:#7dd3fc;">${escapeHtml(u.unitId)}</span>=${escapeHtml(u.activeStateId)}`).join(' · ');
+      const diHex = '0x' + Number(frame.diMask || 0).toString(16).toUpperCase().padStart(4, '0');
+      const doHex = '0x' + Number(frame.doMask || 0).toString(16).toUpperCase().padStart(4, '0');
+      insp.innerHTML = `
+        <div style="display:flex;justify-content:space-between;margin-bottom:5px;">
+          <span>PackML: <strong style="color:${frame.eStopLatched ? '#f87171' : '#4ade80'};">${escapeHtml(frame.packMlState)}</strong> | E-Stop: <strong style="color:${frame.eStopLatched ? '#f87171' : '#4ade80'};">${frame.eStopLatched ? 'LATCHED (차단됨)' : 'OK'}</strong></span>
+          <span>DI=${diHex} · DO=${doHex}</span>
+        </div>
+        <div style="margin-bottom:5px;color:#e2e8f0;">🎯 서보 축 궤적: ${axesHtml}</div>
+        <div>🧩 병렬 유닛 단계: ${unitsHtml}</div>
+      `;
+    }
+  }
+
+  function toggleBlackboxPlayback() {
+    if (!activeBlackboxCapsule || !activeBlackboxCapsule.frames?.length) {
+      showToast('먼저 [📼 현재 순간 스냅샷 동결] 또는 알람 발생으로 캡슐을 생성하십시오.', false);
+      return;
+    }
+    if (blackboxPlayTimer) {
+      stopBlackboxPlayback();
+      return;
+    }
+    const btn = document.getElementById('btnBlackboxPlayPause');
+    if (btn) btn.textContent = '⏸ 일시정지';
+
+    const slider = document.getElementById('blackboxTimelineSlider');
+    let cur = parseInt(slider?.value || '0', 10);
+    if (cur >= activeBlackboxCapsule.frames.length - 1) cur = 0;
+
+    blackboxPlayTimer = setInterval(() => {
+      if (!activeBlackboxCapsule) {
+        stopBlackboxPlayback();
+        return;
+      }
+      cur++;
+      if (cur >= activeBlackboxCapsule.frames.length) {
+        stopBlackboxPlayback();
+        return;
+      }
+      renderBlackboxFrameAtIndex(cur);
+    }, 100); // 20ms frame played every 100ms = crisp 0.2x Slow-Motion Forensic Replay!
+  }
+
+  function stopBlackboxPlayback() {
+    if (blackboxPlayTimer) {
+      clearInterval(blackboxPlayTimer);
+      blackboxPlayTimer = null;
+    }
+    const btn = document.getElementById('btnBlackboxPlayPause');
+    if (btn) btn.textContent = '▶ 슬로모션 재생';
   }
 
   function showToast(msg, ok) {

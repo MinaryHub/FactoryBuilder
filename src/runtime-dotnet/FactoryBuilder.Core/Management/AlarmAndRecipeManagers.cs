@@ -42,6 +42,24 @@ public sealed class AlarmManager
             CauseHint = "로드포트 전면 작업자 접근 여부 및 안전 광학센서 이물 점검",
             RecoveryOptions = ["Retry", "Abort"]
         });
+        _catalog.TryAdd(6001, new AlarmSpec
+        {
+            Code = 6001,
+            Name = "ALM_CARRIER_SLOTMAP_REJECT",
+            Severity = "Heavy",
+            Message = "캐리어 RFID 검증 거부 또는 슬롯맵 교차 적재(Cross-Slot) 감지로 S3F17 착공이 차단되었습니다.",
+            CauseHint = "FOUP/트레이 슬롯 #7 웨이퍼 경사 적재(Cross-Slot) 또는 MES 보류(Hold) Lot 여부 확인",
+            RecoveryOptions = ["Retry", "Abort"]
+        });
+        _catalog.TryAdd(6002, new AlarmSpec
+        {
+            Code = 6002,
+            Name = "ALM_R2R_OFFSET_CLAMP_EXCEEDED",
+            Severity = "Warning",
+            Message = "Run-to-Run(R2R) 폐루프 자동 공정 보정량이 안전 가드밴드(Clamp Limit) 한계를 초과했습니다.",
+            CauseHint = "본드헤드 열변위 과다 누적 또는 카메라 마운트 유격 점검 및 3-Point 캘리브레이션 재수행",
+            RecoveryOptions = ["Retry", "Ignore"]
+        });
     }
 
     public IReadOnlyList<ActiveAlarmEntry> ActiveAlarms

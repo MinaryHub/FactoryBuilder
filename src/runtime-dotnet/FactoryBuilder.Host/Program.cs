@@ -10,6 +10,7 @@ using FactoryBuilder.Core.Management;
 using FactoryBuilder.Core.Models;
 using FactoryBuilder.Core.PackMl;
 using FactoryBuilder.Core.Production;
+using FactoryBuilder.Core.Traceability;
 using FactoryBuilder.Core.Vision;
 using FactoryBuilder.Drivers.Protocols;
 using FactoryBuilder.Sequencer;
@@ -110,6 +111,10 @@ object BuildTelemetrySnapshot()
         gemControlState = controller.Drivers.GetGemControlState().ToString(),
         e84CarrierId = controller.E84Port.CurrentCarrierId,
         e84CarrierPresent = controller.E84Port.CarrierPresent,
+        rfidTag = controller.Genealogy.GetTagSnapshot(),
+        r2rOffsetXUm = controller.R2RController.GetSnapshot().CurrentOffsetXUm,
+        r2rOffsetYUm = controller.R2RController.GetSnapshot().CurrentOffsetYUm,
+        blackboxIncidentCount = controller.Blackbox.GetIncidentSummaries().Count,
         handshakeSignals = ctx.GetSignalSnapshots(),
         diMask,
         doMask,
@@ -801,6 +806,122 @@ app.MapPost("/api/logistics/fleet/command", (FleetCommandDto dto) =>
     }, EquipmentProject.JsonOptions);
 });
 
+app.MapGet("/api/traceability/dashboard", (string? query) =>
+{
+    var eqId = controller.Context.Project.Equipment.Id;
+    return Results.Json(new
+    {
+        rfid = controller.Genealogy.GetTagSnapshot(),
+        genealogyRows = controller.Analytics.Historian.QueryUnitGenealogy(eqId, query, 50),
+        r2r = controller.R2RController.GetSnapshot(),
+        blackboxIncidents = controller.Blackbox.GetIncidentSummaries(),
+        blackboxRollingFrames = controller.Blackbox.RollingFrameCount
+    }, EquipmentProject.JsonOptions);
+});
+
+app.MapPost("/api/traceability/rfid/scan", (RfidScanRequestDto dto) =>
+{
+    var (tag, hostRes) = controller.ScanCarrierRfidAndVerify(dto.CarrierId, dto.InjectCrossSlot, dto.AutoHostProceed);
+    var ok = hostRes?.Accepted ?? !tag.HasCrossSlotFault;
+    return Results.Json(new
+    {
+        accepted = ok,
+        message = hostRes?.Message ?? tag.LastHostAction,
+        rfid = tag,
+        hostResult = hostRes
+    }, EquipmentProject.JsonOptions);
+});
+
+app.MapPost("/api/traceability/s3f17", (HostCarrierActionDto dto) =>
+{
+    var res = controller.ExecuteHostCarrierActionS3F17(dto.CarrierAction, dto.CarrierId, dto.SlotMap);
+    return Results.Json(new
+    {
+        accepted = res.Accepted,
+        caackCode = res.CaackCode,
+        message = res.Message,
+        rfid = controller.Genealogy.GetTagSnapshot()
+    }, EquipmentProject.JsonOptions);
+});
+
+app.MapGet("/api/traceability/genealogy/export.csv", () =>
+{
+    var eqId = controller.Context.Project.Equipment.Id;
+    var csv = controller.Analytics.Historian.ExportUnitGenealogyCsv(eqId, 500);
+    return Results.File(Encoding.UTF8.GetBytes(csv), "text/csv; charset=utf-8", $"unit_genealogy_edhr_{eqId}.csv");
+});
+
+app.MapPost("/api/traceability/r2r/config", (R2RConfigDto dto) =>
+{
+    var r2r = controller.R2RController;
+    if (dto.Enabled.HasValue) r2r.Enabled = dto.Enabled.Value;
+    if (dto.InjectThermalDrift.HasValue) r2r.InjectThermalDrift = dto.InjectThermalDrift.Value;
+    if (dto.LambdaGain.HasValue) r2r.LambdaGain = Math.Clamp(dto.LambdaGain.Value, 0.05, 0.95);
+    if (dto.GuardbandLimitUm.HasValue) r2r.GuardbandLimitUm = Math.Clamp(dto.GuardbandLimitUm.Value, 40.0, 500.0);
+
+    var msg = "R2R APC 제어기 설정이 반영되었습니다.";
+    if (dto.ResetOffsets == true)
+    {
+        r2r.ResetOffsets();
+        controller.Context.Alarms.AcknowledgeOne(6002);
+        msg = "R2R 보정 오프셋 및 열변위 누적량이 0.0 um으로 초기화되었습니다.";
+    }
+    else if (dto.SimulateDriftCycles is > 0)
+    {
+        var count = Math.Clamp(dto.SimulateDriftCycles.Value, 1, 20);
+        var rng = new Random();
+        var eqId = controller.Context.Project.Equipment.Id;
+        var rcpId = controller.Context.Recipes.ActiveRecipe.Id;
+        for (var i = 0; i < count; i++)
+        {
+            var noiseX = (rng.NextDouble() - 0.5) * 0.008;
+            var noiseY = (rng.NextDouble() - 0.5) * 0.006;
+            var step = r2r.EvaluateAndStepCycle(noiseX, noiseY, 0.01);
+            if (step.ExceededGuardband)
+            {
+                controller.Context.Alarms.Raise(6002, "APC.R2R", step.ClampDetail);
+            }
+            var genRec = controller.Genealogy.CreateUnitRecord(
+                eqId, rcpId, 3, (i % 8) + 1, noiseX, noiseY, step.AppliedOffsetXUm, step.AppliedOffsetYUm, step.ResidualRadialUm, 1805.0, -82.1, 34.8, step.ResidualRadialUm <= 150.0);
+            controller.Analytics.Historian.InsertUnitGenealogy(genRec);
+        }
+        msg = $"열변위/R2R 시뮬레이션 {count}사이클 실행 완료 (APC={(r2r.Enabled ? "ON" : "OFF")}, Drift={(r2r.InjectThermalDrift ? "ON" : "OFF")}).";
+    }
+
+    controller.LogEvent("R2R_APC", msg);
+    return Results.Json(new
+    {
+        accepted = true,
+        message = msg,
+        r2r = r2r.GetSnapshot()
+    }, EquipmentProject.JsonOptions);
+});
+
+app.MapGet("/api/traceability/blackbox/capsule", (string? incidentId) =>
+{
+    var cap = controller.Blackbox.GetIncidentCapsule(incidentId);
+    return Results.Json(new
+    {
+        found = cap is not null,
+        capsule = cap,
+        incidents = controller.Blackbox.GetIncidentSummaries()
+    }, EquipmentProject.JsonOptions);
+});
+
+app.MapPost("/api/traceability/blackbox/freeze", (BlackboxFreezeDto dto) =>
+{
+    var id = controller.ManualFreezeBlackbox(dto.Reason);
+    var cap = controller.Blackbox.GetIncidentCapsule(id);
+    return Results.Json(new
+    {
+        accepted = true,
+        incidentId = id,
+        message = $"블랙박스 포렌식 스냅샷 '{id}' 동결 완료 ({cap?.Summary.FrameCount ?? 0} 프레임).",
+        capsule = cap,
+        incidents = controller.Blackbox.GetIncidentSummaries()
+    }, EquipmentProject.JsonOptions);
+});
+
 app.MapGet("/api/status", () => Results.Json(BuildTelemetrySnapshot(), EquipmentProject.JsonOptions));
 
 app.MapPost("/api/command/packml", (PackMlCommandDto dto) =>
@@ -970,3 +1091,13 @@ public sealed record E84HandoffRequestDto(string Direction, string? CarrierId = 
 public sealed record E84ManualSignalDto(string SignalName, bool Value);
 public sealed record E84ConfigDto(bool? LightCurtainTripped = null, bool? InjectTpTimeout = null, bool? AutoStartLotOnLoad = null, bool? ResetError = null);
 public sealed record FleetCommandDto(string Command, string? TargetCellId = null, string? RecipeId = null);
+public sealed record RfidScanRequestDto(string? CarrierId = null, bool InjectCrossSlot = false, bool AutoHostProceed = true);
+public sealed record HostCarrierActionDto(string CarrierAction, string? CarrierId = null, List<int>? SlotMap = null);
+public sealed record R2RConfigDto(
+    bool? Enabled = null,
+    bool? InjectThermalDrift = null,
+    double? LambdaGain = null,
+    double? GuardbandLimitUm = null,
+    bool? ResetOffsets = null,
+    int? SimulateDriftCycles = null);
+public sealed record BlackboxFreezeDto(string? Reason = null);
