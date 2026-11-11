@@ -189,6 +189,15 @@
     document.getElementById('hmiTactText').textContent = `${(telemetry.lastCycleTimeMs || 0).toFixed(1)} ms`;
     document.getElementById('hmiUphText').textContent = `${(telemetry.estimatedUph || 0).toFixed(0)} UPH`;
 
+    if (telemetry.fdcHealth) {
+      const h = telemetry.fdcHealth.overallHealthScore;
+      const chip = document.getElementById('hmiHealthChip');
+      if (chip) {
+        chip.textContent = `${h >= 85 ? '💚' : (h >= 70 ? '⚠️' : '🚨')} FDC HEALTH ${h.toFixed(0)}%`;
+        chip.className = `mono ${h >= 80 ? 'badge-ok' : 'badge-err'}`;
+      }
+    }
+
     const banner = document.getElementById('hmiAlarmBanner');
     if (telemetry.activeAlarms?.length > 0) {
       const a = telemetry.activeAlarms[0];

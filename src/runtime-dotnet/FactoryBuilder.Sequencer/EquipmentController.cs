@@ -1,3 +1,4 @@
+using FactoryBuilder.Core.Analytics;
 using FactoryBuilder.Core.Devices;
 using FactoryBuilder.Core.Management;
 using FactoryBuilder.Core.Models;
@@ -50,6 +51,7 @@ public sealed class FsmUnitRunner
     public IReadOnlyCollection<string> Breakpoints => _breakpoints;
 
     public event Action<string, string, string>? StateTransitioned;
+    public event Action<string, int, double>? UnitCycleCompleted;
 
     public FsmUnitRunner(
         UnitSpec spec,
@@ -167,6 +169,7 @@ public sealed class FsmUnitRunner
                 CompletedCycles++;
                 LastCycleTimeMs = Math.Round(_cycleElapsedMs, 1);
                 _cycleElapsedMs = 0;
+                UnitCycleCompleted?.Invoke(UnitId, CompletedCycles, LastCycleTimeMs);
             }
         }
         else if (!IsStepPaused)
@@ -322,6 +325,7 @@ public sealed class EquipmentController : IDisposable
     public FieldDriverManager Drivers { get; }
     public AuditHistoryStore AuditStore { get; }
     public VisionPipelineService Vision { get; }
+    public FdcAnalyticsService Analytics { get; }
     public HighSpeedTraceBuffer TraceBuffer { get; } = new(500);
     public PackMlStateMachine PackMl { get; } = new();
     public IReadOnlyList<FsmUnitRunner> Units { get; private set; } = [];
@@ -335,6 +339,7 @@ public sealed class EquipmentController : IDisposable
     {
         AuditStore = new AuditHistoryStore(auditStorageDirectory);
         Vision = new VisionPipelineService(project.Equipment.Id, auditStorageDirectory);
+        Analytics = new FdcAnalyticsService(project.Equipment.Id, auditStorageDirectory);
         Drivers = new FieldDriverManager(project.FieldDrivers);
         RegisterBuiltInHooks();
         Context = new EquipmentRuntimeContext(project, bus);
@@ -422,6 +427,7 @@ public sealed class EquipmentController : IDisposable
             Context = new EquipmentRuntimeContext(updatedProject, Context.Bus);
             Simulator = new VirtualPlantSimulator(Context);
             Vision.SwitchEquipment(updatedProject.Equipment.Id);
+            Analytics.EnsureBaselineSeedIfEmpty(updatedProject.Equipment.Id);
             Drivers.Rebuild(updatedProject.FieldDrivers);
             Context.Alarms.AlarmRaised += OnAlarmRaised;
             RebuildUnits();
@@ -513,7 +519,9 @@ public sealed class EquipmentController : IDisposable
                     SetTowerLampGreen(false);
                     PackMl.NotifyLotCompleted();
                     Drivers.NotifyLotCompleted(Context.Recipes.ActiveRecipe.Id, targetLot);
-                    var summary = $"Completed {targetLot} pcs under recipe '{Context.Recipes.ActiveRecipe.Id}'.";
+                    var avgTact = countingUnits.Average(u => u.LastCycleTimeMs > 0 ? u.LastCycleTimeMs : 1500.0);
+                    var lotRec = Analytics.RecordLotCompleted(Context.Project.Equipment.Id, Context.Recipes.ActiveRecipe.Id, targetLot, targetLot, avgTact);
+                    var summary = $"Completed {targetLot} pcs under recipe '{Context.Recipes.ActiveRecipe.Id}' (Cpk={lotRec.VisionCpk:F2}, Health={lotRec.FdcHealthScore:F1}%).";
                     AuditStore.Append("LotCompleted", Context.Recipes.ActiveRecipe.Id, summary);
                     LogEvent("Lot", summary);
                 }
@@ -609,9 +617,40 @@ public sealed class EquipmentController : IDisposable
                 Vision);
             runner.StateTransitioned += (unitId, from, to) =>
                 LogEvent($"Seq:{unitId}", $"{from} -> {to}");
+            runner.UnitCycleCompleted += OnUnitCycleCompleted;
             runners.Add(runner);
         }
         Units = runners;
+    }
+
+    private void OnUnitCycleCompleted(string unitId, int cycleSeq, double tactMs)
+    {
+        var vis = Vision.LatestRecord;
+        var recentScope = TraceBuffer.GetSamples(60);
+        var peakVac = recentScope.Count > 0 ? recentScope.Min(s => s.VacuumKpa) : -82.0;
+        if (peakVac > -10.0) peakVac = -82.0; // Default nominal if vacuum channel was idle in conveyor cell
+
+        var (_, anomalies) = Analytics.RecordCompletedCycle(
+            Context.Project.Equipment.Id,
+            Context.Recipes.ActiveRecipe.Id,
+            cycleSeq,
+            tactMs,
+            vis?.OffsetDxMm ?? 0.0,
+            vis?.OffsetDyMm ?? 0.0,
+            vis?.OffsetDThetaDeg ?? 0.0,
+            38.0,
+            peakVac,
+            verdict: vis?.Passed == false ? "NG" : "OK");
+
+        foreach (var anom in anomalies)
+        {
+            LogEvent("FDC", $"[{anom.Severity}] {anom.ParameterName}={anom.ObservedValue} (Z={anom.ZScore:F1}): {anom.Diagnosis}");
+            AuditStore.Append("FdcAnomaly", anom.ParameterName, $"{anom.RuleViolated}: {anom.Diagnosis}");
+            if (anom.Severity == "Critical")
+            {
+                Context.Alarms.Raise(4001, $"FDC.{anom.ParameterName}", $"{anom.ParameterName}={anom.ObservedValue} (Z={anom.ZScore:F1})");
+            }
+        }
     }
 
     private void RegisterBuiltInHooks()
@@ -677,6 +716,7 @@ public sealed class EquipmentController : IDisposable
 
     public void Dispose()
     {
+        Analytics.Historian.Dispose();
         Drivers.Dispose();
         ScriptCompiler.Dispose();
         Context.Bus.Dispose();

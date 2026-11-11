@@ -1,4 +1,5 @@
 using FactoryBuilder.Codegen;
+using FactoryBuilder.Core.Analytics;
 using FactoryBuilder.Core.Hal;
 using FactoryBuilder.Core.Management;
 using FactoryBuilder.Core.Models;
@@ -10,7 +11,7 @@ using FactoryBuilder.Sequencer;
 using FactoryBuilder.Sequencer.Scripting;
 using FactoryBuilder.Sequencer.Testing;
 
-Console.WriteLine("=== FactoryBuilder v1.2 (Phase 1~6) End-to-End Verification Suite ===");
+Console.WriteLine("=== FactoryBuilder v1.3 (Phase 1~7) End-to-End Verification Suite ===");
 
 var repoRoot = FindRepoRoot(AppContext.BaseDirectory)
                ?? throw new InvalidOperationException("Could not locate FactoryBuilder repository root.");
@@ -522,7 +523,150 @@ var batteryProject = EquipmentProject.LoadFromFile(batteryPath);
     }
 }
 
-Console.WriteLine($"\nALL {passed}/28 FACTORYBUILDER v1.2 VERIFICATION TESTS PASSED SUCCESSFULLY.");
+// Test 29: Phase 7 — Native SQLite3 (winsqlite3.dll WAL) Time-Series Relational Historian Verification
+{
+    var tempSqlDir = Path.Combine(Path.GetTempPath(), $"fb_sqlite_test_{Guid.NewGuid():N}");
+    try
+    {
+        using (var db = new NativeSqliteHistorianDb(tempSqlDir))
+        {
+            Assert(db.IsNativeSqliteActive && db.BackendEngine.Contains("SQLite", StringComparison.OrdinalIgnoreCase),
+                $"Expected OS Native SQLite3 WAL engine to bind, got '{db.BackendEngine}'.");
+
+            var rowId = db.InsertCycleSample(new CycleSpcSample(
+                0, DateTime.UtcNow, "SQL_TestEq", "RCP_01", 1, 1750.5, 0.012, -0.005, 0.04, 38.0, -82.4, 27.8, 0.115, "OK"));
+            Assert(rowId == 1, $"Expected rowId 1, got {rowId}.");
+        }
+
+        // Reopen DB from disk to prove true durable relational persistence
+        using (var dbReopened = new NativeSqliteHistorianDb(tempSqlDir))
+        {
+            var rows = dbReopened.QueryRecentSpcSamples("SQL_TestEq", 10);
+            var (spcCnt, _, _, dbSize) = dbReopened.GetStorageDiagnostics();
+            Assert(rows.Count == 1 && Math.Abs(rows[0].VisionDxMm - 0.012) < 1e-6 && spcCnt == 1 && dbSize > 4096,
+                $"Expected durable SQLite row & >4KB .db file, got count={rows.Count}, size={dbSize}B.");
+            Console.WriteLine($"[PASS] Test 29: {dbReopened.BackendEngine} durable WAL persistence ({dbSize / 1024}KB) verified.");
+        }
+        passed++;
+    }
+    finally
+    {
+        if (Directory.Exists(tempSqlDir)) Directory.Delete(tempSqlDir, recursive: true);
+    }
+}
+
+// Test 30: Phase 7 — SPC Process Capability Engine (Cp / Cpk / Ppk) Mathematical Accuracy Verification
+{
+    var tightSamples = Enumerable.Range(1, 30)
+        .Select(i => new CycleSpcSample(i, DateTime.UtcNow, "Eq", "R", i, 1800, (i % 2 == 0 ? 1 : -1) * 0.015, 0, 0, 38, -82, 28, 0.12, "OK"))
+        .ToList();
+    var capableReport = SpcCapabilityCalculator.AnalyzeParameter(tightSamples, "vision_dx");
+    Assert(capableReport.Cp >= 1.67 && capableReport.Cpk >= 1.67 && capableReport.CapabilityGrade.Contains("World-Class", StringComparison.Ordinal),
+        $"Expected World-Class Cpk >= 1.67, got Cp={capableReport.Cp}, Cpk={capableReport.Cpk}.");
+
+    var wideSamples = Enumerable.Range(1, 30)
+        .Select(i => new CycleSpcSample(i, DateTime.UtcNow, "Eq", "R", i, 1800, (i % 2 == 0 ? 1 : -1) * 0.110, 0, 0, 38, -82, 28, 0.12, "OK"))
+        .ToList();
+    var poorReport = SpcCapabilityCalculator.AnalyzeParameter(wideSamples, "vision_dx");
+    Assert(poorReport.Cpk < 1.0, $"Expected Incapable Cpk < 1.0 on noisy process, got Cpk={poorReport.Cpk}.");
+
+    Console.WriteLine($"[PASS] Test 30: SPC Capability Engine (Capable Cpk={capableReport.Cpk:F2} vs Incapable Cpk={poorReport.Cpk:F2}) verified.");
+    passed++;
+}
+
+// Test 31: Phase 7 — Western Electric / Nelson Control Chart Rules (6-Point Monotonic Drift & OOS) Verification
+{
+    var driftSamples = new List<CycleSpcSample>();
+    for (var i = 1; i <= 10; i++)
+    {
+        // Monotonically increasing drift from 0.010 -> 0.165 (violates Nelson Rule 3 & USL=0.150)
+        var dx = 0.010 + i * 0.016;
+        driftSamples.Add(new CycleSpcSample(i, DateTime.UtcNow, "Eq", "R", i, 1800, dx, 0, 0, 38, -82, 28, 0.12, "OK"));
+    }
+
+    var spcDrift = SpcCapabilityCalculator.AnalyzeParameter(driftSamples, "vision_dx");
+    Assert(spcDrift.Violations.Any(v => v.RuleCode == "NELSON_R3_6DRIFT") &&
+           spcDrift.Violations.Any(v => v.RuleCode == "SPEC_OOS"),
+        "Expected both NELSON_R3_6DRIFT (6-point monotonic trend) and SPEC_OOS violations.");
+    Console.WriteLine($"[PASS] Test 31: Nelson Out-of-Control Rules ({spcDrift.Violations.Count} rule violations detected) verified.");
+    passed++;
+}
+
+// Test 32: Phase 7 — FDC EWMA & Z-Score Servo Torque Overload Detection Verification
+{
+    var fdc = new FdcAnalyticsService("FdcTest_Eq", storageRoot: null);
+    var healthyScore = fdc.GetHealthSnapshot().OverallHealthScore;
+    fdc.InjectServoTorqueOverload = true;
+
+    IReadOnlyList<FdcAnomalyRecord> lastAnoms = [];
+    for (var i = 0; i < 4; i++)
+    {
+        (_, lastAnoms) = fdc.RecordCompletedCycle("FdcTest_Eq", "RCP", i + 1, 1850, 0.01, 0.0, 0.0, 38.0, -82.0);
+    }
+
+    var degraded = fdc.GetHealthSnapshot();
+    Assert(healthyScore >= 90.0 && degraded.OverallHealthScore < 75.0 && lastAnoms.Any(a => a.ParameterName == "ServoTorquePct" && a.Severity == "Critical"),
+        $"Expected Critical ServoTorquePct FDC anomaly & health drop ({healthyScore}% -> {degraded.OverallHealthScore}%).");
+    Console.WriteLine($"[PASS] Test 32: FDC EWMA/Z-Score Torque Overload (Health {healthyScore:F1}% -> {degraded.OverallHealthScore:F1}%) verified.");
+    fdc.Historian.Dispose();
+    passed++;
+}
+
+// Test 33: Phase 7 — FDC Bearing Vibration Drift -> Predictive Alarm #4001 & SECS/GEM S5F1 Report Verification
+{
+    using var bus = NativeRustProcessImageBus.CreatePreferred();
+    using var ctrl = new EquipmentController(project, bus);
+    ctrl.SendPackMlCommand(PackMlCommand.Reset);
+    ctrl.Analytics.InjectBearingVibrationDrift = true;
+    ctrl.SendPackMlCommand(PackMlCommand.Start);
+
+    for (var i = 0; i < 650 && ctrl.ProductionCount < 1; i++)
+    {
+        ctrl.StepCycle(10.0);
+    }
+
+    Assert(ctrl.Context.Alarms.ActiveAlarms.Any(a => a.Code == 4001),
+        "Expected Predictive Maintenance Warning Alarm #4001 (ALM_FDC_PREDICTIVE_DRIFT) to be raised.");
+    Assert(ctrl.Drivers.GetSecsGemTraces().Any(t => t.StreamFunction == "S5F1" && t.SmlText.Contains("4001", StringComparison.Ordinal)),
+        "Expected SECS/GEM S5F1 Alarm Report for #4001 to be transmitted to MES host.");
+    Console.WriteLine("[PASS] Test 33: FDC Bearing Vibration Drift -> Predictive Alarm #4001 & SECS/GEM S5F1 verified.");
+    passed++;
+}
+
+// Test 34: Phase 7 — Full Lot Completion -> SQLite Historian (cycle_spc_samples + lot_summaries) & CSV Export Verification
+{
+    var tempLotDir = Path.Combine(Path.GetTempPath(), $"fb_lot_sql_{Guid.NewGuid():N}");
+    try
+    {
+        using var bus = NativeRustProcessImageBus.CreatePreferred();
+        using var ctrl = new EquipmentController(project, bus, tempLotDir);
+        ctrl.SendPackMlCommand(PackMlCommand.Reset);
+        ctrl.SendPackMlCommand(PackMlCommand.Start);
+
+        for (var i = 0; i < 3200 && ctrl.PackMl.CurrentState == PackMlState.Execute; i++)
+        {
+            ctrl.StepCycle(10.0);
+        }
+
+        Assert(ctrl.PackMl.CurrentState == PackMlState.Complete && ctrl.ProductionCount == 5,
+            $"Expected 5-pc Lot Complete, got {ctrl.PackMl.CurrentState} ({ctrl.ProductionCount}).");
+
+        var (spcRows, lotRows, _, _) = ctrl.Analytics.Historian.GetStorageDiagnostics();
+        var lots = ctrl.Analytics.Historian.QueryRecentLots(project.Equipment.Id, 5);
+        var csv = ctrl.Analytics.Historian.ExportSpcSamplesCsv(project.Equipment.Id, 100);
+
+        Assert(spcRows >= 29 && lotRows == 1 && lots[0].CompletedQty == 5 && csv.Contains("ServoTorquePct", StringComparison.Ordinal),
+            $"Expected >=29 SPC rows & 1 Lot summary row in SQLite, got spc={spcRows}, lot={lotRows}.");
+        Console.WriteLine($"[PASS] Test 34: End-to-End Lot SQLite Historian ({spcRows} SPC rows, {lotRows} Lot summary, Cpk={lots[0].VisionCpk:F2}) verified.");
+        passed++;
+    }
+    finally
+    {
+        if (Directory.Exists(tempLotDir)) Directory.Delete(tempLotDir, recursive: true);
+    }
+}
+
+Console.WriteLine($"\nALL {passed}/34 FACTORYBUILDER v1.3 VERIFICATION TESTS PASSED SUCCESSFULLY.");
 
 static string? FindRepoRoot(string startDir)
 {

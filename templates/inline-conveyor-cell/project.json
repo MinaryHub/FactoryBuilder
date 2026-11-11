@@ -379,6 +379,16 @@
         "Retry",
         "Abort"
       ]
+    },
+    {
+      "code": 4001,
+      "name": "ALM_FDC_PREDICTIVE_DRIFT",
+      "severity": "Warning",
+      "message": "FDC 예지보전 이상 감지: 스태킹 로봇 토크 또는 진동 이상 징후 포착.",
+      "causeHint": "로봇 감속기 및 그리퍼 기구부 체결 점검",
+      "recoveryOptions": [
+        "Retry"
+      ]
     }
   ],
   "recipes": [

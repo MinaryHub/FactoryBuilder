@@ -30,9 +30,11 @@
     await loadProject();
     await loadSnapshots();
     await loadVisionState();
+    await pollAnalyticsIfActive(true);
     await refreshCodegen();
     connectWebSocket();
     setInterval(pollOscilloscopeIfActive, 180);
+    setInterval(pollAnalyticsIfActive, 1200);
   }
 
   function markDirty(flag = true) {
@@ -53,6 +55,8 @@
         document.querySelectorAll('.tab-panel').forEach(p => p.classList.remove('active'));
         btn.classList.add('active');
         document.getElementById(btn.dataset.tab).classList.add('active');
+        if (btn.dataset.tab === 'tab-spc') pollAnalyticsIfActive(true);
+        if (btn.dataset.tab === 'tab-scope') pollOscilloscopeIfActive(true);
       });
     });
 
@@ -140,6 +144,13 @@
     document.getElementById('btnAddCalPoint')?.addEventListener('click', addCalibrationPointRow);
     document.getElementById('btnSolveCalibration')?.addEventListener('click', solveAndSaveCalibration);
     document.getElementById('btnResetCalibration')?.addEventListener('click', resetCalibrationToFactory);
+
+    // Tab 9 SQLite Historian, SPC & FDC Controls
+    document.getElementById('spcParamSelect')?.addEventListener('change', () => pollAnalyticsIfActive(true));
+    document.getElementById('btnFdcNormalBatch')?.addEventListener('click', () => triggerFdcSimulation('normal_batch'));
+    document.getElementById('btnFdcInjectTorque')?.addEventListener('click', () => triggerFdcSimulation('torque_overload'));
+    document.getElementById('btnFdcInjectVib')?.addEventListener('click', () => triggerFdcSimulation('vibration_drift'));
+    document.getElementById('btnFdcClearFaults')?.addEventListener('click', () => triggerFdcSimulation('clear_faults'));
 
     // Tab 7 100Hz Oscilloscope Controls
     document.getElementById('scopeFreezeBtn')?.addEventListener('click', async () => {
@@ -1429,6 +1440,210 @@
       renderCalibrationEditor(res.calibration);
       showToast('기본 4-Point 텔레센트릭 캘리브레이션 행렬로 초기화되었습니다.', true);
     }
+  }
+
+  // --- Tab 9: SQLite Historian, SPC (Cp/Cpk/Ppk) & FDC Predictive Maintenance ---
+  async function pollAnalyticsIfActive(force = false) {
+    const tab = document.getElementById('tab-spc');
+    if (!force && (!tab || !tab.classList.contains('active'))) return;
+    try {
+      const param = document.getElementById('spcParamSelect')?.value || 'vision_dx';
+      const resp = await fetch(`/api/analytics/dashboard?param=${encodeURIComponent(param)}&window=60`);
+      const data = await resp.json();
+      renderAnalyticsDashboard(data);
+    } catch {
+      // Ignore transient errors
+    }
+  }
+
+  async function triggerFdcSimulation(mode) {
+    const res = await postJson('/api/analytics/fdc-simulate', { mode });
+    if (res.accepted) {
+      await pollAnalyticsIfActive(true);
+      showToast(`FDC 시뮬레이션 실행 완료: ${mode}`, mode === 'clear_faults' || mode === 'normal_batch');
+    } else {
+      alert(res.message || 'FDC 시뮬레이션 실패');
+    }
+  }
+
+  function renderAnalyticsDashboard(data) {
+    if (!data) return;
+    const dbBadge = document.getElementById('sqliteDbBadge');
+    if (dbBadge) {
+      dbBadge.textContent = `${data.engine} | DB 크기: ${data.dbSizeKb} KB | 누적 샘플: ${data.totalSpcRows}건 · Lot: ${data.totalLotRows}건 · FDC 알람: ${data.totalFdcRows}건`;
+    }
+
+    const spc = data.spc;
+    if (spc) {
+      const cpkColor = spc.cpk >= 1.67 ? '#4ade80' : (spc.cpk >= 1.33 ? '#38bdf8' : (spc.cpk >= 1.0 ? '#fbbf24' : '#f87171'));
+      const kpiBox = document.getElementById('spcKpiCards');
+      if (kpiBox) {
+        kpiBox.innerHTML = `
+          <div class="axis-mini"><div class="axis-mini-top"><span>공정능력 Cp / Cpk</span></div><div class="axis-mini-pos" style="color:${cpkColor}">${spc.cp.toFixed(2)} / ${spc.cpk.toFixed(2)}</div></div>
+          <div class="axis-mini"><div class="axis-mini-top"><span>장기 성능 Ppk</span></div><div class="axis-mini-pos">${spc.ppk.toFixed(2)}</div></div>
+          <div class="axis-mini"><div class="axis-mini-top"><span>평균 μ / 군내 σ</span></div><div class="axis-mini-pos">${spc.mean} / ${spc.stdDevWithin} ${escapeHtml(spc.unit)}</div></div>
+          <div class="axis-mini"><div class="axis-mini-top"><span>판정 등급 (${spc.sampleCount}점)</span></div><div class="axis-mini-pos" style="font-size:11.5px;color:${cpkColor}">${escapeHtml(spc.capabilityGrade)}</div></div>
+        `;
+      }
+
+      drawSpcControlChart(spc);
+
+      const nelsonBox = document.getElementById('spcNelsonBox');
+      if (nelsonBox) {
+        if (!spc.violations?.length) {
+          nelsonBox.className = 'validation-box valid';
+          nelsonBox.style.borderColor = '#22c55e';
+          nelsonBox.innerHTML = `✅ <strong>통계적 관리 상태 (In-Control)</strong> — 최근 ${spc.sampleCount}개 샘플에서 Nelson / Western Electric 이상 규칙 위반 0건`;
+        } else {
+          const latestV = spc.violations[spc.violations.length - 1];
+          nelsonBox.className = 'validation-box';
+          nelsonBox.style.borderColor = '#f85149';
+          nelsonBox.innerHTML = `⚠️ <strong>Nelson 관리도 이상 감지 (${spc.violations.length}건)</strong> — 최근: [${escapeHtml(latestV.ruleCode)}] 샘플 #${latestV.sampleIndex + 1} (${latestV.value} ${escapeHtml(spc.unit)}) ${escapeHtml(latestV.description)}`;
+        }
+      }
+    }
+
+    if (data.health) {
+      const h = data.health;
+      const hb = document.getElementById('fdcHealthBadge');
+      if (hb) {
+        hb.textContent = `HEALTH ${h.overallHealthScore.toFixed(1)}% — ${h.healthGrade}`;
+        hb.className = `mono ${h.overallHealthScore >= 80 ? 'badge-ok' : 'badge-err'}`;
+      }
+
+      const chBox = document.getElementById('fdcChannelsContainer');
+      if (chBox) {
+        chBox.innerHTML = (h.channels || []).map(ch => {
+          const az = Math.abs(ch.zScore);
+          const barPct = Math.min(100, Math.round((az / 6.0) * 100));
+          const col = ch.status === 'CRITICAL' ? '#f85149' : (ch.status === 'WARNING' ? '#f59e0b' : '#22c55e');
+          return `
+            <div class="axis-mini" style="padding:8px 10px;">
+              <div style="display:flex;justify-content:space-between;align-items:center;font-size:12px;">
+                <span><strong>${escapeHtml(ch.parameterName)}</strong> <span style="color:#94a3b8;">(기준 ${ch.baselineMean}±${ch.baselineSigma} ${escapeHtml(ch.unit)})</span></span>
+                <span class="mono" style="color:${col};font-weight:700;">현재 ${ch.latestValue} | EWMA ${ch.ewmaValue} | Z=${ch.zScore >= 0 ? '+' : ''}${ch.zScore.toFixed(2)}σ [${ch.status}]</span>
+              </div>
+              <div style="width:100%;height:7px;background:#1e293b;border-radius:4px;margin-top:5px;overflow:hidden;">
+                <div style="width:${Math.max(4, barPct)}%;height:100%;background:${col};"></div>
+              </div>
+            </div>
+          `;
+        }).join('');
+      }
+    }
+
+    const lotBody = document.querySelector('#sqliteLotsTable tbody');
+    if (lotBody) {
+      const lots = data.lots || [];
+      lotBody.innerHTML = lots.length
+        ? lots.map(l => {
+            const ts = new Date(l.timestampUtc).toLocaleTimeString('ko-KR', { hour12: false });
+            return `<tr>
+              <td class="mono">#${l.id}</td>
+              <td class="mono">${ts}</td>
+              <td class="mono">${escapeHtml(l.recipeId)}</td>
+              <td class="mono">${l.completedQty}/${l.targetQty} pcs</td>
+              <td class="mono">${l.avgTactMs.toFixed(1)} ms</td>
+              <td class="mono" style="color:#4ade80;">${l.estimatedUph.toFixed(0)}</td>
+              <td class="mono">${l.visionCpk.toFixed(2)}</td>
+              <td class="mono">${l.fdcHealthScore.toFixed(1)}%</td>
+            </tr>`;
+          }).join('')
+        : '<tr><td colspan="8" style="color:#94a3b8;text-align:center;">자동운전(START)으로 Lot 완주 시 SQLite lot_summaries 테이블에 자동 기록됩니다.</td></tr>';
+    }
+
+    const anomBody = document.querySelector('#fdcAnomaliesTable tbody');
+    if (anomBody) {
+      const anoms = data.anomalies || [];
+      anomBody.innerHTML = anoms.length
+        ? anoms.map(a => {
+            const ts = new Date(a.timestampUtc).toLocaleTimeString('ko-KR', { hour12: false });
+            const cls = a.severity === 'Critical' ? 'verdict-fail' : 'verdict-pass';
+            return `<tr>
+              <td class="mono">${ts}</td>
+              <td><span class="verdict-pill ${cls}">${escapeHtml(a.parameterName)}</span></td>
+              <td class="mono">${a.observedValue} (${a.ewmaValue})</td>
+              <td class="mono" style="color:#fca5a5;">${a.zScore >= 0 ? '+' : ''}${a.zScore}σ</td>
+              <td style="font-size:11.5px;">${escapeHtml(a.diagnosis)}</td>
+            </tr>`;
+          }).join('')
+        : '<tr><td colspan="5" style="color:#94a3b8;text-align:center;">감지된 FDC 이상 징후 없음 (설비 정상)</td></tr>';
+    }
+  }
+
+  function drawSpcControlChart(spc) {
+    const canvas = document.getElementById('spcChartCanvas');
+    if (!canvas) return;
+    const dpr = window.devicePixelRatio || 1;
+    const rect = canvas.getBoundingClientRect();
+    const w = Math.max(340, Math.floor(rect.width));
+    const h = Math.max(210, Math.floor(rect.height));
+    if (canvas.width !== Math.floor(w * dpr) || canvas.height !== Math.floor(h * dpr)) {
+      canvas.width = Math.floor(w * dpr);
+      canvas.height = Math.floor(h * dpr);
+    }
+
+    const ctx = canvas.getContext('2d');
+    ctx.save();
+    ctx.scale(dpr, dpr);
+    ctx.fillStyle = '#060a12';
+    ctx.fillRect(0, 0, w, h);
+
+    const vals = spc.seriesValues || [];
+    const allBounds = [...vals, spc.usl, spc.lsl, spc.ucl, spc.lcl];
+    const rawMin = Math.min(...allBounds);
+    const rawMax = Math.max(...allBounds);
+    const pad = Math.max(1e-5, (rawMax - rawMin) * 0.12);
+    const minY = rawMin - pad;
+    const maxY = rawMax + pad;
+
+    const mapY = v => h - 22 - ((v - minY) / Math.max(1e-6, maxY - minY)) * (h - 44);
+
+    const drawHoriz = (val, color, label, dashed = true) => {
+      const py = mapY(val);
+      ctx.strokeStyle = color;
+      ctx.lineWidth = 1.2;
+      ctx.setLineDash(dashed ? [5, 4] : []);
+      ctx.beginPath();
+      ctx.moveTo(42, py);
+      ctx.lineTo(w - 14, py);
+      ctx.stroke();
+      ctx.setLineDash([]);
+      ctx.fillStyle = color;
+      ctx.font = '10.5px Consolas, monospace';
+      ctx.fillText(`${label}: ${val}`, 46, Math.max(11, py - 4));
+    };
+
+    drawHoriz(spc.usl, '#ef4444', 'USL', true);
+    drawHoriz(spc.ucl, '#f59e0b', 'UCL(+3σ)', true);
+    drawHoriz(spc.mean, '#22c55e', 'CL(μ)', false);
+    drawHoriz(spc.lcl, '#f59e0b', 'LCL(-3σ)', true);
+    drawHoriz(spc.lsl, '#ef4444', 'LSL', true);
+
+    if (vals.length >= 2) {
+      ctx.strokeStyle = '#38bdf8';
+      ctx.lineWidth = 2.0;
+      ctx.beginPath();
+      vals.forEach((v, idx) => {
+        const px = 42 + (idx / (vals.length - 1)) * (w - 64);
+        const py = mapY(v);
+        if (idx === 0) ctx.moveTo(px, py);
+        else ctx.lineTo(px, py);
+      });
+      ctx.stroke();
+
+      vals.forEach((v, idx) => {
+        const px = 42 + (idx / (vals.length - 1)) * (w - 64);
+        const py = mapY(v);
+        const ooc = v > spc.ucl || v < spc.lcl || v > spc.usl || v < spc.lsl;
+        ctx.fillStyle = ooc ? '#ef4444' : '#e0f2fe';
+        ctx.beginPath();
+        ctx.arc(px, py, ooc ? 4.2 : 2.6, 0, Math.PI * 2);
+        ctx.fill();
+      });
+    }
+
+    ctx.restore();
   }
 
   // --- Tab 7: 100Hz Digital Storage Oscilloscope & Tact-Time Bottleneck Profiler ---

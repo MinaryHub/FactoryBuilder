@@ -3,7 +3,7 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>FactoryBuilder Studio v1.2 — Hardware SDK, Vision Align &amp; 3D Twin</title>
+  <title>FactoryBuilder Studio v1.3 — SQLite Historian, SPC Cpk/FDC, Vision &amp; HW-SDK</title>
   <link rel="stylesheet" href="/styles.css" />
 </head>
 <body>
@@ -11,7 +11,7 @@
     <div class="brand-block">
       <div class="brand-logo">FB</div>
       <div>
-        <div class="brand-title">FactoryBuilder Studio <span class="version-tag">v1.2.0 HW-SDK &amp; Vision</span></div>
+        <div class="brand-title">FactoryBuilder Studio <span class="version-tag">v1.3.0 SPC/FDC &amp; SQLite</span></div>
         <div class="brand-sub" id="equipTitle">Loading Equipment Project...</div>
       </div>
     </div>
@@ -69,9 +69,10 @@
     <button class="tab-btn" data-tab="tab-codegen">3. C# 코드생성 &amp; 버전 Diff</button>
     <button class="tab-btn" data-tab="tab-drivers">4. 하드웨어 SDK · EtherCAT · GEM</button>
     <button class="tab-btn" data-tab="tab-logs">5. 영구 감사(Audit) 이력</button>
-    <button class="tab-btn" data-tab="tab-fat">6. FAT 자동 검증</button>
-    <button class="tab-btn" data-tab="tab-scope">7. 오실로스코프 &amp; 택트</button>
-    <button class="tab-btn" data-tab="tab-vision">8. 비전 얼라인 &amp; 캘리브레이션</button>
+    <button class="tab-btn" data-tab="tab-fat">6. FAT 검증</button>
+    <button class="tab-btn" data-tab="tab-scope">7. 오실로스코프</button>
+    <button class="tab-btn" data-tab="tab-vision">8. 비전 &amp; 캘리브레이션</button>
+    <button class="tab-btn" data-tab="tab-spc">9. SQLite · SPC/FDC 분석</button>
     <div class="tabbar-right">
       <span id="dirtyIndicator" class="dirty-badge hidden">● 미저장 변경사항 있음</span>
       <span id="wsStatusDot" class="ws-dot offline"></span>
@@ -477,6 +478,81 @@
                   <th>모션 Stage Y (mm)</th>
                   <th>삭제</th>
                 </tr>
+              </thead>
+              <tbody></tbody>
+            </table>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <!-- TAB 9: Native SQLite Historian, Statistical Process Control (Cp/Cpk) & FDC Predictive Maintenance -->
+    <section id="tab-spc" class="tab-panel">
+      <div class="split-grid">
+        <div class="card">
+          <div class="card-header">
+            <div>
+              <h2>SPC 공정 능력 분석 ($C_p / C_{pk} / P_{pk}$) &amp; X-bar 관리도 (USL · UCL · CL · LCL · LSL)</h2>
+              <span class="subtext" id="sqliteDbBadge">SQLite WAL Historian 연결 중...</span>
+            </div>
+            <div style="display:flex;gap:6px;flex-wrap:wrap;">
+              <select id="spcParamSelect" class="recipe-select">
+                <option value="vision_dx">비전 정렬 오차 ΔX (mm)</option>
+                <option value="vacuum_kpa">노즐 피크 진공압 (kPa)</option>
+                <option value="servo_torque">서보 피크 부하 토크 (%)</option>
+                <option value="vibration_g">본드헤드 진동 가속도 (g)</option>
+                <option value="cycle_tact">유닛 사이클 택트타임 (ms)</option>
+              </select>
+              <a class="btn btn-sm btn-reset" href="/api/analytics/spc/export.csv" download style="text-decoration:none;">SQLite CSV 추출</a>
+            </div>
+          </div>
+
+          <div class="axis-bars" id="spcKpiCards" style="margin-bottom:8px;"></div>
+          <canvas id="spcChartCanvas" style="width:100%;height:265px;background:#060a12;border:1px solid #28344e;border-radius:6px;"></canvas>
+          <div id="spcNelsonBox" class="validation-box valid" style="margin-top:8px;margin-bottom:10px;">Nelson 관리도 규칙 판정 대기 중...</div>
+
+          <div class="card-header">
+            <div>
+              <h2>장기 Lot 생산 완료 이력 (`lot_summaries` SQLite 테이블)</h2>
+            </div>
+          </div>
+          <div class="audit-scroll" style="max-height:160px;">
+            <table class="data-table" id="sqliteLotsTable">
+              <thead>
+                <tr><th>Lot #</th><th>완료 시각</th><th>레시피</th><th>수량</th><th>평균 Tact</th><th>UPH</th><th>Vision Cpk</th><th>설비 건강도</th></tr>
+              </thead>
+              <tbody></tbody>
+            </table>
+          </div>
+        </div>
+
+        <div class="card">
+          <div class="card-header">
+            <div>
+              <h2>FDC 실시간 예지보전 (EWMA · Z-Score · 설비 건강도)</h2>
+              <span class="subtext">토크·진동·진공도 드리프트 감시 및 열화 시뮬레이션 검증</span>
+            </div>
+            <span class="badge-ok mono" id="fdcHealthBadge">HEALTH 100.0%</span>
+          </div>
+
+          <div style="display:flex;flex-wrap:wrap;gap:6px;margin-bottom:10px;">
+            <button class="btn btn-sm btn-start" id="btnFdcNormalBatch">⚙️ 정상 샘플 6회 적재</button>
+            <button class="btn btn-sm btn-hold" id="btnFdcInjectTorque">🔥 서보 토크 과부하 드리프트 주입</button>
+            <button class="btn btn-sm btn-abort" id="btnFdcInjectVib">📳 베어링 마모 진동 이상 주입</button>
+            <button class="btn btn-sm btn-clear" id="btnFdcClearFaults">✅ 기구 정비 복구 (정상화)</button>
+          </div>
+
+          <div id="fdcChannelsContainer" style="display:flex;flex-direction:column;gap:8px;margin-bottom:12px;"></div>
+
+          <div class="card-header">
+            <div>
+              <h2>FDC 이상 감지 &amp; 예지보전 알람 원장 (`fdc_anomaly_events` SQLite 테이블)</h2>
+            </div>
+          </div>
+          <div class="audit-scroll" style="max-height:255px;">
+            <table class="data-table" id="fdcAnomaliesTable">
+              <thead>
+                <tr><th>시각</th><th>파라미터</th><th>관측값 (EWMA)</th><th>Z-Score</th><th>진단 소견</th></tr>
               </thead>
               <tbody></tbody>
             </table>

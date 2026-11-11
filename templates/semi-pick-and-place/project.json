@@ -458,6 +458,16 @@
         "Retry",
         "Abort"
       ]
+    },
+    {
+      "code": 4001,
+      "name": "ALM_FDC_PREDICTIVE_DRIFT",
+      "severity": "Warning",
+      "message": "FDC 예지보전 이상 감지: 서보 부하 토크 또는 본드헤드 진동 드리프트 임계치 초과.",
+      "causeHint": "볼스크류 윤활 상태, 리니어 가이드 마찰 및 베어링 체결 상태를 점검하십시오.",
+      "recoveryOptions": [
+        "Retry"
+      ]
     }
   ],
   "recipes": [

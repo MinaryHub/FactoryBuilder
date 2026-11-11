@@ -2,6 +2,7 @@ using System.Net.WebSockets;
 using System.Text;
 using System.Text.Json;
 using FactoryBuilder.Codegen;
+using FactoryBuilder.Core.Analytics;
 using FactoryBuilder.Core.Hal;
 using FactoryBuilder.Core.Management;
 using FactoryBuilder.Core.Models;
@@ -156,6 +157,7 @@ object BuildTelemetrySnapshot()
             pass = controller.Vision.PassCount,
             ng = controller.Vision.NgCount
         },
+        fdcHealth = controller.Analytics.GetHealthSnapshot(),
         faults = controller.Simulator.Faults,
         activeAlarms = ctx.Alarms.ActiveAlarms,
         recentLogs = controller.RecentLogs.Take(35),
@@ -419,6 +421,96 @@ app.MapPost("/api/vision/calibrate/reset", (HttpRequest req) =>
     return Results.Json(new { accepted = true, calibration = solved }, EquipmentProject.JsonOptions);
 });
 
+app.MapGet("/api/analytics/dashboard", (string? param, int? window) =>
+{
+    var eqId = controller.Context.Project.Equipment.Id;
+    var win = Math.Clamp(window ?? 60, 10, 250);
+    var samples = controller.Analytics.Historian.QueryRecentSpcSamples(eqId, win);
+    var spc = SpcCapabilityCalculator.AnalyzeParameter(samples, param ?? "vision_dx");
+    var lots = controller.Analytics.Historian.QueryRecentLots(eqId, 20);
+    var anomalies = controller.Analytics.Historian.QueryRecentAnomalies(eqId, 25);
+    var (totalSpc, totalLots, totalFdc, dbBytes) = controller.Analytics.Historian.GetStorageDiagnostics();
+
+    return Results.Json(new
+    {
+        engine = controller.Analytics.Historian.BackendEngine,
+        dbSizeKb = Math.Round(dbBytes / 1024.0, 1),
+        totalSpcRows = totalSpc,
+        totalLotRows = totalLots,
+        totalFdcRows = totalFdc,
+        spc,
+        health = controller.Analytics.GetHealthSnapshot(),
+        lots,
+        anomalies
+    }, EquipmentProject.JsonOptions);
+});
+
+app.MapPost("/api/analytics/fdc-simulate", (HttpRequest req, FdcSimulateDto dto) =>
+{
+    if (CheckRoleGuard(req, UserRole.Engineer, "FdcSimulate") is { } denied) return denied;
+    var eqId = controller.Context.Project.Equipment.Id;
+    var rcpId = controller.Context.Recipes.ActiveRecipe.Id;
+
+    switch (dto.Mode)
+    {
+        case "torque_overload":
+            controller.Analytics.InjectServoTorqueOverload = true;
+            for (var i = 0; i < 4; i++)
+            {
+                var (_, anoms) = controller.Analytics.RecordCompletedCycle(eqId, rcpId, 100 + i, 1890.0 + i * 25, 0.014, -0.008, 0.05, 38.0, -81.5);
+                foreach (var a in anoms.Where(x => x.Severity == "Critical"))
+                {
+                    controller.Context.Alarms.Raise(4001, $"FDC.{a.ParameterName}", $"{a.ParameterName}={a.ObservedValue} (Z={a.ZScore:F1})");
+                }
+            }
+            controller.AuditStore.Append("FdcInject", "ServoTorqueOverload", "Injected servo motor ball-screw friction / torque overload drift.");
+            break;
+
+        case "vibration_drift":
+            controller.Analytics.InjectBearingVibrationDrift = true;
+            for (var i = 0; i < 4; i++)
+            {
+                var (_, anoms) = controller.Analytics.RecordCompletedCycle(eqId, rcpId, 200 + i, 1860.0, 0.042 + i * 0.015, 0.012, 0.14, 38.0, -80.8);
+                foreach (var a in anoms.Where(x => x.Severity == "Critical"))
+                {
+                    controller.Context.Alarms.Raise(4001, $"FDC.{a.ParameterName}", $"{a.ParameterName}={a.ObservedValue} (Z={a.ZScore:F1})");
+                }
+            }
+            controller.AuditStore.Append("FdcInject", "BearingVibrationDrift", "Injected BondHead bearing wear / high-frequency vibration drift.");
+            break;
+
+        case "clear_faults":
+            controller.Analytics.InjectServoTorqueOverload = false;
+            controller.Analytics.InjectBearingVibrationDrift = false;
+            controller.Context.Alarms.AcknowledgeOne(4001);
+            for (var i = 0; i < 4; i++)
+            {
+                controller.Analytics.RecordCompletedCycle(eqId, rcpId, 300 + i, 1815.0, 0.005 * (i % 2 == 0 ? 1 : -1), 0.002, 0.01, 38.0, -82.3);
+            }
+            controller.AuditStore.Append("FdcRecovered", eqId, "Cleared FDC degradation flags and restored nominal baseline.");
+            break;
+
+        default: // "normal_batch"
+            var rng = new Random();
+            for (var i = 0; i < 6; i++)
+            {
+                var dx = (rng.NextDouble() - 0.5) * 0.036;
+                var vac = -82.2 + (rng.NextDouble() - 0.5) * 2.4;
+                controller.Analytics.RecordCompletedCycle(eqId, rcpId, 400 + i, 1810.0 + rng.Next(-25, 25), dx, 0.003, 0.02, 38.0, vac);
+            }
+            break;
+    }
+
+    return Results.Json(new { accepted = true, health = controller.Analytics.GetHealthSnapshot() }, EquipmentProject.JsonOptions);
+});
+
+app.MapGet("/api/analytics/spc/export.csv", () =>
+{
+    var eqId = controller.Context.Project.Equipment.Id;
+    var csv = controller.Analytics.Historian.ExportSpcSamplesCsv(eqId, 500);
+    return Results.File(Encoding.UTF8.GetBytes(csv), "text/csv; charset=utf-8", $"spc_historian_{eqId}.csv");
+});
+
 app.MapGet("/api/trace/oscilloscope", (int? samples) =>
 {
     return Results.Json(new
@@ -650,3 +742,4 @@ public sealed record VisionTriggerDto(
     bool OccludeFiducial = false,
     bool ArchiveAlways = false);
 public sealed record VisionCalibrateDto(List<CalibrationPointPair> Points);
+public sealed record FdcSimulateDto(string Mode);
