@@ -677,6 +677,372 @@ body {
   cursor: pointer;
 }
 
+/* =========================================================================
+   Multi-Unit Swimlane Drag & Drop Wiring + Eye-Level Side Node Inspector
+   ========================================================================= */
+.twin-tab-grid {
+  grid-template-columns: 1.82fr 0.88fr;
+}
+
+@media (max-width: 1460px) {
+  .twin-tab-grid {
+    grid-template-columns: 1fr;
+    height: auto;
+  }
+}
+
+.fsm-panel {
+  min-height: 0;
+  overflow: hidden;
+}
+
+.fsm-workbench {
+  flex: 1;
+  min-height: 520px;
+  display: flex;
+  gap: 10px;
+  overflow: hidden;
+}
+
+.fsm-canvas-wrap {
+  position: relative;
+  flex: 1;
+  min-width: 0;
+  height: 100%;
+}
+
+.fsm-canvas-hint {
+  position: absolute;
+  top: 8px;
+  left: 10px;
+  right: 10px;
+  z-index: 4;
+  pointer-events: none;
+  background: rgba(11, 17, 30, 0.84);
+  border: 1px solid rgba(56, 189, 248, 0.25);
+  border-radius: 6px;
+  padding: 5px 10px;
+  font-size: 11px;
+  color: #cbd5e1;
+  backdrop-filter: blur(4px);
+}
+.fsm-canvas-hint strong {
+  color: #7dd3fc;
+}
+
+/* Unit Strip Drag & Drop Handles */
+.unit-pill {
+  position: relative;
+  padding-right: 32px;
+  transition: border-color 0.14s, box-shadow 0.14s, transform 0.12s;
+}
+.unit-pill.drop-target {
+  border-color: #c084fc !important;
+  background: rgba(168, 85, 247, 0.22) !important;
+  box-shadow: 0 0 12px rgba(192, 132, 252, 0.55);
+  transform: translateY(-1px);
+}
+.unit-drag-port {
+  position: absolute;
+  right: 6px;
+  top: 50%;
+  transform: translateY(-50%);
+  width: 20px;
+  height: 20px;
+  border-radius: 50%;
+  background: rgba(168, 85, 247, 0.22);
+  border: 1px solid #a855f7;
+  color: #e9d5ff;
+  font-size: 10.5px;
+  display: grid;
+  place-items: center;
+  cursor: crosshair;
+  user-select: none;
+}
+.unit-drag-port:hover {
+  background: #9333ea;
+  color: #fff;
+  box-shadow: 0 0 8px #a855f7;
+}
+
+/* Multi-Unit Swimlane Containers & Node Connector Ports in SVG */
+.unit-lane-box {
+  fill: rgba(15, 23, 42, 0.56);
+  stroke: #263654;
+  stroke-width: 1.5;
+  rx: 10;
+}
+.unit-lane-box.selected-lane {
+  stroke: rgba(56, 189, 248, 0.65);
+  stroke-width: 2;
+  fill: rgba(17, 29, 53, 0.62);
+}
+.unit-lane-box.drop-lane {
+  stroke: #c084fc;
+  stroke-width: 2.5;
+  stroke-dasharray: 6, 4;
+  fill: rgba(88, 28, 135, 0.16);
+}
+.unit-lane-header {
+  fill: #131d31;
+  stroke: #2b3d5e;
+  stroke-width: 1;
+  rx: 8;
+  cursor: pointer;
+}
+.unit-lane-title {
+  fill: #e2e8f0;
+  font-size: 12.5px;
+  font-weight: 700;
+  pointer-events: none;
+}
+.unit-lane-sub {
+  fill: #7dd3fc;
+  font-size: 10.5px;
+  font-family: var(--font-mono);
+  pointer-events: none;
+}
+
+.node-port-in {
+  fill: #0f172a;
+  stroke: #64748b;
+  stroke-width: 1.8;
+}
+.node-port-out-wrap {
+  cursor: crosshair;
+}
+.node-port-out {
+  fill: #1e1b4b;
+  stroke: #a855f7;
+  stroke-width: 2;
+  transition: r 0.12s, fill 0.12s;
+}
+.node-port-out-wrap:hover .node-port-out {
+  fill: #9333ea;
+  stroke: #f3e8ff;
+}
+.node-port-plus {
+  fill: #f3e8ff;
+  font-size: 11px;
+  font-weight: 800;
+  font-family: var(--font-mono);
+  pointer-events: none;
+}
+
+.fsm-node.drop-target-intra > rect {
+  stroke: #38bdf8 !important;
+  stroke-width: 3 !important;
+  filter: drop-shadow(0 0 10px rgba(56, 189, 248, 0.65));
+}
+.fsm-node.drop-target-inter > rect {
+  stroke: #c084fc !important;
+  stroke-width: 3.2 !important;
+  fill: #291544 !important;
+  filter: drop-shadow(0 0 12px rgba(192, 132, 252, 0.75));
+}
+
+/* Inter-Unit Handshake Cables */
+.inter-unit-wire {
+  fill: none;
+  stroke: #a855f7;
+  stroke-width: 2.3;
+  stroke-dasharray: 7, 5;
+  opacity: 0.88;
+}
+.inter-unit-wire.live-on {
+  stroke: #e879f9;
+  stroke-width: 3.1;
+  opacity: 1;
+  filter: drop-shadow(0 0 6px rgba(232, 121, 249, 0.75));
+  animation: dashFlow 0.75s linear infinite;
+}
+@keyframes dashFlow {
+  from { stroke-dashoffset: 24; }
+  to { stroke-dashoffset: 0; }
+}
+.inter-unit-pill-bg {
+  fill: #1e1033;
+  stroke: #a855f7;
+  stroke-width: 1.3;
+  rx: 9;
+  cursor: pointer;
+}
+.inter-unit-pill-bg.live-on {
+  fill: #4a044e;
+  stroke: #f0abfc;
+}
+.inter-unit-pill-txt {
+  fill: #f3e8ff;
+  font-size: 10px;
+  font-weight: 700;
+  font-family: var(--font-mono);
+  pointer-events: none;
+}
+
+.wire-rubberband-intra {
+  fill: none;
+  stroke: #38bdf8;
+  stroke-width: 2.5;
+  stroke-dasharray: 5, 4;
+  pointer-events: none;
+}
+.wire-rubberband-inter {
+  fill: none;
+  stroke: #e879f9;
+  stroke-width: 3;
+  stroke-dasharray: 7, 4;
+  filter: drop-shadow(0 0 7px rgba(232, 121, 249, 0.7));
+  pointer-events: none;
+}
+
+/* Eye-Level Side Node Inspector Drawer */
+.node-inspector-drawer {
+  width: 355px;
+  flex-shrink: 0;
+  height: 100%;
+  background: #0c1220;
+  border: 1px solid #2b3a59;
+  border-radius: 8px;
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+  transition: width 0.16s ease;
+}
+.node-inspector-drawer.wide {
+  width: 485px;
+}
+.node-inspector-drawer.collapsed {
+  display: none !important;
+}
+
+.insp-drawer-header {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 6px;
+  padding: 9px 11px;
+  background: linear-gradient(90deg, #131e35, #0f172a);
+  border-bottom: 1px solid #283655;
+}
+.insp-drawer-body {
+  flex: 1;
+  overflow-y: auto;
+  padding: 10px;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+.insp-section-card {
+  background: #101829;
+  border: 1px solid #24324c;
+  border-radius: 7px;
+  padding: 9px 10px;
+  display: flex;
+  flex-direction: column;
+  gap: 7px;
+}
+.insp-section-title {
+  font-size: 11px;
+  font-weight: 700;
+  color: #93c5fd;
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+}
+.insp-form-row {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 6px;
+}
+.insp-tr-card {
+  background: #0a101d;
+  border: 1px solid #25344f;
+  border-radius: 6px;
+  padding: 7px 8px;
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+}
+.insp-hs-pill {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 6px;
+  background: rgba(168, 85, 247, 0.13);
+  border: 1px solid rgba(192, 132, 252, 0.45);
+  border-radius: 6px;
+  padding: 5px 8px;
+  font-size: 11px;
+  color: #f3e8ff;
+}
+
+/* Inter-Unit Handshake Link Modal */
+.fb-modal-backdrop {
+  position: fixed;
+  inset: 0;
+  z-index: 9000;
+  background: rgba(3, 7, 18, 0.76);
+  backdrop-filter: blur(4px);
+  display: grid;
+  place-items: center;
+  padding: 16px;
+}
+.fb-modal-card {
+  width: min(680px, 96vw);
+  background: #111827;
+  border: 1px solid #a855f7;
+  border-radius: 10px;
+  box-shadow: 0 20px 50px rgba(0, 0, 0, 0.7), 0 0 24px rgba(168, 85, 247, 0.25);
+  overflow: hidden;
+}
+.fb-modal-head {
+  display: flex;
+  justify-content: space-between;
+  align-items: flex-start;
+  padding: 12px 16px;
+  background: linear-gradient(90deg, #24123b, #131c31);
+  border-bottom: 1px solid #3b265e;
+}
+.fb-modal-body {
+  padding: 14px 16px;
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+.fb-modal-foot {
+  display: flex;
+  justify-content: flex-end;
+  gap: 8px;
+  padding: 10px 16px;
+  background: #0b101c;
+  border-top: 1px solid #25334d;
+}
+.iu-endpoint-grid {
+  display: grid;
+  grid-template-columns: 1fr auto 1fr;
+  gap: 10px;
+  align-items: center;
+}
+.iu-endpoint-box {
+  background: #0b111e;
+  border: 1px solid #2b3a58;
+  border-radius: 8px;
+  padding: 10px;
+}
+.iu-endpoint-box.producer { border-color: #38bdf8; }
+.iu-endpoint-box.consumer { border-color: #c084fc; }
+.iu-role-tag { font-size: 10.5px; font-weight: 700; color: #cbd5e1; margin-bottom: 3px; }
+.iu-unit-name { font-size: 13px; font-weight: 800; color: #f8fafc; margin-bottom: 6px; }
+.iu-field-lbl { display: block; font-size: 10.5px; color: #94a3b8; margin-bottom: 3px; }
+.iu-arrow-mid { font-family: var(--font-mono); color: #e879f9; font-weight: 800; font-size: 13px; }
+.iu-signal-config {
+  background: #0c1322;
+  border: 1px solid #304163;
+  border-radius: 8px;
+  padding: 10px 12px;
+}
+
+
 
 
 

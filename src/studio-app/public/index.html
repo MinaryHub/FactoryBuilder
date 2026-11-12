@@ -88,12 +88,15 @@
   <main class="workspace">
     <!-- TAB 1: Multi-Unit Visual FSM Authoring, Step Debugger & Digital Twin -->
     <section id="tab-twin" class="tab-panel active">
-      <div class="split-grid">
+      <div class="split-grid twin-tab-grid">
         <div class="card fsm-panel">
-          <!-- Parallel Units Live Strip -->
+          <!-- Parallel Units Live Strip (Supports Drag & Drop Inter-Unit Linking) -->
           <div class="unit-strip-bar">
             <div class="unit-cards" id="unitSelectorStrip"></div>
-            <button class="btn btn-sm" id="addUnitBtn">+ 유닛 추가</button>
+            <div style="display:flex;gap:6px;flex-shrink:0;">
+              <button class="btn btn-sm btn-save" id="toggleMultiUnitViewBtn">🌐 다중 유닛 통합 뷰: ON</button>
+              <button class="btn btn-sm" id="addUnitBtn">+ 유닛 추가</button>
+            </div>
           </div>
 
           <!-- Authoring & Step Debugger Toolbar -->
@@ -103,20 +106,28 @@
               <button class="btn btn-sm" id="connectEdgeBtn">전이선 연결 모드: OFF</button>
               <button class="btn btn-sm" id="toggleBpBtn">● 브레이크포인트 토글</button>
               <button class="btn btn-sm btn-danger-outline" id="deleteStateBtn">선택 노드 삭제</button>
+              <button class="btn btn-sm" id="fitFsmCanvasBtn">🎯 화면 맞춤</button>
             </div>
             <div class="toolbar-group debug-group">
               <button class="btn btn-sm" id="toggleStepModeBtn">디버그: 연속 실행</button>
               <button class="btn btn-sm btn-unhold" id="stepUnitBtn">▶ 현재 유닛 1스텝</button>
               <button class="btn btn-sm btn-reset" id="stepAllBtn">▶▶ 전체 1스텝</button>
+              <button class="btn btn-sm btn-reset" id="toggleInspectorDrawerBtn">📋 우측 노드 편집창: 열림</button>
             </div>
           </div>
 
-          <div class="fsm-canvas-wrap">
-            <svg id="fsmSvg" viewBox="0 0 1120 680" preserveAspectRatio="xMidYMid meet"></svg>
-          </div>
+          <!-- Full-Height Horizontal Workbench: Canvas (Left) + Eye-Level Side Node Inspector Drawer (Right) -->
+          <div class="fsm-workbench">
+            <div class="fsm-canvas-wrap" id="fsmCanvasWrap">
+              <div class="fsm-canvas-hint" id="fsmCanvasHint">
+                <span>💡 노드의 <strong>⊕ 포트</strong>를 드래그해 <strong>같은 유닛 노드</strong>에 놓으면 전이선, <strong>다른 유닛 노드/카드</strong>에 놓으면 <strong>⚡ 유닛 간 핸드셰이크</strong>가 자동 연결됩니다. (휠: 확대/축소 · 빈 배경 드래그: 이동)</span>
+              </div>
+              <svg id="fsmSvg" viewBox="0 0 1360 720" preserveAspectRatio="xMidYMid meet"></svg>
+            </div>
 
-          <!-- Full Bidirectional Node & Transitions Editor -->
-          <div class="node-inspector" id="nodeInspector"></div>
+            <!-- Eye-Level Full-Height Side Node & Handshake Inspector -->
+            <aside class="node-inspector-drawer" id="nodeInspector"></aside>
+          </div>
         </div>
 
         <div class="right-column">
@@ -996,6 +1007,75 @@
       </div>
     </section>
   </main>
+
+  <!-- Inter-Unit Drag & Drop Handshake Link Builder Modal -->
+  <div id="interUnitLinkModal" class="fb-modal-backdrop hidden">
+    <div class="fb-modal-card">
+      <div class="fb-modal-head">
+        <div>
+          <h3 style="font-size:14px;color:#f3e8ff;">⚡ 유닛 간 드래그 앤 드롭 핸드셰이크 동기화 연결</h3>
+          <span style="font-size:11.5px;color:#94a3b8;">출발 유닛이 동작을 마치고 신호를 켜면, 도착 유닛이 그 신호를 받아 다음 단계로 출발합니다.</span>
+        </div>
+        <button class="btn btn-sm" id="btnCancelInterUnitModal">✕ 닫기</button>
+      </div>
+
+      <div class="fb-modal-body">
+        <div class="iu-endpoint-grid">
+          <div class="iu-endpoint-box producer">
+            <div class="iu-role-tag">📤 송신 유닛 (신호 보내는 쪽)</div>
+            <div class="iu-unit-name mono" id="iuSrcUnitLabel">LoaderUnit</div>
+            <label class="iu-field-lbl">출발 상태 노드</label>
+            <select id="iuSrcStateSelect" class="inline-input mono"></select>
+            <label class="iu-field-lbl" style="margin-top:6px;">송신 처리 방식</label>
+            <select id="iuProducerModeSelect" class="inline-input">
+              <option value="direct">이 노드에서 직접 신호 켜기 (SetSignal = true)</option>
+              <option value="appendStep">기존 동작 보존: 직후에 신호 송신 전용 노드 자동 추가</option>
+            </select>
+          </div>
+
+          <div class="iu-arrow-mid">━━⚡━━▶</div>
+
+          <div class="iu-endpoint-box consumer">
+            <div class="iu-role-tag">📥 수신 유닛 (신호 기다리는 쪽)</div>
+            <div class="iu-unit-name mono" id="iuDstUnitLabel">BondHeadUnit</div>
+            <label class="iu-field-lbl">신호 대기 상태 노드</label>
+            <select id="iuDstStateSelect" class="inline-input mono"></select>
+            <label class="iu-field-lbl" style="margin-top:6px;">신호 수신 시 이동할 다음 노드</label>
+            <select id="iuDstNextStateSelect" class="inline-input mono"></select>
+          </div>
+        </div>
+
+        <div class="iu-signal-config">
+          <div style="display:grid;grid-template-columns:1fr 1fr 120px;gap:8px;align-items:end;">
+            <div>
+              <label class="iu-field-lbl">동기화 핸드셰이크 신호 선택</label>
+              <select id="iuSignalSelect" class="inline-input mono"></select>
+            </div>
+            <div id="iuNewSignalIdWrap">
+              <label class="iu-field-lbl">신규 핸드셰이크 신호 ID (영문/언더스코어)</label>
+              <input id="iuNewSignalIdInput" type="text" class="inline-input mono" placeholder="HS_Loader_To_BondHead" />
+            </div>
+            <div>
+              <label class="iu-field-lbl">트리거 값</label>
+              <select id="iuSignalValueSelect" class="inline-input mono">
+                <option value="true" selected>ON (1 / true)</option>
+                <option value="false">OFF (0 / false)</option>
+              </select>
+            </div>
+          </div>
+          <div id="iuNewSignalDescWrap" style="margin-top:6px;">
+            <label class="iu-field-lbl">신호 설명 (핸드셰이크 버스 표시용)</label>
+            <input id="iuNewSignalDescInput" type="text" class="inline-input" placeholder="예: 로더 -> 본드헤드: 자재 공급 완료" />
+          </div>
+        </div>
+      </div>
+
+      <div class="fb-modal-foot">
+        <button class="btn" id="btnCloseInterUnitModal">취소</button>
+        <button class="btn btn-save" id="btnConfirmInterUnitLink">⚡ 핸드셰이크 연결 생성</button>
+      </div>
+    </div>
+  </div>
 
   <script src="/twin3d.js"></script>
   <script src="/app.js"></script>

@@ -6,6 +6,13 @@
   let connectEdgeMode = false;
   let edgeSourceStateId = null;
   let dragCtx = null;
+  let wireDragCtx = null;
+  let panCtx = null;
+  let multiUnitView = true;
+  let inspectorOpen = true;
+  let inspectorWide = false;
+  let svgViewBox = { x: 0, y: 0, w: 1480, h: 720, initialized: false };
+  let pendingInterUnitModalCtx = null;
   let isDirty = false;
   let codegenReport = null;
   let selectedCodeFileIndex = 0;
@@ -466,6 +473,31 @@
       updateConnectEdgeButton();
       renderFsmGraph();
     });
+    document.getElementById('toggleMultiUnitViewBtn')?.addEventListener('click', () => {
+      multiUnitView = !multiUnitView;
+      const btn = document.getElementById('toggleMultiUnitViewBtn');
+      if (btn) {
+        btn.textContent = multiUnitView ? '🌐 다중 유닛 통합 뷰: ON' : '🔍 단일 유닛 집중 뷰';
+        btn.classList.toggle('btn-save', multiUnitView);
+      }
+      fitFsmCanvas();
+      renderFsmGraph();
+    });
+    document.getElementById('fitFsmCanvasBtn')?.addEventListener('click', () => {
+      fitFsmCanvas();
+      renderFsmGraph();
+    });
+    document.getElementById('toggleInspectorDrawerBtn')?.addEventListener('click', () => {
+      setInspectorDrawerOpen(!inspectorOpen);
+    });
+
+    // Inter-Unit Handshake Link Modal Listeners
+    document.getElementById('btnCancelInterUnitModal')?.addEventListener('click', closeInterUnitLinkModal);
+    document.getElementById('btnCloseInterUnitModal')?.addEventListener('click', closeInterUnitLinkModal);
+    document.getElementById('btnConfirmInterUnitLink')?.addEventListener('click', applyInterUnitHandshakeLink);
+    document.getElementById('iuSignalSelect')?.addEventListener('change', syncInterUnitModalSignalFields);
+    document.getElementById('iuSrcStateSelect')?.addEventListener('change', syncInterUnitProducerDefault);
+    document.getElementById('iuDstStateSelect')?.addEventListener('change', syncInterUnitConsumerNextStates);
 
     document.getElementById('toggleBpBtn').addEventListener('click', async () => {
       const unit = currentUnit();
@@ -509,9 +541,11 @@
       });
     });
 
-    // SVG Drag Move Listeners
+    // SVG Drag, Wire, Pan & Wheel Zoom Listeners
     const svg = document.getElementById('fsmSvg');
-    svg.addEventListener('pointermove', onSvgPointerMove);
+    svg.addEventListener('pointerdown', onSvgBackgroundPointerDown);
+    svg.addEventListener('wheel', onSvgWheelZoom, { passive: false });
+    window.addEventListener('pointermove', onSvgPointerMove);
     window.addEventListener('pointerup', onSvgPointerUp);
   }
 
@@ -639,6 +673,8 @@
 
     const u = currentUnit();
     selectedStateId = u?.states?.[0]?.id || null;
+    svgViewBox.initialized = false;
+    fitFsmCanvas();
 
     renderUnitStrip();
     renderFsmGraph();
@@ -650,7 +686,162 @@
     markDirty(false);
   }
 
-  // --- Multi-Unit Selector & Authoring ---
+  // =========================================================================
+  // Multi-Unit Swimlane Topology, Drag-and-Drop Wiring & Side Node Inspector
+  // =========================================================================
+  function setInspectorDrawerOpen(open) {
+    inspectorOpen = !!open;
+    const drawer = document.getElementById('nodeInspector');
+    const btn = document.getElementById('toggleInspectorDrawerBtn');
+    drawer?.classList.toggle('collapsed', !inspectorOpen);
+    if (btn) {
+      btn.textContent = inspectorOpen ? '📋 우측 노드 편집창: 열림' : '📋 우측 노드 편집창: 닫힘';
+      btn.classList.toggle('btn-reset', inspectorOpen);
+    }
+  }
+
+  function computeUnitSwimlanes() {
+    if (!project?.units?.length) {
+      return { lanes: [], totalW: 1200, totalH: 680 };
+    }
+    if (!multiUnitView) {
+      const u = currentUnit();
+      if (!u) return { lanes: [], totalW: 1120, totalH: 680 };
+      const maxX = Math.max(880, ...u.states.map(s => (s.position?.x || 40) + NODE_W + 60));
+      const maxY = Math.max(620, ...u.states.map(s => (s.position?.y || 40) + NODE_H + 60));
+      return {
+        lanes: [{
+          unitIdx: selectedUnitIndex,
+          unit: u,
+          x: 0,
+          y: 0,
+          contentOffsetX: 0,
+          contentOffsetY: 0,
+          w: maxX,
+          h: maxY
+        }],
+        totalW: maxX,
+        totalH: maxY
+      };
+    }
+
+    const lanes = [];
+    let cursorX = 24;
+    let maxTotalH = 680;
+    const laneTopY = 44;
+    const headerH = 38;
+    const padX = 26;
+    const padBottom = 36;
+    const interLaneGap = 86;
+
+    project.units.forEach((u, idx) => {
+      const maxNodeRight = u.states.length
+        ? Math.max(...u.states.map(s => (s.position?.x || 40) + NODE_W))
+        : 300;
+      const maxNodeBottom = u.states.length
+        ? Math.max(...u.states.map(s => (s.position?.y || 40) + NODE_H))
+        : 240;
+
+      const laneW = Math.max(340, maxNodeRight + padX * 2);
+      const laneH = Math.max(540, headerH + maxNodeBottom + padBottom);
+      lanes.push({
+        unitIdx: idx,
+        unit: u,
+        x: cursorX,
+        y: laneTopY,
+        contentOffsetX: cursorX + padX - 20,
+        contentOffsetY: laneTopY + headerH,
+        w: laneW,
+        h: laneH
+      });
+      cursorX += laneW + interLaneGap;
+      maxTotalH = Math.max(maxTotalH, laneTopY + laneH + 28);
+    });
+
+    return {
+      lanes,
+      totalW: Math.max(1280, cursorX - interLaneGap + 28),
+      totalH: maxTotalH
+    };
+  }
+
+  function fitFsmCanvas() {
+    const layout = computeUnitSwimlanes();
+    svgViewBox = {
+      x: 0,
+      y: 0,
+      w: layout.totalW,
+      h: layout.totalH,
+      initialized: true
+    };
+    const svg = document.getElementById('fsmSvg');
+    if (svg) {
+      svg.setAttribute('viewBox', `${svgViewBox.x} ${svgViewBox.y} ${svgViewBox.w} ${svgViewBox.h}`);
+    }
+  }
+
+  function collectInterUnitHandshakeLinks() {
+    if (!project?.units?.length) return [];
+    const signals = project.handshakeSignals || [];
+    const liveMap = new Map((telemetry?.handshakeSignals || []).map(s => [s.id, !!s.value]));
+    const links = [];
+
+    signals.forEach(sig => {
+      const sigId = sig.id;
+      const escapedSig = sigId.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+      const wordRe = new RegExp(`\\b${escapedSig}\\b`);
+
+      const producers = [];
+      project.units.forEach((u, uIdx) => {
+        u.states.forEach(st => {
+          if (st.action?.command === 'SetSignal' && st.action?.target === sigId) {
+            const argStr = String(st.action.argument ?? 'true').trim().toLowerCase();
+            const setsTrue = argStr === 'true' || argStr === '1';
+            producers.push({ unitIdx: uIdx, unitId: u.id, stateId: st.id, setsTrue });
+          }
+        });
+      });
+
+      // Prefer primary asserting ('true') producers when displaying trigger flow; fallback to all if only 'false' exists
+      const activeProducers = producers.some(p => p.setsTrue)
+        ? producers.filter(p => p.setsTrue)
+        : producers;
+
+      project.units.forEach((cu, cuIdx) => {
+        cu.states.forEach(cst => {
+          (cst.transitions || []).forEach((tr, trIdx) => {
+            const cond = tr.condition || '';
+            if (!wordRe.test(cond)) return;
+
+            activeProducers.forEach(prod => {
+              if (prod.unitIdx === cuIdx) return;
+              // Match polarity: if producer sets true(1), ignore consumer reset checks like `sig == 0` or `!sig`
+              const checksZero = new RegExp(`!\\s*${escapedSig}\\b|\\b${escapedSig}\\s*==\\s*(0|false)\\b`).test(cond);
+              if (prod.setsTrue && checksZero) return;
+              if (!prod.setsTrue && !checksZero) return;
+
+              links.push({
+                signalId: sigId,
+                description: sig.description || '',
+                liveOn: liveMap.get(sigId) ?? !!sig.initialValue,
+                srcUnitIdx: prod.unitIdx,
+                srcUnitId: prod.unitId,
+                srcStateId: prod.stateId,
+                dstUnitIdx: cuIdx,
+                dstUnitId: cu.id,
+                dstStateId: cst.id,
+                dstTransitionIdx: trIdx,
+                setsTrue: prod.setsTrue
+              });
+            });
+          });
+        });
+      });
+    });
+
+    return links;
+  }
+
   function renderUnitStrip() {
     const strip = document.getElementById('unitSelectorStrip');
     if (!project) return;
@@ -666,19 +857,45 @@
             ${pausedBadge}
           </div>
           <div class="unit-pill-sub">${escapeHtml(activeText)}</div>
+          <span class="unit-drag-port" data-unit-drag-port="${idx}" title="이 아이콘을 다른 유닛 카드로 드래그 앤 드롭하면 유닛 간 핸드셰이크가 연결됩니다">🔗</span>
         </div>
       `;
     }).join('');
 
     strip.querySelectorAll('[data-unit-idx]').forEach(el => {
-      el.addEventListener('click', () => {
+      el.addEventListener('click', ev => {
+        if (ev.target.closest('[data-unit-drag-port]')) return;
         selectedUnitIndex = parseInt(el.dataset.unitIdx, 10);
         const u = currentUnit();
         selectedStateId = u?.states?.[0]?.id || null;
         edgeSourceStateId = null;
+        if (!multiUnitView) fitFsmCanvas();
         renderUnitStrip();
         renderFsmGraph();
         renderNodeInspector();
+      });
+    });
+
+    strip.querySelectorAll('[data-unit-drag-port]').forEach(portEl => {
+      portEl.addEventListener('pointerdown', ev => {
+        ev.preventDefault();
+        ev.stopPropagation();
+        const srcIdx = parseInt(portEl.dataset.unitDragPort, 10);
+        const srcUnit = project.units[srcIdx];
+        if (!srcUnit) return;
+        const defaultSrcState = srcUnit.states[srcUnit.states.length - 1]?.id || srcUnit.initialStateId;
+        const p = svgPointFromClient(ev.clientX, ev.clientY);
+        wireDragCtx = {
+          fromUnitPill: true,
+          srcUnitIdx: srcIdx,
+          srcStateId: defaultSrcState,
+          startX: p.x,
+          startY: p.y,
+          curX: p.x,
+          curY: p.y,
+          hoverTarget: null
+        };
+        showToast(`🔗 [${srcUnit.id}]에서 연결할 도착 유닛 카드 또는 상태 노드 위로 드래그하여 놓으십시오.`, true);
       });
     });
   }
@@ -698,7 +915,7 @@
           id: initId,
           name: '초기 대기 상태',
           nodeType: 'Initial',
-          position: { x: 100, y: 120 },
+          position: { x: 40, y: 36 },
           action: { command: 'None', target: '', argument: '', scriptPreview: '' },
           timeoutMs: 0,
           timeoutAlarmCode: 0,
@@ -709,12 +926,12 @@
     selectedUnitIndex = project.units.length - 1;
     selectedStateId = initId;
     markDirty();
+    fitFsmCanvas();
     renderUnitStrip();
     renderFsmGraph();
     renderNodeInspector();
   }
 
-  // --- Interactive Drag & Wire FSM Canvas ---
   function updateConnectEdgeButton() {
     const btn = document.getElementById('connectEdgeBtn');
     btn.textContent = connectEdgeMode
@@ -726,20 +943,29 @@
   function addNewStateNode() {
     const unit = currentUnit();
     if (!unit) return;
-    const nextNum = unit.states.length * 10;
-    const newId = `S${nextNum}_NewStep`;
+    let nextNum = unit.states.length * 10;
+    let newId = `S${nextNum}_Step`;
+    while (unit.states.some(s => s.id === newId)) {
+      nextNum += 5;
+      newId = `S${nextNum}_Step`;
+    }
+    const maxY = unit.states.length
+      ? Math.max(...unit.states.map(s => s.position?.y || 40))
+      : 0;
     unit.states.push({
       id: newId,
       name: '신규 동작 스텝',
       nodeType: 'Action',
-      position: { x: 120 + (unit.states.length % 4) * 230, y: 90 + Math.floor(unit.states.length / 4) * 140 },
+      position: { x: 50, y: Math.min(620, maxY + 105) },
       action: { command: 'None', target: '', argument: '', scriptPreview: '' },
       timeoutMs: 2000,
       timeoutAlarmCode: 1010,
       transitions: []
     });
     selectedStateId = newId;
+    setInspectorDrawerOpen(true);
     markDirty();
+    fitFsmCanvas();
     renderFsmGraph();
     renderNodeInspector();
   }
@@ -763,218 +989,915 @@
 
   function renderFsmGraph() {
     const svg = document.getElementById('fsmSvg');
-    const unit = currentUnit();
-    if (!unit) {
-      svg.innerHTML = '';
+    if (!svg || !project?.units?.length) {
+      if (svg) svg.innerHTML = '';
       return;
     }
 
-    const liveUnit = telemetry?.units?.find(tu => tu.unitId === unit.id);
-    const bpSet = new Set(liveUnit?.breakpoints || []);
-    const stateMap = new Map(unit.states.map(s => [s.id, s]));
+    const layout = computeUnitSwimlanes();
+    if (!svgViewBox.initialized) {
+      svgViewBox = { x: 0, y: 0, w: layout.totalW, h: layout.totalH, initialized: true };
+    }
+    svg.setAttribute('viewBox', `${svgViewBox.x} ${svgViewBox.y} ${svgViewBox.w} ${svgViewBox.h}`);
 
     const defs = `
       <defs>
         <marker id="arrow" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
           <path d="M 0 1 L 10 5 L 0 9 z" fill="#5b73a3" />
         </marker>
+        <marker id="arrowInter" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="6.5" markerHeight="6.5" orient="auto-start-reverse">
+          <path d="M 0 1 L 10 5 L 0 9 z" fill="#d946ef" />
+        </marker>
+        <marker id="arrowRubberIntra" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
+          <path d="M 0 1 L 10 5 L 0 9 z" fill="#38bdf8" />
+        </marker>
       </defs>`;
 
-    let edgesHtml = '';
-    for (const st of unit.states) {
-      const sx = st.position.x + NODE_W / 2;
-      const sy = st.position.y + NODE_H / 2;
-      for (const tr of st.transitions) {
-        const dst = stateMap.get(tr.toStateId);
-        if (!dst) continue;
-        const dx = dst.position.x + NODE_W / 2;
-        const dy = dst.position.y + NODE_H / 2;
-        const mx = (sx + dx) / 2;
-        const my = (sy + dy) / 2 - 14;
-        edgesHtml += `
-          <path class="fsm-edge" d="M ${sx} ${sy} Q ${mx} ${my} ${dx} ${dy}" marker-end="url(#arrow)" />
-          <text class="fsm-edge-label" x="${mx}" y="${my - 4}" text-anchor="middle">${escapeHtml((tr.label || tr.condition).slice(0, 32))}</text>
+    let swimlanesHtml = '';
+    let intraEdgesHtml = '';
+    let nodesHtml = '';
+    const nodeWorldCoords = new Map(); // key `${unitIdx}::${stateId}` -> { x, y }
+
+    for (const lane of layout.lanes) {
+      const u = lane.unit;
+      const uIdx = lane.unitIdx;
+      const liveUnit = telemetry?.units?.find(tu => tu.unitId === u.id);
+      const bpSet = new Set(liveUnit?.breakpoints || []);
+      const stateMap = new Map(u.states.map(s => [s.id, s]));
+
+      if (multiUnitView) {
+        const isSelLane = uIdx === selectedUnitIndex;
+        const isDropLane = wireDragCtx?.hoverTarget?.kind === 'lane' && wireDragCtx.hoverTarget.unitIdx === uIdx;
+        const liveStepTxt = liveUnit ? `▶ ${liveUnit.activeStateId}` : `초기: ${u.initialStateId}`;
+        swimlanesHtml += `
+          <g class="unit-swimlane" data-lane-unit-idx="${uIdx}">
+            <rect class="unit-lane-box ${isSelLane ? 'selected-lane' : ''} ${isDropLane ? 'drop-lane' : ''}"
+                  x="${lane.x}" y="${lane.y}" width="${lane.w}" height="${lane.h}" data-lane-unit-idx="${uIdx}" />
+            <rect class="unit-lane-header" x="${lane.x}" y="${lane.y}" width="${lane.w}" height="34" data-lane-header-idx="${uIdx}" />
+            <text class="unit-lane-title" x="${lane.x + 12}" y="${lane.y + 22}">[${uIdx + 1}] ${escapeHtml(u.id)} — ${escapeHtml(u.name)}</text>
+            <text class="unit-lane-sub" x="${lane.x + lane.w - 12}" y="${lane.y + 22}" text-anchor="end">${escapeHtml(liveStepTxt)}</text>
+          </g>
         `;
       }
-    }
 
-    let nodesHtml = '';
-    for (const st of unit.states) {
-      const actionDesc = st.action.command === 'InvokeCustomHook'
-        ? `C# Hook: ${st.action.target}()`
-        : `${st.action.command}(${st.action.target || ''}${st.action.argument ? ', ' + st.action.argument : ''})`;
-
-      const classes = ['fsm-node'];
-      if (st.id === selectedStateId) classes.push('selected');
-      if (st.id === edgeSourceStateId) classes.push('edge-source');
-      if (liveUnit?.activeStateId === st.id) {
-        classes.push(liveUnit.isStepPaused ? 'paused-step' : 'active-step');
+      for (const st of u.states) {
+        const wx = lane.contentOffsetX + (st.position?.x || 40);
+        const wy = lane.contentOffsetY + (st.position?.y || 40);
+        nodeWorldCoords.set(`${uIdx}::${st.id}`, { x: wx, y: wy });
       }
-      const hasBp = bpSet.has(st.id);
 
-      nodesHtml += `
-        <g class="${classes.join(' ')}" data-state-id="${st.id}" transform="translate(${st.position.x}, ${st.position.y})">
-          <rect width="${NODE_W}" height="${NODE_H}" />
-          ${hasBp ? `<circle class="bp-dot" cx="${NODE_W - 12}" cy="14" r="5.5" />` : ''}
-          <text class="fsm-node-id" x="10" y="18">[${st.nodeType}] ${escapeHtml(st.id)}</text>
-          <text class="fsm-node-title" x="10" y="38">${escapeHtml(st.name)}</text>
-          <text class="fsm-node-sub" x="10" y="57">${escapeHtml(actionDesc.slice(0, 32))}</text>
-        </g>`;
+      for (const st of u.states) {
+        const srcCoord = nodeWorldCoords.get(`${uIdx}::${st.id}`);
+        const sx = srcCoord.x + NODE_W / 2;
+        const sy = srcCoord.y + NODE_H / 2;
+        for (const tr of st.transitions) {
+          const dst = stateMap.get(tr.toStateId);
+          if (!dst) continue;
+          const dstCoord = nodeWorldCoords.get(`${uIdx}::${dst.id}`);
+          const dx = dstCoord.x + NODE_W / 2;
+          const dy = dstCoord.y + NODE_H / 2;
+          const mx = (sx + dx) / 2;
+          const my = (sy + dy) / 2 - 14;
+          intraEdgesHtml += `
+            <path class="fsm-edge" d="M ${sx} ${sy} Q ${mx} ${my} ${dx} ${dy}" marker-end="url(#arrow)" />
+            <text class="fsm-edge-label" x="${mx}" y="${my - 4}" text-anchor="middle">${escapeHtml((tr.label || tr.condition).slice(0, 30))}</text>
+          `;
+        }
+      }
+
+      for (const st of u.states) {
+        const coord = nodeWorldCoords.get(`${uIdx}::${st.id}`);
+        const actionDesc = st.action.command === 'InvokeCustomHook'
+          ? `C# Hook: ${st.action.target}()`
+          : `${st.action.command}(${st.action.target || ''}${st.action.argument ? ', ' + st.action.argument : ''})`;
+
+        const classes = ['fsm-node'];
+        if (uIdx === selectedUnitIndex && st.id === selectedStateId) classes.push('selected');
+        if (uIdx === selectedUnitIndex && st.id === edgeSourceStateId) classes.push('edge-source');
+        if (liveUnit?.activeStateId === st.id) {
+          classes.push(liveUnit.isStepPaused ? 'paused-step' : 'active-step');
+        }
+        if (wireDragCtx?.hoverTarget?.kind === 'node' &&
+            wireDragCtx.hoverTarget.unitIdx === uIdx &&
+            wireDragCtx.hoverTarget.stateId === st.id) {
+          classes.push(wireDragCtx.srcUnitIdx === uIdx ? 'drop-target-intra' : 'drop-target-inter');
+        }
+        const hasBp = bpSet.has(st.id);
+
+        nodesHtml += `
+          <g class="${classes.join(' ')}" data-unit-idx="${uIdx}" data-state-id="${escapeHtml(st.id)}" transform="translate(${coord.x}, ${coord.y})">
+            <rect width="${NODE_W}" height="${NODE_H}" />
+            <circle class="node-port-in" cx="0" cy="${NODE_H / 2}" r="5.5" />
+            ${hasBp ? `<circle class="bp-dot" cx="${NODE_W - 14}" cy="14" r="5.5" />` : ''}
+            <text class="fsm-node-id" x="11" y="18">[${escapeHtml(st.nodeType)}] ${escapeHtml(st.id)}</text>
+            <text class="fsm-node-title" x="11" y="38">${escapeHtml(st.name.slice(0, 20))}</text>
+            <text class="fsm-node-sub" x="11" y="57">${escapeHtml(actionDesc.slice(0, 31))}</text>
+            <g class="node-port-out-wrap" data-port-unit="${uIdx}" data-port-state="${escapeHtml(st.id)}">
+              <circle class="node-port-out" cx="${NODE_W}" cy="${NODE_H / 2}" r="8.5" />
+              <text class="node-port-plus" x="${NODE_W}" y="${NODE_H / 2 + 3.8}" text-anchor="middle">+</text>
+            </g>
+          </g>`;
+      }
     }
 
-    svg.innerHTML = defs + edgesHtml + nodesHtml;
+    // Inter-Unit Handshake Cables across Swimlanes
+    let interWiresHtml = '';
+    if (multiUnitView) {
+      const hsLinks = collectInterUnitHandshakeLinks();
+      hsLinks.forEach((lnk, idx) => {
+        const srcC = nodeWorldCoords.get(`${lnk.srcUnitIdx}::${lnk.srcStateId}`);
+        const dstC = nodeWorldCoords.get(`${lnk.dstUnitIdx}::${lnk.dstStateId}`);
+        if (!srcC || !dstC) return;
+
+        const x1 = srcC.x + NODE_W + 8;
+        const y1 = srcC.y + NODE_H / 2;
+        const x2 = dstC.x - 7;
+        const y2 = dstC.y + NODE_H / 2;
+        const goingLeft = x2 < x1;
+        const bowOffset = goingLeft ? -75 - (idx % 3) * 22 : 0;
+        const c1x = goingLeft ? x1 + 95 : x1 + Math.max(65, (x2 - x1) * 0.45);
+        const c2x = goingLeft ? x2 - 95 : x2 - Math.max(65, (x2 - x1) * 0.45);
+        const c1y = y1 + bowOffset;
+        const c2y = y2 + bowOffset;
+        const midX = 0.125 * x1 + 0.375 * c1x + 0.375 * c2x + 0.125 * x2;
+        const midY = 0.125 * y1 + 0.375 * c1y + 0.375 * c2y + 0.125 * y2;
+        const badgeText = `⚡ ${lnk.signalId}`;
+        const badgeW = Math.max(94, badgeText.length * 6.8 + 16);
+
+        interWiresHtml += `
+          <g class="inter-unit-wire-group" data-hs-src-u="${lnk.srcUnitIdx}" data-hs-src-s="${escapeHtml(lnk.srcStateId)}" data-hs-sig="${escapeHtml(lnk.signalId)}">
+            <path class="inter-unit-wire ${lnk.liveOn ? 'live-on' : ''}"
+                  d="M ${x1} ${y1} C ${c1x} ${c1y}, ${c2x} ${c2y}, ${x2} ${y2}"
+                  marker-end="url(#arrowInter)" />
+            <rect class="inter-unit-pill-bg ${lnk.liveOn ? 'live-on' : ''}"
+                  x="${midX - badgeW / 2}" y="${midY - 10}" width="${badgeW}" height="20" />
+            <text class="inter-unit-pill-txt" x="${midX}" y="${midY + 3.5}" text-anchor="middle">${escapeHtml(badgeText)}</text>
+          </g>
+        `;
+      });
+    }
+
+    // Active Drag-and-Drop Rubberband Wire Preview
+    let rubberbandHtml = '';
+    if (wireDragCtx && !wireDragCtx.fromUnitPill) {
+      const isInter = wireDragCtx.hoverTarget && wireDragCtx.hoverTarget.unitIdx !== wireDragCtx.srcUnitIdx;
+      const x1 = wireDragCtx.startX;
+      const y1 = wireDragCtx.startY;
+      const x2 = wireDragCtx.curX;
+      const y2 = wireDragCtx.curY;
+      const cx1 = x1 + (x2 - x1) * 0.45;
+      const cx2 = x2 - (x2 - x1) * 0.45;
+      rubberbandHtml = `
+        <path class="${isInter ? 'wire-rubberband-inter' : 'wire-rubberband-intra'}"
+              d="M ${x1} ${y1} C ${cx1} ${y1}, ${cx2} ${y2}, ${x2} ${y2}"
+              marker-end="${isInter ? 'url(#arrowInter)' : 'url(#arrowRubberIntra)'}" />
+      `;
+    }
+
+    svg.innerHTML = defs + swimlanesHtml + intraEdgesHtml + interWiresHtml + nodesHtml + rubberbandHtml;
+
+    svg.querySelectorAll('[data-lane-header-idx]').forEach(hdr => {
+      hdr.addEventListener('pointerdown', ev => {
+        ev.stopPropagation();
+        const idx = parseInt(hdr.dataset.laneHeaderIdx, 10);
+        selectedUnitIndex = idx;
+        selectedStateId = project.units[idx]?.states?.[0]?.id || null;
+        renderUnitStrip();
+        renderFsmGraph();
+        renderNodeInspector();
+      });
+    });
+
+    svg.querySelectorAll('.inter-unit-wire-group').forEach(wg => {
+      wg.addEventListener('pointerdown', ev => {
+        ev.stopPropagation();
+        selectedUnitIndex = parseInt(wg.dataset.hsSrcU, 10);
+        selectedStateId = wg.dataset.hsSrcS;
+        setInspectorDrawerOpen(true);
+        renderUnitStrip();
+        renderFsmGraph();
+        renderNodeInspector();
+      });
+    });
+
+    svg.querySelectorAll('.node-port-out-wrap').forEach(port => {
+      port.addEventListener('pointerdown', ev => {
+        ev.preventDefault();
+        ev.stopPropagation();
+        const uIdx = parseInt(port.dataset.portUnit, 10);
+        const sId = port.dataset.portState;
+        const coord = nodeWorldCoords.get(`${uIdx}::${sId}`);
+        const sx = coord ? coord.x + NODE_W + 8 : 0;
+        const sy = coord ? coord.y + NODE_H / 2 : 0;
+        const p = svgPointFromEvent(ev);
+        selectedUnitIndex = uIdx;
+        selectedStateId = sId;
+        wireDragCtx = {
+          fromUnitPill: false,
+          srcUnitIdx: uIdx,
+          srcStateId: sId,
+          startX: sx,
+          startY: sy,
+          curX: p.x,
+          curY: p.y,
+          hoverTarget: null
+        };
+        renderUnitStrip();
+        renderFsmGraph();
+        renderNodeInspector();
+      });
+    });
 
     svg.querySelectorAll('.fsm-node').forEach(g => {
-      g.addEventListener('pointerdown', ev => onNodePointerDown(ev, g.dataset.stateId));
+      g.addEventListener('pointerdown', ev => {
+        if (ev.target.closest('.node-port-out-wrap')) return;
+        onNodePointerDown(ev, parseInt(g.dataset.unitIdx, 10), g.dataset.stateId);
+      });
     });
   }
 
-  function svgPointFromEvent(ev) {
+  function svgPointFromClient(clientX, clientY) {
     const svg = document.getElementById('fsmSvg');
+    if (!svg || !svg.getScreenCTM()) return { x: 0, y: 0 };
     const pt = svg.createSVGPoint();
-    pt.x = ev.clientX;
-    pt.y = ev.clientY;
+    pt.x = clientX;
+    pt.y = clientY;
     return pt.matrixTransform(svg.getScreenCTM().inverse());
   }
 
-  function onNodePointerDown(ev, stateId) {
+  function svgPointFromEvent(ev) {
+    return svgPointFromClient(ev.clientX, ev.clientY);
+  }
+
+  function onSvgBackgroundPointerDown(ev) {
+    if (ev.button !== 0) return;
+    if (ev.target.closest('.fsm-node') || ev.target.closest('.inter-unit-wire-group') || ev.target.closest('[data-lane-header-idx]')) {
+      return;
+    }
+    panCtx = {
+      startClientX: ev.clientX,
+      startClientY: ev.clientY,
+      origX: svgViewBox.x,
+      origY: svgViewBox.y
+    };
+  }
+
+  function onSvgWheelZoom(ev) {
+    ev.preventDefault();
+    const svg = document.getElementById('fsmSvg');
+    if (!svg) return;
+    const factor = ev.deltaY > 0 ? 1.12 : 0.89;
+    const nextW = Math.max(520, Math.min(4200, svgViewBox.w * factor));
+    const nextH = Math.max(320, Math.min(2600, svgViewBox.h * factor));
+    const mouseSvg = svgPointFromEvent(ev);
+    const rx = (mouseSvg.x - svgViewBox.x) / svgViewBox.w;
+    const ry = (mouseSvg.y - svgViewBox.y) / svgViewBox.h;
+    svgViewBox.x = mouseSvg.x - rx * nextW;
+    svgViewBox.y = mouseSvg.y - ry * nextH;
+    svgViewBox.w = nextW;
+    svgViewBox.h = nextH;
+    svg.setAttribute('viewBox', `${svgViewBox.x} ${svgViewBox.y} ${svgViewBox.w} ${svgViewBox.h}`);
+  }
+
+  function onNodePointerDown(ev, unitIdx, stateId) {
     ev.stopPropagation();
-    const unit = currentUnit();
+    const unit = project?.units?.[unitIdx];
     if (!unit) return;
 
     if (connectEdgeMode) {
       if (!edgeSourceStateId) {
+        selectedUnitIndex = unitIdx;
         edgeSourceStateId = stateId;
         updateConnectEdgeButton();
+        renderUnitStrip();
         renderFsmGraph();
       } else {
-        if (edgeSourceStateId !== stateId) {
+        if (unitIdx === selectedUnitIndex && edgeSourceStateId !== stateId) {
           const src = unit.states.find(s => s.id === edgeSourceStateId);
           if (src && !src.transitions.some(t => t.toStateId === stateId)) {
             src.transitions.push({ toStateId: stateId, condition: 'true', label: '조건 입력' });
             markDirty();
           }
+          selectedStateId = edgeSourceStateId;
+        } else if (unitIdx !== selectedUnitIndex) {
+          openInterUnitLinkModal(selectedUnitIndex, edgeSourceStateId, unitIdx, stateId);
         }
-        selectedStateId = edgeSourceStateId;
         connectEdgeMode = false;
         edgeSourceStateId = null;
         updateConnectEdgeButton();
+        renderUnitStrip();
         renderFsmGraph();
         renderNodeInspector();
       }
       return;
     }
 
+    const unitChanged = selectedUnitIndex !== unitIdx;
+    selectedUnitIndex = unitIdx;
     selectedStateId = stateId;
+    setInspectorDrawerOpen(true);
+
+    const layout = computeUnitSwimlanes();
+    const lane = layout.lanes.find(l => l.unitIdx === unitIdx);
     const st = unit.states.find(s => s.id === stateId);
-    if (st) {
+    if (st && lane) {
       const p = svgPointFromEvent(ev);
+      const localMouseX = p.x - lane.contentOffsetX;
+      const localMouseY = p.y - lane.contentOffsetY;
       dragCtx = {
+        unitIdx,
+        lane,
         state: st,
-        offsetX: p.x - st.position.x,
-        offsetY: p.y - st.position.y,
+        offsetX: localMouseX - (st.position?.x || 0),
+        offsetY: localMouseY - (st.position?.y || 0),
         moved: false
       };
     }
+
+    if (unitChanged) renderUnitStrip();
     renderFsmGraph();
     renderNodeInspector();
   }
 
+  function resolveWireHoverTarget(clientX, clientY) {
+    const el = document.elementFromPoint(clientX, clientY);
+    if (!el || !wireDragCtx) return null;
+
+    const pillEl = el.closest('.unit-pill[data-unit-idx]');
+    if (pillEl) {
+      const uIdx = parseInt(pillEl.dataset.unitIdx, 10);
+      if (uIdx !== wireDragCtx.srcUnitIdx) {
+        return { kind: 'pill', unitIdx: uIdx, stateId: project.units[uIdx]?.initialStateId || null };
+      }
+    }
+
+    const nodeEl = el.closest('.fsm-node[data-unit-idx]');
+    if (nodeEl) {
+      const uIdx = parseInt(nodeEl.dataset.unitIdx, 10);
+      const sId = nodeEl.dataset.stateId;
+      if (uIdx !== wireDragCtx.srcUnitIdx || sId !== wireDragCtx.srcStateId) {
+        return { kind: 'node', unitIdx: uIdx, stateId: sId };
+      }
+    }
+
+    const laneEl = el.closest('[data-lane-unit-idx]');
+    if (laneEl) {
+      const uIdx = parseInt(laneEl.dataset.laneUnitIdx, 10);
+      if (uIdx !== wireDragCtx.srcUnitIdx) {
+        return { kind: 'lane', unitIdx: uIdx, stateId: project.units[uIdx]?.initialStateId || null };
+      }
+    }
+
+    return null;
+  }
+
   function onSvgPointerMove(ev) {
-    if (!dragCtx) return;
-    const p = svgPointFromEvent(ev);
-    const nx = Math.max(10, Math.min(895, Math.round((p.x - dragCtx.offsetX) / 10) * 10));
-    const ny = Math.max(10, Math.min(595, Math.round((p.y - dragCtx.offsetY) / 10) * 10));
-    if (nx !== dragCtx.state.position.x || ny !== dragCtx.state.position.y) {
-      dragCtx.state.position.x = nx;
-      dragCtx.state.position.y = ny;
-      dragCtx.moved = true;
+    if (wireDragCtx) {
+      const p = svgPointFromClient(ev.clientX, ev.clientY);
+      wireDragCtx.curX = p.x;
+      wireDragCtx.curY = p.y;
+      wireDragCtx.hoverTarget = resolveWireHoverTarget(ev.clientX, ev.clientY);
+
+      document.querySelectorAll('.unit-pill.drop-target').forEach(el => el.classList.remove('drop-target'));
+      if (wireDragCtx.hoverTarget?.kind === 'pill') {
+        document.querySelector(`.unit-pill[data-unit-idx="${wireDragCtx.hoverTarget.unitIdx}"]`)?.classList.add('drop-target');
+      }
       renderFsmGraph();
+      return;
+    }
+
+    if (dragCtx) {
+      const p = svgPointFromEvent(ev);
+      const localX = p.x - dragCtx.lane.contentOffsetX - dragCtx.offsetX;
+      const localY = p.y - dragCtx.lane.contentOffsetY - dragCtx.offsetY;
+      const nx = Math.max(10, Math.min(1200, Math.round(localX / 10) * 10));
+      const ny = Math.max(10, Math.min(1000, Math.round(localY / 10) * 10));
+      if (nx !== dragCtx.state.position.x || ny !== dragCtx.state.position.y) {
+        dragCtx.state.position.x = nx;
+        dragCtx.state.position.y = ny;
+        dragCtx.moved = true;
+        renderFsmGraph();
+      }
+      return;
+    }
+
+    if (panCtx) {
+      const svg = document.getElementById('fsmSvg');
+      if (!svg) return;
+      const rect = svg.getBoundingClientRect();
+      if (rect.width <= 0 || rect.height <= 0) return;
+      const dxSvg = ((ev.clientX - panCtx.startClientX) / rect.width) * svgViewBox.w;
+      const dySvg = ((ev.clientY - panCtx.startClientY) / rect.height) * svgViewBox.h;
+      svgViewBox.x = panCtx.origX - dxSvg;
+      svgViewBox.y = panCtx.origY - dySvg;
+      svg.setAttribute('viewBox', `${svgViewBox.x} ${svgViewBox.y} ${svgViewBox.w} ${svgViewBox.h}`);
     }
   }
 
-  function onSvgPointerUp() {
+  function onSvgPointerUp(ev) {
+    if (wireDragCtx) {
+      const finishCtx = wireDragCtx;
+      const target = resolveWireHoverTarget(ev.clientX, ev.clientY) || finishCtx.hoverTarget;
+      wireDragCtx = null;
+      document.querySelectorAll('.unit-pill.drop-target').forEach(el => el.classList.remove('drop-target'));
+
+      if (target) {
+        if (target.unitIdx === finishCtx.srcUnitIdx && target.stateId && target.stateId !== finishCtx.srcStateId) {
+          const unit = project.units[finishCtx.srcUnitIdx];
+          const srcSt = unit?.states.find(s => s.id === finishCtx.srcStateId);
+          if (srcSt) {
+            if (!srcSt.transitions.some(t => t.toStateId === target.stateId)) {
+              srcSt.transitions.push({ toStateId: target.stateId, condition: 'true', label: '조건 입력' });
+              markDirty();
+              showToast(`전이선 연결 완료: ${srcSt.id} → ${target.stateId}`, true);
+            }
+            selectedUnitIndex = finishCtx.srcUnitIdx;
+            selectedStateId = srcSt.id;
+            setInspectorDrawerOpen(true);
+          }
+        } else if (target.unitIdx !== finishCtx.srcUnitIdx) {
+          openInterUnitLinkModal(finishCtx.srcUnitIdx, finishCtx.srcStateId, target.unitIdx, target.stateId);
+        }
+      }
+
+      renderUnitStrip();
+      renderFsmGraph();
+      renderNodeInspector();
+      return;
+    }
+
     if (dragCtx?.moved) {
       markDirty();
     }
     dragCtx = null;
+    panCtx = null;
   }
 
-  // --- Full Bidirectional Node & Multi-Transition Inspector ---
+  // =========================================================================
+  // Inter-Unit Drag & Drop Handshake Connection Builder Modal
+  // =========================================================================
+  function cleanUnitShortName(id) {
+    return String(id || 'Unit').replace(/Unit$/i, '').replace(/[^A-Za-z0-9_]/g, '') || 'Unit';
+  }
+
+  function openInterUnitLinkModal(srcUnitIdx, srcStateId, dstUnitIdx, dstStateId) {
+    const srcUnit = project?.units?.[srcUnitIdx];
+    const dstUnit = project?.units?.[dstUnitIdx];
+    if (!srcUnit || !dstUnit) return;
+
+    pendingInterUnitModalCtx = { srcUnitIdx, dstUnitIdx };
+    document.getElementById('iuSrcUnitLabel').textContent = `${srcUnit.id} (${srcUnit.name})`;
+    document.getElementById('iuDstUnitLabel').textContent = `${dstUnit.id} (${dstUnit.name})`;
+
+    const srcSel = document.getElementById('iuSrcStateSelect');
+    const chosenSrcId = srcStateId || srcUnit.states[srcUnit.states.length - 1]?.id || srcUnit.initialStateId;
+    srcSel.innerHTML = srcUnit.states
+      .map(s => `<option value="${escapeHtml(s.id)}" ${s.id === chosenSrcId ? 'selected' : ''}>${escapeHtml(s.id)} (${escapeHtml(s.name)})</option>`)
+      .join('');
+
+    const dstSel = document.getElementById('iuDstStateSelect');
+    const chosenDstId = dstStateId || dstUnit.initialStateId;
+    dstSel.innerHTML = dstUnit.states
+      .map(s => `<option value="${escapeHtml(s.id)}" ${s.id === chosenDstId ? 'selected' : ''}>${escapeHtml(s.id)} (${escapeHtml(s.name)})</option>`)
+      .join('');
+
+    const sigSel = document.getElementById('iuSignalSelect');
+    const existingSignals = project.handshakeSignals || [];
+    let suggestedNewId = `HS_${cleanUnitShortName(srcUnit.id)}_To_${cleanUnitShortName(dstUnit.id)}`;
+    let suffix = 2;
+    while (existingSignals.some(s => s.id.toLowerCase() === suggestedNewId.toLowerCase())) {
+      suggestedNewId = `HS_${cleanUnitShortName(srcUnit.id)}_To_${cleanUnitShortName(dstUnit.id)}_${suffix++}`;
+    }
+
+    sigSel.innerHTML =
+      `<option value="__NEW__" selected>✨ 새 핸드셰이크 신호 자동 생성 (${escapeHtml(suggestedNewId)})</option>` +
+      existingSignals.map(s => `<option value="${escapeHtml(s.id)}">${escapeHtml(s.id)} — ${escapeHtml(s.description || '')}</option>`).join('');
+
+    document.getElementById('iuNewSignalIdInput').value = suggestedNewId;
+    document.getElementById('iuNewSignalDescInput').value = `${srcUnit.id} -> ${dstUnit.id}: 동기화 핸드셰이크 신호`;
+    document.getElementById('iuSignalValueSelect').value = 'true';
+
+    syncInterUnitModalSignalFields();
+    syncInterUnitProducerDefault();
+    syncInterUnitConsumerNextStates();
+
+    document.getElementById('interUnitLinkModal')?.classList.remove('hidden');
+  }
+
+  function closeInterUnitLinkModal() {
+    pendingInterUnitModalCtx = null;
+    document.getElementById('interUnitLinkModal')?.classList.add('hidden');
+  }
+
+  function syncInterUnitModalSignalFields() {
+    const isNew = document.getElementById('iuSignalSelect')?.value === '__NEW__';
+    document.getElementById('iuNewSignalIdWrap')?.classList.toggle('hidden', !isNew);
+    document.getElementById('iuNewSignalDescWrap')?.classList.toggle('hidden', !isNew);
+  }
+
+  function syncInterUnitProducerDefault() {
+    if (!pendingInterUnitModalCtx) return;
+    const srcUnit = project?.units?.[pendingInterUnitModalCtx.srcUnitIdx];
+    const srcStateId = document.getElementById('iuSrcStateSelect')?.value;
+    const st = srcUnit?.states.find(s => s.id === srcStateId);
+    const modeSel = document.getElementById('iuProducerModeSelect');
+    if (!st || !modeSel) return;
+    const canDirect = !st.action?.command || st.action.command === 'None' || st.action.command === 'SetSignal';
+    modeSel.value = canDirect ? 'direct' : 'appendStep';
+  }
+
+  function syncInterUnitConsumerNextStates() {
+    if (!pendingInterUnitModalCtx) return;
+    const dstUnit = project?.units?.[pendingInterUnitModalCtx.dstUnitIdx];
+    const dstStateId = document.getElementById('iuDstStateSelect')?.value;
+    const dstSt = dstUnit?.states.find(s => s.id === dstStateId);
+    const nextSel = document.getElementById('iuDstNextStateSelect');
+    if (!dstUnit || !nextSel) return;
+
+    const existingNext = dstSt?.transitions?.[0]?.toStateId;
+    const idxInUnit = dstUnit.states.findIndex(s => s.id === dstStateId);
+    const fallbackNext = existingNext || dstUnit.states[(idxInUnit + 1) % dstUnit.states.length]?.id || dstUnit.initialStateId;
+
+    nextSel.innerHTML = dstUnit.states
+      .map(s => `<option value="${escapeHtml(s.id)}" ${s.id === fallbackNext ? 'selected' : ''}>→ ${escapeHtml(s.id)} (${escapeHtml(s.name)})</option>`)
+      .join('');
+  }
+
+  function applyInterUnitHandshakeLink() {
+    if (!pendingInterUnitModalCtx || !project) return;
+    const { srcUnitIdx, dstUnitIdx } = pendingInterUnitModalCtx;
+    const srcUnit = project.units[srcUnitIdx];
+    const dstUnit = project.units[dstUnitIdx];
+    if (!srcUnit || !dstUnit) return;
+
+    const sigMode = document.getElementById('iuSignalSelect').value;
+    let sigId = sigMode;
+    const wantTrue = document.getElementById('iuSignalValueSelect').value === 'true';
+
+    if (sigMode === '__NEW__') {
+      sigId = (document.getElementById('iuNewSignalIdInput').value || '').trim().replace(/[^A-Za-z0-9_]/g, '_');
+      if (!sigId) {
+        alert('신규 핸드셰이크 신호 ID를 입력하십시오.');
+        return;
+      }
+      const desc = (document.getElementById('iuNewSignalDescInput').value || '').trim() || `${srcUnit.id} -> ${dstUnit.id}`;
+      if (!project.handshakeSignals.some(s => s.id.toLowerCase() === sigId.toLowerCase())) {
+        project.handshakeSignals.push({
+          id: sigId,
+          description: desc,
+          initialValue: !wantTrue
+        });
+      }
+    }
+
+    const srcStateId = document.getElementById('iuSrcStateSelect').value;
+    const producerMode = document.getElementById('iuProducerModeSelect').value;
+    const srcSt = srcUnit.states.find(s => s.id === srcStateId);
+    if (!srcSt) return;
+
+    let finalProducerStateId = srcSt.id;
+    if (producerMode === 'direct') {
+      srcSt.action.command = 'SetSignal';
+      srcSt.action.target = sigId;
+      srcSt.action.argument = wantTrue ? 'true' : 'false';
+      if (srcSt.transitions.length === 0) {
+        srcSt.transitions.push({
+          toStateId: srcUnit.initialStateId,
+          condition: `${sigId} == ${wantTrue ? 1 : 0}`,
+          label: '신호 송신 완료'
+        });
+      }
+    } else {
+      // Safe non-destructive chaining: insert dedicated SetSignal step immediately after srcSt
+      let stepId = `${srcSt.id}_Notify_${sigId.replace(/^HS_/i, '').slice(0, 12)}`;
+      let k = 2;
+      while (srcUnit.states.some(s => s.id === stepId)) {
+        stepId = `${srcSt.id}_Notify_${k++}`;
+      }
+      const prevTransitions = srcSt.transitions.length
+        ? srcSt.transitions.map(t => ({ ...t }))
+        : [{ toStateId: srcUnit.initialStateId, condition: 'true', label: '완료' }];
+      const firstCond = prevTransitions[0]?.condition || 'true';
+      const firstLbl = prevTransitions[0]?.label || '동작 완료';
+
+      const notifyState = {
+        id: stepId,
+        name: `${dstUnit.id} 동기화(${sigId}) 송신`,
+        nodeType: 'Action',
+        position: { x: (srcSt.position?.x || 40), y: (srcSt.position?.y || 40) + 95 },
+        action: { command: 'SetSignal', target: sigId, argument: wantTrue ? 'true' : 'false', scriptPreview: '' },
+        timeoutMs: 1000,
+        timeoutAlarmCode: 0,
+        transitions: prevTransitions.map((pt, idx) => ({
+          toStateId: pt.toStateId,
+          condition: idx === 0 ? `${sigId} == ${wantTrue ? 1 : 0}` : pt.condition,
+          label: pt.label || '동기화 완료'
+        }))
+      };
+      srcSt.transitions = [{ toStateId: stepId, condition: firstCond, label: firstLbl }];
+      srcUnit.states.push(notifyState);
+      finalProducerStateId = stepId;
+    }
+
+    // Wire Consumer State Guard Condition
+    const dstStateId = document.getElementById('iuDstStateSelect').value;
+    const dstNextStateId = document.getElementById('iuDstNextStateSelect').value;
+    const dstSt = dstUnit.states.find(s => s.id === dstStateId);
+    if (dstSt) {
+      const guardExpr = `${sigId} == ${wantTrue ? 1 : 0}`;
+      const existingTr = dstSt.transitions.find(t => t.toStateId === dstNextStateId);
+      if (existingTr) {
+        if (!existingTr.condition.includes(sigId)) {
+          existingTr.condition = (!existingTr.condition || existingTr.condition.trim() === 'true')
+            ? guardExpr
+            : `${existingTr.condition} && ${guardExpr}`;
+        }
+      } else {
+        dstSt.transitions.push({
+          toStateId: dstNextStateId,
+          condition: guardExpr,
+          label: `${sigId} 수신`
+        });
+      }
+    }
+
+    closeInterUnitLinkModal();
+    selectedUnitIndex = srcUnitIdx;
+    selectedStateId = finalProducerStateId;
+    setInspectorDrawerOpen(true);
+    markDirty();
+    fitFsmCanvas();
+    renderUnitStrip();
+    renderFsmGraph();
+    renderNodeInspector();
+    showToast(`⚡ 유닛 간 핸드셰이크 연결 완료: ${srcUnit.id}.${finalProducerStateId} ━━[${sigId}]━━▶ ${dstUnit.id}.${dstStateId}`, true);
+  }
+
+  function disconnectInterUnitLink(signalId, dstUnitIdx, dstStateId, dstTransitionIdx) {
+    const dstUnit = project?.units?.[dstUnitIdx];
+    const dstSt = dstUnit?.states.find(s => s.id === dstStateId);
+    const tr = dstSt?.transitions?.[dstTransitionIdx];
+    if (tr) {
+      const escapedSig = signalId.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+      const cleaned = tr.condition
+        .replace(new RegExp(`\\s*&&\\s*!?\\b${escapedSig}\\b\\s*(==\\s*(0|1|true|false))?`, 'g'), '')
+        .replace(new RegExp(`!?\\b${escapedSig}\\b\\s*(==\\s*(0|1|true|false))?\\s*&&\\s*`, 'g'), '')
+        .replace(new RegExp(`^\\s*!?\\b${escapedSig}\\b\\s*(==\\s*(0|1|true|false))?\\s*$`), 'true')
+        .trim();
+      tr.condition = cleaned || 'true';
+      markDirty();
+      renderFsmGraph();
+      renderNodeInspector();
+      showToast(`유닛 간 핸드셰이크 조건(${signalId})이 ${dstUnit.id}.${dstStateId}에서 해제되었습니다.`, true);
+    }
+  }
+
+  // =========================================================================
+  // Eye-Level Right Side Drawer Node & Handshake Inspector
+  // =========================================================================
+  function buildTargetSuggestions(command) {
+    if (!project) return [];
+    switch (command) {
+      case 'MoveAxisNamed': return (project.axes || []).map(a => a.id);
+      case 'CylinderActuate': return (project.devices || []).filter(d => d.type === 'Cylinder').map(d => d.id);
+      case 'VacuumActuate': return (project.devices || []).filter(d => d.type === 'Vacuum').map(d => d.id);
+      case 'SetSignal': return (project.handshakeSignals || []).map(s => s.id);
+      case 'DwellRecipeParam': return ['Recipe'];
+      case 'InvokeCustomHook': return ['AlignVisionCheck', 'CustomProcessHook'];
+      default: return [];
+    }
+  }
+
+  function buildArgumentSuggestions(command, target) {
+    if (!project) return [];
+    switch (command) {
+      case 'MoveAxisNamed': {
+        const ax = (project.axes || []).find(a => a.id === target);
+        return ax ? Object.keys(ax.positions || {}) : [];
+      }
+      case 'CylinderActuate': return ['Fwd', 'Bwd'];
+      case 'VacuumActuate': return ['Suction', 'Release'];
+      case 'SetSignal': return ['true', 'false'];
+      case 'DwellRecipeParam': {
+        const rcp = project.recipes?.[0];
+        return rcp ? Object.keys(rcp.parameters || {}) : [];
+      }
+      default: return [];
+    }
+  }
+
   function renderNodeInspector() {
     const box = document.getElementById('nodeInspector');
+    if (!box) return;
+    box.classList.toggle('wide', inspectorWide);
+    box.classList.toggle('collapsed', !inspectorOpen);
+
     const unit = currentUnit();
     if (!unit || !selectedStateId) {
-      box.innerHTML = '<div style="color:#94a3b8">상태 노드를 클릭하여 편집하십시오.</div>';
+      box.innerHTML = `
+        <div class="insp-drawer-header">
+          <strong>📋 노드 속성 편집기</strong>
+          <button class="btn btn-sm" id="btnCollapseInspectorEmpty">✕ 접기</button>
+        </div>
+        <div class="insp-drawer-body" style="color:#94a3b8;">캔버스에서 상태 노드를 클릭하면 이곳에서 한눈에 편집할 수 있습니다.</div>
+      `;
+      document.getElementById('btnCollapseInspectorEmpty')?.addEventListener('click', () => setInspectorDrawerOpen(false));
       return;
     }
+
     const st = unit.states.find(s => s.id === selectedStateId);
     if (!st) return;
 
     const commands = ['None', 'MoveAxisNamed', 'CylinderActuate', 'VacuumActuate', 'SetSignal', 'DwellRecipeParam', 'InvokeCustomHook'];
     const nodeTypes = ['Initial', 'Action', 'Wait', 'CustomScript', 'CycleComplete'];
+    const targetOpts = buildTargetSuggestions(st.action.command);
+    const argOpts = buildArgumentSuggestions(st.action.command, st.action.target);
 
-    const trRowsHtml = st.transitions.map((tr, idx) => `
-      <div class="tr-row">
-        <select data-tr-to="${idx}" class="inline-input">
-          ${unit.states.map(opt => `<option value="${opt.id}" ${opt.id === tr.toStateId ? 'selected' : ''}>-> ${escapeHtml(opt.id)}</option>`).join('')}
-        </select>
-        <input type="text" data-tr-cond="${idx}" class="inline-input mono" placeholder="전이 조건식 (Guard)" value="${escapeHtml(tr.condition)}" />
-        <input type="text" data-tr-lbl="${idx}" class="inline-input" placeholder="라벨" value="${escapeHtml(tr.label || '')}" />
-        <button class="btn btn-sm btn-danger-outline" data-tr-del="${idx}">삭제</button>
+    const allHsLinks = collectInterUnitHandshakeLinks();
+    const myOutgoingHs = allHsLinks.filter(l => l.srcUnitIdx === selectedUnitIndex && l.srcStateId === st.id);
+    const myIncomingHs = allHsLinks.filter(l => l.dstUnitIdx === selectedUnitIndex && l.dstStateId === st.id);
+
+    const hsHtml = [
+      ...myOutgoingHs.map(l => `
+        <div class="insp-hs-pill">
+          <span style="cursor:pointer;" data-jump-u="${l.dstUnitIdx}" data-jump-s="${escapeHtml(l.dstStateId)}">
+            📤 <strong>${escapeHtml(l.signalId)}</strong> → ${escapeHtml(l.dstUnitId)}.${escapeHtml(l.dstStateId)}
+          </span>
+          <button class="btn btn-sm btn-danger-outline" data-unlink-sig="${escapeHtml(l.signalId)}" data-unlink-u="${l.dstUnitIdx}" data-unlink-s="${escapeHtml(l.dstStateId)}" data-unlink-tr="${l.dstTransitionIdx}">해제</button>
+        </div>
+      `),
+      ...myIncomingHs.map(l => `
+        <div class="insp-hs-pill">
+          <span style="cursor:pointer;" data-jump-u="${l.srcUnitIdx}" data-jump-s="${escapeHtml(l.srcStateId)}">
+            📥 <strong>${escapeHtml(l.signalId)}</strong> ← ${escapeHtml(l.srcUnitId)}.${escapeHtml(l.srcStateId)}
+          </span>
+          <button class="btn btn-sm btn-danger-outline" data-unlink-sig="${escapeHtml(l.signalId)}" data-unlink-u="${l.dstUnitIdx}" data-unlink-s="${escapeHtml(l.dstStateId)}" data-unlink-tr="${l.dstTransitionIdx}">해제</button>
+        </div>
+      `)
+    ].join('');
+
+    const trCardsHtml = st.transitions.map((tr, idx) => `
+      <div class="insp-tr-card">
+        <div style="display:flex;justify-content:space-between;gap:5px;align-items:center;">
+          <select data-tr-to="${idx}" class="inline-input mono" style="flex:1;font-weight:700;color:#7dd3fc;">
+            ${unit.states.map(opt => `<option value="${escapeHtml(opt.id)}" ${opt.id === tr.toStateId ? 'selected' : ''}>→ ${escapeHtml(opt.id)} (${escapeHtml(opt.name)})</option>`).join('')}
+          </select>
+          <button class="btn btn-sm btn-danger-outline" data-tr-del="${idx}">삭제</button>
+        </div>
+        <div>
+          <label class="iu-field-lbl">전이 조건식 (Guard Expression)</label>
+          <input type="text" data-tr-cond="${idx}" class="inline-input mono" placeholder="예: Axis_Z.InPos(Pos_SafeUp) && HS_PartReady == 1" value="${escapeHtml(tr.condition)}" />
+        </div>
+        <div>
+          <label class="iu-field-lbl">화살표 표시 라벨</label>
+          <input type="text" data-tr-lbl="${idx}" class="inline-input" placeholder="화살표 설명 라벨" value="${escapeHtml(tr.label || '')}" />
+        </div>
       </div>
     `).join('');
 
+    const otherUnitIdx = project.units.findIndex((_, idx) => idx !== selectedUnitIndex);
+
     box.innerHTML = `
-      <div style="display:flex;justify-content:space-between;align-items:center;">
-        <strong>노드 편집: <span class="mono" style="color:#38bdf8">${escapeHtml(unit.id)}.${escapeHtml(st.id)}</span></strong>
-        <button class="btn btn-sm" id="addTrRowBtn">+ 전이 조건 추가</button>
-      </div>
-      <div class="inspector-grid">
-        <div class="inspector-field">
-          <label>상태 이름</label>
-          <input id="inspName" type="text" value="${escapeHtml(st.name)}" />
-        </div>
-        <div class="inspector-field">
-          <label>노드 유형 (NodeType)</label>
-          <select id="inspType">
-            ${nodeTypes.map(nt => `<option value="${nt}" ${nt === st.nodeType ? 'selected' : ''}>${nt}</option>`).join('')}
-          </select>
-        </div>
-        <div class="inspector-field">
-          <label>액션 명령 (Command)</label>
-          <select id="inspCmd">
-            ${commands.map(c => `<option value="${c}" ${c === st.action.command ? 'selected' : ''}>${c}</option>`).join('')}
-          </select>
-        </div>
-        <div class="inspector-field">
-          <label>제한시간(ms) / 알람코드</label>
-          <div style="display:flex;gap:4px;">
-            <input id="inspTimeout" type="number" value="${st.timeoutMs || 0}" title="Timeout ms" />
-            <input id="inspAlarm" type="number" value="${st.timeoutAlarmCode || 0}" title="Alarm Code" />
+      <div class="insp-drawer-header">
+        <div style="min-width:0;">
+          <div style="font-size:10px;color:#94a3b8;">선택된 유닛 · 상태 노드</div>
+          <div class="mono" style="font-size:12.5px;font-weight:800;color:#38bdf8;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;">
+            ${escapeHtml(unit.id)} · ${escapeHtml(st.id)}
           </div>
         </div>
-        <div class="inspector-field" style="grid-column: span 2;">
-          <label>대상 디바이스/신호/훅 (Target: 예 Axis_X, Cyl_StageClamp, HS_PartReady)</label>
-          <input id="inspTarget" type="text" class="mono" value="${escapeHtml(st.action.target || '')}" />
-        </div>
-        <div class="inspector-field" style="grid-column: span 2;">
-          <label>액션 인자 (Argument: 예 Pos_PickTray, Fwd, Suction, true, PickDwellMs)</label>
-          <input id="inspArg" type="text" class="mono" value="${escapeHtml(st.action.argument || '')}" />
+        <div style="display:flex;gap:4px;flex-shrink:0;">
+          <button class="btn btn-sm" id="btnExpandInspector">${inspectorWide ? '⤡ 기본폭' : '⤢ 넓게'}</button>
+          <button class="btn btn-sm" id="btnCollapseInspector">✕ 접기</button>
         </div>
       </div>
-      ${(st.nodeType === 'CustomScript' || st.action.command === 'InvokeCustomHook') ? `
-        <div class="roslyn-editor-wrap">
-          <div style="display:flex;justify-content:space-between;align-items:center;">
-            <strong style="color:#a5f3fc">Roslyn 실시간 C# 공정 스크립트 편집기 (Execute(ScriptExecutionContext ctx))</strong>
-            <button class="btn btn-sm btn-start" id="compileScriptBtn">⚡ Roslyn 컴파일 검증</button>
-          </div>
-          <textarea id="inspScriptCode" class="roslyn-textarea" spellcheck="false">${escapeHtml(st.action.scriptPreview || '// return ScriptResult.Ok();')}</textarea>
-          <div id="roslynDiagBox" class="roslyn-diag hidden"></div>
+
+      <div class="insp-drawer-body">
+        <!-- Quick Node Jump within Current Unit -->
+        <div style="display:flex;gap:5px;align-items:center;">
+          <select id="inspQuickNodeSelect" class="inline-input mono" style="font-size:11px;">
+            ${unit.states.map(s => `<option value="${escapeHtml(s.id)}" ${s.id === st.id ? 'selected' : ''}>[${escapeHtml(s.nodeType)}] ${escapeHtml(s.id)} — ${escapeHtml(s.name)}</option>`).join('')}
+          </select>
         </div>
-      ` : ''}
-      <div class="transitions-list">${trRowsHtml}</div>
+
+        <!-- Section 1: Identity & Timeout -->
+        <div class="insp-section-card">
+          <div class="insp-section-title"><span>① 기본 속성 &amp; 타임아웃</span></div>
+          <div class="inspector-field">
+            <label>상태 이름 (화면 표시명)</label>
+            <input id="inspName" type="text" value="${escapeHtml(st.name)}" />
+          </div>
+          <div class="insp-form-row">
+            <div class="inspector-field">
+              <label>노드 유형</label>
+              <select id="inspType">
+                ${nodeTypes.map(nt => `<option value="${nt}" ${nt === st.nodeType ? 'selected' : ''}>${nt}</option>`).join('')}
+              </select>
+            </div>
+            <div class="inspector-field">
+              <label>제한시간(ms) / 알람코드</label>
+              <div style="display:flex;gap:4px;">
+                <input id="inspTimeout" type="number" value="${st.timeoutMs || 0}" placeholder="ms" />
+                <input id="inspAlarm" type="number" value="${st.timeoutAlarmCode || 0}" placeholder="Code" />
+              </div>
+            </div>
+          </div>
+        </div>
+
+        <!-- Section 2: Device / Signal Action -->
+        <div class="insp-section-card">
+          <div class="insp-section-title"><span>② 진입 실행 액션 (Entry Action)</span></div>
+          <div class="inspector-field">
+            <label>액션 명령 (Command)</label>
+            <select id="inspCmd">
+              ${commands.map(c => `<option value="${c}" ${c === st.action.command ? 'selected' : ''}>${c}</option>`).join('')}
+            </select>
+          </div>
+          <div class="inspector-field">
+            <label>대상 디바이스 / 신호 / 훅 (Target)</label>
+            <input id="inspTarget" list="inspTargetDatalist" type="text" class="mono" value="${escapeHtml(st.action.target || '')}" placeholder="클릭 시 자동완성 목록 표시" />
+            <datalist id="inspTargetDatalist">
+              ${targetOpts.map(o => `<option value="${escapeHtml(o)}"></option>`).join('')}
+            </datalist>
+          </div>
+          <div class="inspector-field">
+            <label>액션 인자 (Argument: 포지션명, Fwd/Bwd, true/false)</label>
+            <input id="inspArg" list="inspArgDatalist" type="text" class="mono" value="${escapeHtml(st.action.argument || '')}" placeholder="클릭 시 인자 후보 표시" />
+            <datalist id="inspArgDatalist">
+              ${argOpts.map(o => `<option value="${escapeHtml(o)}"></option>`).join('')}
+            </datalist>
+          </div>
+        </div>
+
+        <!-- Section 3: Inter-Unit Handshake Links -->
+        <div class="insp-section-card">
+          <div class="insp-section-title">
+            <span style="color:#e9d5ff;">③ 🔗 유닛 간 핸드셰이크 연결</span>
+            ${otherUnitIdx >= 0 ? `<button class="btn btn-sm btn-save" id="btnInspAddInterLink">+ 다른 유닛 연결</button>` : ''}
+          </div>
+          ${hsHtml || '<div style="font-size:11px;color:#94a3b8;">연결된 타 유닛 신호가 없습니다. 캔버스에서 노드의 <strong>⊕ 포트</strong>를 다른 유닛 노드로 드래그하거나 위 버튼을 클릭하세요.</div>'}
+        </div>
+
+        <!-- Section 4: Outgoing Transitions -->
+        <div class="insp-section-card">
+          <div class="insp-section-title">
+            <span>④ 다음 단계 전이 조건 (${st.transitions.length}개)</span>
+            <button class="btn btn-sm" id="addTrRowBtn">+ 전이 추가</button>
+          </div>
+          <div class="transitions-list">${trCardsHtml || '<div style="font-size:11px;color:#94a3b8;">등록된 전이 조건이 없습니다.</div>'}</div>
+        </div>
+
+        <!-- Section 5: Roslyn Dynamic C# Script -->
+        ${(st.nodeType === 'CustomScript' || st.action.command === 'InvokeCustomHook') ? `
+          <div class="roslyn-editor-wrap" style="margin-top:0;">
+            <div style="display:flex;justify-content:space-between;align-items:center;gap:6px;">
+              <strong style="color:#a5f3fc;font-size:11px;">⑤ ⚡ Roslyn C# 스크립트</strong>
+              <button class="btn btn-sm btn-start" id="compileScriptBtn">⚡ 컴파일 검증</button>
+            </div>
+            <textarea id="inspScriptCode" class="roslyn-textarea" spellcheck="false">${escapeHtml(st.action.scriptPreview || '// return ScriptResult.Ok();')}</textarea>
+            <div id="roslynDiagBox" class="roslyn-diag hidden"></div>
+          </div>
+        ` : ''}
+      </div>
     `;
+
+    document.getElementById('btnExpandInspector')?.addEventListener('click', () => {
+      inspectorWide = !inspectorWide;
+      renderNodeInspector();
+    });
+    document.getElementById('btnCollapseInspector')?.addEventListener('click', () => {
+      setInspectorDrawerOpen(false);
+    });
+    document.getElementById('inspQuickNodeSelect')?.addEventListener('change', e => {
+      selectedStateId = e.target.value;
+      renderFsmGraph();
+      renderNodeInspector();
+    });
+    document.getElementById('btnInspAddInterLink')?.addEventListener('click', () => {
+      if (otherUnitIdx >= 0) {
+        openInterUnitLinkModal(selectedUnitIndex, st.id, otherUnitIdx, project.units[otherUnitIdx].initialStateId);
+      }
+    });
+
+    box.querySelectorAll('[data-jump-u]').forEach(el => {
+      el.addEventListener('click', () => {
+        selectedUnitIndex = parseInt(el.dataset.jumpU, 10);
+        selectedStateId = el.dataset.jumpS;
+        renderUnitStrip();
+        renderFsmGraph();
+        renderNodeInspector();
+      });
+    });
+
+    box.querySelectorAll('[data-unlink-sig]').forEach(btn => {
+      btn.addEventListener('click', () => {
+        disconnectInterUnitLink(
+          btn.dataset.unlinkSig,
+          parseInt(btn.dataset.unlinkU, 10),
+          btn.dataset.unlinkS,
+          parseInt(btn.dataset.unlinkTr, 10)
+        );
+      });
+    });
 
     document.getElementById('inspName').addEventListener('input', e => {
       st.name = e.target.value; markDirty(); renderFsmGraph();
@@ -984,6 +1907,9 @@
     });
     document.getElementById('inspCmd').addEventListener('change', e => {
       st.action.command = e.target.value; markDirty(); renderFsmGraph(); renderNodeInspector();
+    });
+    document.getElementById('inspTarget').addEventListener('change', e => {
+      st.action.target = e.target.value; markDirty(); renderFsmGraph(); renderNodeInspector();
     });
     document.getElementById('inspTarget').addEventListener('input', e => {
       st.action.target = e.target.value; markDirty(); renderFsmGraph();
@@ -1037,7 +1963,7 @@
     box.querySelectorAll('[data-tr-cond]').forEach(inp => {
       inp.addEventListener('input', () => {
         st.transitions[parseInt(inp.dataset.trCond, 10)].condition = inp.value;
-        markDirty();
+        markDirty(); renderFsmGraph();
       });
     });
     box.querySelectorAll('[data-tr-lbl]').forEach(inp => {
@@ -2116,8 +3042,8 @@
       banner.classList.add('hidden');
     }
 
-    renderUnitStrip();
-    if (!dragCtx) {
+    if (!dragCtx && !wireDragCtx && !panCtx) {
+      renderUnitStrip();
       renderFsmGraph();
     }
     renderHandshakeBar();
