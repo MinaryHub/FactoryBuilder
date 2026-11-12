@@ -135,7 +135,7 @@
             <div class="card-header">
               <div>
                 <h2>기구학 디지털 트윈 &amp; 유닛 간 핸드셰이크 버스</h2>
-                <span class="subtext">마우스 드래그 회전 / 휠 줌 | 핸드셰이크 칩 클릭 시 수동 강제 토글</span>
+                <span class="subtext">360° 무제한 자유 회전(드래그) · 평행이동(우클릭/Shift+드래그) · 휠 줌 · 더블클릭 리셋</span>
               </div>
               <div style="display:flex;gap:4px;flex-shrink:0;">
                 <button class="btn btn-sm btn-reset" id="btnTwin3d">3D 입체 뷰</button>
@@ -907,7 +907,7 @@
             <button class="btn btn-sm btn-reset" id="btnBlackboxJumpZero">🎯 t=0ms 알람 시점</button>
           </div>
 
-          <canvas id="blackboxTwinCanvas" style="width:100%;height:275px;background:#070c16;border:1px solid #28344e;border-radius:8px;"></canvas>
+          <canvas id="blackboxTwinCanvas" class="twin-canvas-3d" style="width:100%;height:275px;border:1px solid #28344e;border-radius:8px;"></canvas>
 
           <div class="blackbox-scrubber-box" id="blackboxScrubberBox">
             <div style="display:flex;justify-content:space-between;align-items:center;font-size:12px;margin-bottom:4px;">

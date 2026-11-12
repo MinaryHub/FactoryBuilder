@@ -467,12 +467,12 @@
       tip: '테스트 중 신호칩을 마우스로 클릭하면 수동으로 켜짐(ON) / 꺼짐(OFF) 상태를 강제로 바꿔볼 수 있습니다.'
     },
     {
-      selector: '#twin3dCanvas, #hmiTwin3d',
+      selector: '#twin3dCanvas, #hmiTwin3d, #blackboxTwinCanvas',
       key: 'twin-3d',
-      badge: '3D 가상 설비',
-      title: '🎥 실시간 3D 기구학 디지털 트윈 뷰어',
-      desc: '실제 모터 엔코더 좌표와 실린더·진공 센서 신호를 받아 1초에 20번 이상 실시간으로 똑같이 움직이는 3차원 가상 장비입니다.',
-      tip: '마우스 왼쪽 버튼을 누른 채 드래그하면 회전하고, 마우스 휠을 굴리면 확대/축소됩니다.'
+      badge: '3D 무제한 자유 궤도 뷰어',
+      title: '🎥 실시간 3D 기구학 디지털 트윈 (360° Free Orbit)',
+      desc: '상·하·좌·우·바닥 저면(Bottom)·수직 평면(Top)까지 각도 제약이나 짐벌락(Gimbal Lock) 없이 전방향 360° 자유 회전이 가능한 쿼터니언 트랙볼 뷰어입니다.',
+      tip: '좌클릭 드래그: 360° 무제한 회전 | 우클릭(또는 Shift+드래그): 화면 이동 | 휠: 줌 | 더블클릭: 시점 초기화 | 우측 상단 X·Y·Z 기즈모 클릭: 정면·평면·저면·측면 즉시 전환!'
     },
     {
       selector: '#btnTwin3d, #btnTwin2d, #btnTwinResetCam, #hmiResetCamBtn',
