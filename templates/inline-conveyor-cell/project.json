@@ -469,6 +469,17 @@
         "Retry",
         "Ignore"
       ]
+    },
+    {
+      "code": 7001,
+      "name": "ALM_RT_WATCHDOG_JITTER",
+      "severity": "Warning",
+      "message": "L1 실시간 커널 스캔 지터(Jitter)가 허용 가드밴드(1500us)를 초과했습니다.",
+      "causeHint": "Ubuntu Server PREEMPT_RT 커널 및 GRUB isolcpus 코어 격리 설정 점검",
+      "recoveryOptions": [
+        "Retry",
+        "Ignore"
+      ]
     }
   ],
   "recipes": [

@@ -8,6 +8,7 @@ using FactoryBuilder.Core.Hal;
 using FactoryBuilder.Core.Logistics;
 using FactoryBuilder.Core.Management;
 using FactoryBuilder.Core.Models;
+using FactoryBuilder.Core.MotionAndRt;
 using FactoryBuilder.Core.PackMl;
 using FactoryBuilder.Core.Production;
 using FactoryBuilder.Core.Traceability;
@@ -1047,8 +1048,78 @@ app.Map("/ws/telemetry", async context =>
     }
 });
 
-var port = Environment.GetEnvironmentVariable("FB_PORT") ?? "5180";
-app.Run($"http://127.0.0.1:{port}");
+app.MapGet("/api/rt-motion/dashboard", (double? startPos, double? targetPos, double? maxVel, double? maxAccel, double? maxJerk) =>
+{
+    var s0 = startPos ?? 0.0;
+    var s1 = targetPos ?? 360.0;
+    var v = maxVel ?? 1000.0;
+    var a = maxAccel ?? 6000.0;
+    var j = maxJerk ?? 60000.0;
+    var scurve = SevenSegmentSCurvePlanner.GenerateProfile(s0, s1, v, a, j, 140);
+    var rt = controller.RtMonitor.GetSnapshot(controller.Context.Project.Equipment.FastScanCycleMs);
+    return Results.Json(new
+    {
+        rtKernel = rt,
+        scurve,
+        ubuntuDeploy = new
+        {
+            systemdServicePath = "deploy/ubuntu/factorybuilder.service",
+            installerScriptPath = "deploy/ubuntu/install-ubuntu-server.sh",
+            kioskScriptPath = "deploy/ubuntu/kiosk-hmi.sh",
+            dockerfilePath = "Dockerfile",
+            quickInstallCmd = "sudo bash deploy/ubuntu/install-ubuntu-server.sh --bind 0.0.0.0 --port 5180",
+            dockerComposeCmd = "docker compose up -d --build"
+        }
+    }, EquipmentProject.JsonOptions);
+});
+
+app.MapPost("/api/rt-motion/scurve", (SCurveComputeDto dto) =>
+{
+    var profile = SevenSegmentSCurvePlanner.GenerateProfile(
+        dto.StartPos,
+        dto.TargetPos,
+        dto.MaxVelocity,
+        dto.MaxAcceleration,
+        dto.MaxJerk,
+        140);
+    return Results.Json(profile, EquipmentProject.JsonOptions);
+});
+
+app.MapPost("/api/rt-motion/watchdog", (RtWatchdogConfigDto dto) =>
+{
+    if (dto.GuardbandLimitUs.HasValue)
+    {
+        controller.RtMonitor.GuardbandLimitUs = Math.Clamp(dto.GuardbandLimitUs.Value, 200.0, 20000.0);
+    }
+    if (dto.InjectJitterSpike.HasValue)
+    {
+        controller.RtMonitor.InjectJitterSpike = dto.InjectJitterSpike.Value;
+        if (dto.InjectJitterSpike.Value)
+        {
+            var (_, exceeded, detail) = controller.RtMonitor.StepScanAndKickWatchdog(controller.Context.Project.Equipment.FastScanCycleMs);
+            if (exceeded && detail is not null)
+            {
+                controller.Context.Alarms.Raise(7001, "HAL.RTWatchdog", detail);
+            }
+        }
+    }
+    if (dto.ResetStats == true)
+    {
+        controller.RtMonitor.ResetStats();
+    }
+    var snap = controller.RtMonitor.GetSnapshot(controller.Context.Project.Equipment.FastScanCycleMs);
+    return Results.Json(new
+    {
+        accepted = true,
+        message = snap.InjectJitterSpike
+            ? $"실시간 스캔 지터 스파이크 주입됨 ({snap.LastJitterUs:F1} µs > {snap.GuardbandLimitUs:F0} µs, #7001 발생)"
+            : "L1 실시간 커널 지터·워치독 모니터 설정 갱신 완료",
+        rtKernel = snap
+    }, EquipmentProject.JsonOptions);
+});
+
+var bindCfg = ServerNetworkBindResolver.Resolve();
+app.Run(bindCfg.KestrelListenUrl);
 
 await loopCts.CancelAsync();
 await runtimeLoop;
@@ -1113,3 +1184,13 @@ public sealed record R2RConfigDto(
     bool? ResetOffsets = null,
     int? SimulateDriftCycles = null);
 public sealed record BlackboxFreezeDto(string? Reason = null);
+public sealed record SCurveComputeDto(
+    double StartPos = 0.0,
+    double TargetPos = 360.0,
+    double MaxVelocity = 1000.0,
+    double MaxAcceleration = 6000.0,
+    double MaxJerk = 60000.0);
+public sealed record RtWatchdogConfigDto(
+    bool? InjectJitterSpike = null,
+    double? GuardbandLimitUs = null,
+    bool? ResetStats = null);

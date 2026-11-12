@@ -47,6 +47,7 @@
     setInterval(pollAnalyticsIfActive, 1200);
     setInterval(pollLogisticsIfActive, 180);
     setInterval(pollTraceabilityIfActive, 1000);
+    setInterval(pollRtMotionIfActive, 900);
   }
 
   function markDirty(flag = true) {
@@ -71,6 +72,7 @@
         if (btn.dataset.tab === 'tab-scope') pollOscilloscopeIfActive(true);
         if (btn.dataset.tab === 'tab-logistics') pollLogisticsIfActive(true);
         if (btn.dataset.tab === 'tab-trace-apc') pollTraceabilityIfActive(true);
+        if (btn.dataset.tab === 'tab-rt-scurve') pollRtMotionIfActive(true);
       });
     });
 
@@ -376,6 +378,41 @@
       }
     });
     document.getElementById('btnBlackboxPlayPause')?.addEventListener('click', toggleBlackboxPlayback);
+
+    // Tab 13 7-Segment S-Curve Trajectory & Ubuntu Server RT / Watchdog Controls
+    document.getElementById('btnScurvePresetFull')?.addEventListener('click', async () => {
+      document.getElementById('inpScurveTarget').value = '360';
+      document.getElementById('inpScurveVel').value = '1000';
+      document.getElementById('inpScurveAccel').value = '6000';
+      document.getElementById('inpScurveJerk').value = '60000';
+      await computeSCurveFromInputs();
+    });
+    document.getElementById('btnScurvePresetMicro')?.addEventListener('click', async () => {
+      document.getElementById('inpScurveTarget').value = '5';
+      document.getElementById('inpScurveVel').value = '800';
+      document.getElementById('inpScurveAccel').value = '5000';
+      document.getElementById('inpScurveJerk').value = '50000';
+      await computeSCurveFromInputs();
+    });
+    document.getElementById('btnScurveCompute')?.addEventListener('click', computeSCurveFromInputs);
+    document.getElementById('btnRtInjectSpike')?.addEventListener('click', async () => {
+      const next = !(latestRtKernelState?.injectJitterSpike);
+      const guardbandLimitUs = parseFloat(document.getElementById('inpRtGuardbandUs')?.value || '1500');
+      const res = await postJson('/api/rt-motion/watchdog', { injectJitterSpike: next, guardbandLimitUs });
+      showToast(res.message || '지터 스파이크 설정 변경', !next);
+      if (res.rtKernel) renderRtKernelDashboard(res.rtKernel);
+    });
+    document.getElementById('btnRtResetStats')?.addEventListener('click', async () => {
+      const guardbandLimitUs = parseFloat(document.getElementById('inpRtGuardbandUs')?.value || '1500');
+      const res = await postJson('/api/rt-motion/watchdog', { resetStats: true, guardbandLimitUs });
+      showToast('L1 스캔 지터 히스토그램 및 스파이크 결함이 초기화되었습니다.', true);
+      if (res.rtKernel) renderRtKernelDashboard(res.rtKernel);
+    });
+    document.getElementById('inpRtGuardbandUs')?.addEventListener('change', async e => {
+      const guardbandLimitUs = parseFloat(e.target.value || '1500');
+      const res = await postJson('/api/rt-motion/watchdog', { guardbandLimitUs });
+      if (res.rtKernel) renderRtKernelDashboard(res.rtKernel);
+    });
 
     // Tab 8 Vision & Calibration Controls
     document.getElementById('btnVisTrigOk')?.addEventListener('click', () =>
@@ -3136,6 +3173,335 @@
     }
     const btn = document.getElementById('btnBlackboxPlayPause');
     if (btn) btn.textContent = '▶ 슬로모션 재생';
+  }
+
+  // =========================================================================
+  // Tab 13: 7-Segment S-Curve Trajectory & Ubuntu Server RT / Watchdog
+  // =========================================================================
+  let latestRtKernelState = null;
+  let latestSCurveProfile = null;
+
+  async function pollRtMotionIfActive(force = false) {
+    const panel = document.getElementById('tab-rt-scurve');
+    if (!force && (!panel || !panel.classList.contains('active'))) return;
+    try {
+      const targetPos = parseFloat(document.getElementById('inpScurveTarget')?.value || '360');
+      const maxVel = parseFloat(document.getElementById('inpScurveVel')?.value || '1000');
+      const maxAccel = parseFloat(document.getElementById('inpScurveAccel')?.value || '6000');
+      const maxJerk = parseFloat(document.getElementById('inpScurveJerk')?.value || '60000');
+      const url = `/api/rt-motion/dashboard?startPos=0&targetPos=${encodeURIComponent(targetPos)}&maxVel=${encodeURIComponent(maxVel)}&maxAccel=${encodeURIComponent(maxAccel)}&maxJerk=${encodeURIComponent(maxJerk)}`;
+      const resp = await fetch(url);
+      if (!resp.ok) return;
+      const data = await resp.json();
+      if (data.scurve && (!latestSCurveProfile || force)) {
+        renderSCurveProfile(data.scurve);
+      }
+      if (data.rtKernel) {
+        renderRtKernelDashboard(data.rtKernel);
+      }
+    } catch {
+      // Ignore transient poll error
+    }
+  }
+
+  async function computeSCurveFromInputs() {
+    const targetPos = parseFloat(document.getElementById('inpScurveTarget')?.value || '360');
+    const maxVelocity = parseFloat(document.getElementById('inpScurveVel')?.value || '1000');
+    const maxAcceleration = parseFloat(document.getElementById('inpScurveAccel')?.value || '6000');
+    const maxJerk = parseFloat(document.getElementById('inpScurveJerk')?.value || '60000');
+    const profile = await postJson('/api/rt-motion/scurve', {
+      startPos: 0,
+      targetPos,
+      maxVelocity,
+      maxAcceleration,
+      maxJerk
+    });
+    if (profile && profile.samples) {
+      renderSCurveProfile(profile);
+      showToast(`7구간 S-Curve 계산 완료: ${profile.totalDurationMs.toFixed(1)}ms (잔류진동 -${profile.vibrationReductionPct.toFixed(1)}%)`, true);
+    }
+  }
+
+  function renderSCurveProfile(profile) {
+    latestSCurveProfile = profile;
+    const badge = document.getElementById('scurveRegimeBadge');
+    if (badge) {
+      badge.textContent = profile.profileRegime;
+    }
+
+    const kpi = document.getElementById('scurveKpiCards');
+    if (kpi) {
+      const diffMs = (profile.totalDurationMs - profile.trapezoidDurationMs).toFixed(1);
+      kpi.innerHTML = `
+        <div class="axis-mini"><div class="axis-mini-top"><span>S-Curve 총 도달시간</span></div><div class="axis-mini-pos" style="color:#38bdf8;">${profile.totalDurationMs.toFixed(1)} ms</div></div>
+        <div class="axis-mini"><div class="axis-mini-top"><span>사다리꼴 대비 시간차</span></div><div class="axis-mini-pos" style="color:#cbd5e1;">+${diffMs} ms (Trap ${profile.trapezoidDurationMs.toFixed(1)}ms)</div></div>
+        <div class="axis-mini"><div class="axis-mini-top"><span>구간 시간 (Tj / Ta / Tv)</span></div><div class="axis-mini-pos" style="color:#a78bfa;">${(profile.tjSec * 1000).toFixed(0)} / ${(profile.taSec * 1000).toFixed(0)} / ${(profile.tvSec * 1000).toFixed(0)} ms</div></div>
+        <div class="axis-mini"><div class="axis-mini-top"><span>85Hz 기구 잔류진동 억제율</span></div><div class="axis-mini-pos" style="color:#4ade80;">-${profile.vibrationReductionPct.toFixed(1)} %</div></div>
+      `;
+    }
+
+    drawSCurveCanvas(profile);
+  }
+
+  function drawSCurveCanvas(profile) {
+    const canvas = document.getElementById('scurveChartCanvas');
+    if (!canvas || !profile?.samples?.length) return;
+    const dpr = window.devicePixelRatio || 1;
+    const rect = canvas.getBoundingClientRect();
+    const w = Math.max(420, rect.width || 620);
+    const h = Math.max(320, rect.height || 390);
+    if (canvas.width !== Math.round(w * dpr) || canvas.height !== Math.round(h * dpr)) {
+      canvas.width = Math.round(w * dpr);
+      canvas.height = Math.round(h * dpr);
+    }
+
+    const ctx = canvas.getContext('2d');
+    ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+    ctx.clearRect(0, 0, w, h);
+
+    const pts = profile.samples;
+    const padL = 62;
+    const padR = 16;
+    const padT = 18;
+    const padB = 22;
+    const gapY = 12;
+    const pw = w - padL - padR;
+    const trackH = (h - padT - padB - gapY * 3) / 4;
+    const totalMs = Math.max(1e-3, profile.totalDurationMs);
+
+    const xOf = tMs => padL + (Math.min(totalMs, Math.max(0, tMs)) / totalMs) * pw;
+
+    // Draw 7-segment vertical boundary guide lines
+    const tjMs = profile.tjSec * 1000;
+    const taMs = profile.taSec * 1000;
+    const tvMs = profile.tvSec * 1000;
+    const segBoundsMs = [
+      tjMs,
+      tjMs + taMs,
+      2 * tjMs + taMs,
+      2 * tjMs + taMs + tvMs,
+      3 * tjMs + taMs + tvMs,
+      3 * tjMs + 2 * taMs + tvMs,
+      4 * tjMs + 2 * taMs + tvMs
+    ];
+
+    ctx.save();
+    ctx.setLineDash([3, 3]);
+    ctx.strokeStyle = 'rgba(100, 116, 139, 0.28)';
+    segBoundsMs.forEach((bMs, idx) => {
+      const bx = xOf(bMs);
+      ctx.beginPath();
+      ctx.moveTo(bx, padT);
+      ctx.lineTo(bx, h - padB);
+      ctx.stroke();
+      if (idx < 7) {
+        const prevMs = idx === 0 ? 0 : segBoundsMs[idx - 1];
+        if (bMs - prevMs > totalMs * 0.045) {
+          ctx.fillStyle = '#64748b';
+          ctx.font = '10px Consolas, monospace';
+          ctx.fillText(`S${idx + 1}`, (xOf(prevMs) + bx) / 2 - 6, 12);
+        }
+      }
+    });
+    ctx.restore();
+
+    const tracks = [
+      {
+        label: 'Position (mm)',
+        color: '#38bdf8',
+        trapColor: 'rgba(251, 146, 60, 0.75)',
+        bipolar: false,
+        maxAbs: Math.max(1, ...pts.map(p => Math.max(Math.abs(p.position), Math.abs(p.trapezoidPosition)))),
+        getVal: p => p.position,
+        getTrap: p => p.trapezoidPosition
+      },
+      {
+        label: 'Velocity (mm/s)',
+        color: '#4ade80',
+        trapColor: 'rgba(251, 146, 60, 0.75)',
+        bipolar: false,
+        maxAbs: Math.max(1, ...pts.map(p => Math.max(Math.abs(p.velocity), Math.abs(p.trapezoidVelocity)))),
+        getVal: p => p.velocity,
+        getTrap: p => p.trapezoidVelocity
+      },
+      {
+        label: 'Accel (mm/s²)',
+        color: '#a78bfa',
+        trapColor: null,
+        bipolar: true,
+        maxAbs: Math.max(1, ...pts.map(p => Math.abs(p.acceleration))),
+        getVal: p => p.acceleration
+      },
+      {
+        label: 'Jerk (mm/s³)',
+        color: '#f472b6',
+        trapColor: null,
+        bipolar: true,
+        maxAbs: Math.max(1, ...pts.map(p => Math.abs(p.jerk))),
+        getVal: p => p.jerk
+      }
+    ];
+
+    tracks.forEach((tr, idx) => {
+      const top = padT + idx * (trackH + gapY);
+      const bottom = top + trackH;
+      const mid = top + trackH / 2;
+
+      ctx.strokeStyle = '#1e293b';
+      ctx.lineWidth = 1;
+      ctx.strokeRect(padL, top, pw, trackH);
+
+      if (tr.bipolar) {
+        ctx.strokeStyle = 'rgba(148, 163, 184, 0.25)';
+        ctx.beginPath();
+        ctx.moveTo(padL, mid);
+        ctx.lineTo(padL + pw, mid);
+        ctx.stroke();
+      }
+
+      const yOf = val => tr.bipolar
+        ? mid - (val / tr.maxAbs) * (trackH * 0.44)
+        : bottom - (Math.abs(val) / tr.maxAbs) * (trackH * 0.88) - trackH * 0.05;
+
+      // Reference Trapezoid dashed overlay
+      if (tr.trapColor && tr.getTrap) {
+        ctx.save();
+        ctx.setLineDash([4, 3]);
+        ctx.strokeStyle = tr.trapColor;
+        ctx.lineWidth = 1.4;
+        ctx.beginPath();
+        pts.forEach((p, i) => {
+          const x = xOf(p.timeMs);
+          const y = yOf(tr.getTrap(p));
+          if (i === 0) ctx.moveTo(x, y); else ctx.lineTo(x, y);
+        });
+        ctx.stroke();
+        ctx.restore();
+      }
+
+      // Main C² S-Curve waveform
+      ctx.strokeStyle = tr.color;
+      ctx.lineWidth = 2.0;
+      ctx.beginPath();
+      pts.forEach((p, i) => {
+        const x = xOf(p.timeMs);
+        const y = yOf(tr.getVal(p));
+        if (i === 0) ctx.moveTo(x, y); else ctx.lineTo(x, y);
+      });
+      ctx.stroke();
+
+      ctx.font = '10px Consolas, monospace';
+      ctx.fillStyle = tr.color;
+      ctx.fillText(tr.label, padL + 6, top + 12);
+      if (idx === 0) {
+        ctx.fillStyle = '#fb923c';
+        ctx.fillText('--- 사다리꼴(Trapezoid) 비교선', w - 185, top + 12);
+      }
+      ctx.fillStyle = '#94a3b8';
+      ctx.fillText(`${Math.round(tr.maxAbs)}`, 4, top + 11);
+      ctx.fillText(tr.bipolar ? `-${Math.round(tr.maxAbs)}` : '0', 4, bottom - 2);
+    });
+
+    ctx.fillStyle = '#94a3b8';
+    ctx.font = '10px Consolas, monospace';
+    ctx.fillText('0 ms', padL, h - 5);
+    ctx.fillText(`${(totalMs / 2).toFixed(0)} ms`, padL + pw / 2 - 18, h - 5);
+    ctx.fillText(`${totalMs.toFixed(1)} ms`, padL + pw - 48, h - 5);
+  }
+
+  function renderRtKernelDashboard(rt) {
+    latestRtKernelState = rt;
+
+    const statusBadge = document.getElementById('rtKernelStatusBadge');
+    if (statusBadge) {
+      const bad = rt.injectJitterSpike || rt.lastJitterUs > rt.guardbandLimitUs;
+      statusBadge.className = `mono ${bad ? 'badge-err' : 'badge-ok'}`;
+      statusBadge.textContent = bad ? 'JITTER SPIKE (#7001)' : (rt.isPreemptRtKernel ? 'PREEMPT_RT LOCKED' : 'RT WATCHDOG OK');
+    }
+
+    const btnSpike = document.getElementById('btnRtInjectSpike');
+    if (btnSpike) {
+      btnSpike.textContent = rt.injectJitterSpike
+        ? '🛑 지터 스파이크 주입 중 (클릭 시 해제)'
+        : '⚡ 지터 스파이크 결함 주입 (#7001)';
+    }
+
+    const cards = document.getElementById('rtKernelSummaryCards');
+    if (cards) {
+      const lanColor = rt.isLanExposed ? '#4ade80' : '#38bdf8';
+      cards.innerHTML = `
+        <div class="axis-mini"><div class="axis-mini-top"><span>호스트 OS · 아키텍처</span></div><div class="axis-mini-pos" style="font-size:12px;">${escapeHtml(rt.osPlatform)} (${escapeHtml(rt.architecture)})</div></div>
+        <div class="axis-mini"><div class="axis-mini-top"><span>RT 커널 · CPU 코어 격리</span></div><div class="axis-mini-pos" style="font-size:11.5px;color:${rt.isPreemptRtKernel ? '#4ade80' : '#fbbf24'};">${rt.isPreemptRtKernel ? 'PREEMPT_RT ON' : 'Standard Kernel'} · ${escapeHtml(rt.isolatedCpus)}</div></div>
+        <div class="axis-mini"><div class="axis-mini-top"><span>서버 네트워크 바인딩 (FB_HOST)</span></div><div class="axis-mini-pos" style="font-size:12px;color:${lanColor};">${escapeHtml(rt.bindUrl)} (${rt.isLanExposed ? 'LAN 개방' : 'Localhost'})</div></div>
+        <div class="axis-mini"><div class="axis-mini-top"><span>네이티브 HAL · Watchdog</span></div><div class="axis-mini-pos" style="font-size:11.5px;color:#a78bfa;">${escapeHtml(rt.nativeHalBinaryName)} · HB #${rt.watchdogHeartbeatCount}</div></div>
+      `;
+    }
+
+    const strip = document.getElementById('rtJitterStatsStrip');
+    if (strip) {
+      const over = rt.lastJitterUs > rt.guardbandLimitUs;
+      strip.innerHTML = `
+        <span>최근 지터: <strong style="color:${over ? '#f87171' : '#4ade80'};">${rt.lastJitterUs.toFixed(1)} µs</strong></span>
+        <span>평균(Avg): <strong>${rt.avgJitterUs.toFixed(1)} µs</strong></span>
+        <span>P99(상위1%): <strong style="color:#38bdf8;">${rt.p99JitterUs.toFixed(1)} µs</strong></span>
+        <span>최대(Max): <strong style="color:${rt.maxJitterUs > rt.guardbandLimitUs ? '#f87171' : '#fbbf24'};">${rt.maxJitterUs.toFixed(1)} µs</strong></span>
+      `;
+    }
+
+    drawRtJitterHistogram(rt);
+  }
+
+  function drawRtJitterHistogram(rt) {
+    const canvas = document.getElementById('rtJitterHistogramCanvas');
+    if (!canvas || !rt?.histogram?.length) return;
+    const dpr = window.devicePixelRatio || 1;
+    const rect = canvas.getBoundingClientRect();
+    const w = Math.max(360, rect.width || 520);
+    const h = Math.max(150, rect.height || 185);
+    if (canvas.width !== Math.round(w * dpr) || canvas.height !== Math.round(h * dpr)) {
+      canvas.width = Math.round(w * dpr);
+      canvas.height = Math.round(h * dpr);
+    }
+
+    const ctx = canvas.getContext('2d');
+    ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+    ctx.clearRect(0, 0, w, h);
+
+    const padL = 36;
+    const padR = 16;
+    const padT = 22;
+    const padB = 28;
+    const pw = w - padL - padR;
+    const ph = h - padT - padB;
+
+    const buckets = rt.histogram;
+    const maxPct = Math.max(25, ...buckets.map(b => b.ratioPct));
+    const slotW = pw / buckets.length;
+
+    ctx.strokeStyle = '#1e293b';
+    ctx.beginPath();
+    ctx.moveTo(padL, padT + ph);
+    ctx.lineTo(w - padR, padT + ph);
+    ctx.stroke();
+
+    const colors = ['#4ade80', '#22d3ee', '#38bdf8', '#a78bfa', '#fbbf24', '#f87171'];
+    ctx.font = '10.5px Consolas, monospace';
+
+    buckets.forEach((b, i) => {
+      const bw = Math.max(20, slotW * 0.62);
+      const bx = padL + i * slotW + (slotW - bw) / 2;
+      const bh = (b.ratioPct / maxPct) * (ph - 8);
+      const by = padT + ph - bh;
+
+      ctx.fillStyle = colors[i % colors.length];
+      ctx.fillRect(bx, by, bw, Math.max(2, bh));
+
+      ctx.fillStyle = '#e2e8f0';
+      ctx.fillText(`${b.ratioPct.toFixed(0)}%`, bx + 4, Math.max(12, by - 5));
+
+      ctx.fillStyle = '#94a3b8';
+      ctx.fillText(b.rangeLabel, bx - 4, padT + ph + 16);
+    });
   }
 
   function showToast(msg, ok) {

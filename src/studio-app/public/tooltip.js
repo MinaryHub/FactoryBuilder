@@ -288,6 +288,14 @@
       desc: '개별 칩·배터리 셀의 출생기록부(BangDB e-DHR)를 1:1 추적하고, 열변위 오차를 스스로 잡아주는 폐루프 자동 보정(R2R APC)과, 알람 사고 순간을 3D 슬로모션으로 되감아 보는 블랙박스를 제공합니다.',
       tip: '무인 야간 가동 중 알람이 나도 블랙박스 슬라이더를 움직이면 사고 3초 전~직후 모터 위치와 센서를 0.02초 단위로 범인 색출하듯 확인할 수 있습니다!'
     },
+    {
+      selector: '[data-tab="tab-rt-scurve"]',
+      key: 'nav-13',
+      badge: '탭 13 · S-Curve 모션 & Ubuntu RT',
+      title: '1️⃣3️⃣ 7구간 S-Curve 무진동 궤적 설계기 & Ubuntu Server 실시간(RT) 커널 관제',
+      desc: '모터 출발·정지 시 덜컹거리는 충격을 없애주는 부드러운 7구간 S-Curve 모션 파형을 계산하고, 모니터 없는 우분투 서버(Ubuntu Server)의 실시간 스캔 오차(µs 지터)와 하드웨어 워치독을 감시합니다.',
+      tip: '고속 픽앤플레이스에서 비전 카메라가 흔들림 없이 바로 찍을 수 있도록 진동을 줄일 때 꼭 확인하세요!'
+    },
 
     // --- Tab 1 Controls ---
     {
@@ -1096,6 +1104,64 @@
       title: '🔌 ODVA DeviceNet 스캐너 MAC 노드 테이블 (CAN 11-bit ID · CIP)',
       desc: '공압 솔레노이드 밸브 매니폴드, 포토센서 터미널, 레이저 변위 센서 등을 MAC 주소(0~63번)로 묶어 Group 2 Poll I/O 및 CIP Explicit 메시지(Assembly 100/150)로 제어하는 현황입니다.',
       tip: '노이즈에 강한 CAN 버스 기반으로 수십 개의 말단 밸브와 센서를 굵은 케이블 하나로 깔끔하게 배선할 때 쓰입니다.'
+    },
+
+    // --- Tab 13: 7-Segment S-Curve Motion & Ubuntu Server RT / Watchdog ---
+    {
+      selector: '#scurveParamControls, #btnScurvePresetFull, #btnScurvePresetMicro, #btnScurveCompute',
+      key: 'scurve-params',
+      badge: '무진동 모션 설정',
+      title: '🎛️ 7구간 S-Curve 목표 거리 · 최고속도 · 가속도 · 저크(Jerk) 입력',
+      desc: '엘리베이터가 출발·도착할 때 속도를 스르륵 부드럽게 올리고 줄이듯, 가속도의 변화율(Jerk, mm/s³)에 제한을 걸어 기계가 덜컥거리지 않게 설정합니다.',
+      tip: '[🎯 360mm 풀스트로크]와 [🔬 5mm 미세스텝] 프리셋 버튼을 눌러 긴 이동과 짧은 이동의 파형 차이를 바로 비교해 보세요!'
+    },
+    {
+      selector: '#scurveKpiCards, #scurveRegimeBadge',
+      key: 'scurve-kpis',
+      badge: '진동 억제 효과',
+      title: '📉 사다리꼴(Trapezoid) 대비 도달 시간 & 잔류 진동 저감률 비교',
+      desc: '일반 사다리꼴 가감속보다 불과 수십 밀리초(ms)만 더 쓰면서도, 멈춘 직후 본드헤드가 부르르 떠는 잔류 진동을 60~90% 이상 획기적으로 줄여 전체 생산 속도(UPH)를 오히려 높여줍니다.',
+      tip: '진동이 줄어들면 모터가 멈춘 뒤 카메라가 흔들림이 가라앉기를 기다리는 안정화 대기 시간(Settling Time)을 대폭 단축할 수 있습니다.'
+    },
+    {
+      selector: '#scurveChartCanvas',
+      key: 'scurve-canvas',
+      badge: '4채널 동기 파형',
+      title: '📈 7구간(S1~S7) 위치 · 속도 · 가속도 · 저크(Jerk) 정밀 파형도',
+      desc: '위에서부터 순서대로 위치(하늘색), 속도(초록색), 가속도(보라색), 저크(분홍색) 곡선입니다. 주황색 점선은 각지게 꺾이는 기존 사다리꼴 방식과의 비교선입니다.',
+      tip: '속도 곡선 모서리가 각지지 않고 부드러운 S자 모양으로 이어져 기계 볼스크류와 베어링 수명도 크게 늘어납니다.'
+    },
+    {
+      selector: '#rtKernelSummaryCards, #rtKernelStatusBadge',
+      key: 'rt-kernel-cards',
+      badge: '리눅스 실시간 커널',
+      title: '🐧 Ubuntu Server 운영체제 · PREEMPT_RT 커널 · LAN 원격 바인딩 상태',
+      desc: '현재 제어기가 돌아가는 운영체제, 실시간 커널(PREEMPT_RT) 적용 여부, 모션 전용 CPU 코어 격리(isolcpus), 외부 PC 접속 주소(FB_HOST), 하드웨어 워치독 생존 신호 횟수를 표시합니다.',
+      tip: '모니터 없는 Ubuntu Server 장비에서는 FB_HOST=0.0.0.0으로 실행되어 사내 노트북 웹브라우저로 바로 이 화면에 접속합니다.'
+    },
+    {
+      selector: '#rtWatchdogControls, #btnRtInjectSpike, #btnRtResetStats',
+      key: 'rt-watchdog-controls',
+      badge: '스캔 지연 감시',
+      title: '⏱️ 실시간 스캔 지터 가드밴드(µs) 설정 & 지연 스파이크 결함 시험 (#7001)',
+      desc: '제어기가 정해진 주기에서 몇 마이크로초(백만분의 1초, µs)라도 늦어지면 즉시 알람(#7001)을 띄워 모터 오동작을 막는지 모의 시험합니다.',
+      tip: '[⚡ 지터 스파이크 결함 주입 (#7001)]을 누르면 허용 한계를 넘는 지연이 발생하며 정비 매뉴얼(SOP-RT-7001)과 알람이 즉시 작동합니다.'
+    },
+    {
+      selector: '#rtJitterStatsStrip, #rtJitterHistogramCanvas',
+      key: 'rt-jitter-histogram',
+      badge: '마이크로초 정밀도',
+      title: '📊 L1 제어 루프 스캔 지터 분포 히스토그램 (0~25µs ~ >500µs)',
+      desc: '제어 주기가 얼마나 칼같이 일정한지 6개 구간 막대그래프로 보여줍니다. 왼쪽 초록·하늘색 막대(0~50µs)에 99% 이상 모여 있을수록 최고 등급의 초정밀 제어 상태입니다.',
+      tip: 'P99(상위 1% 최악치) 수치가 낮고 일정할수록 고속 EtherCAT 서보 동기화 품질이 완벽하다는 뜻입니다.'
+    },
+    {
+      selector: '#ubuntuDeployCmdBox',
+      key: 'ubuntu-deploy-cmd',
+      badge: '원클릭 서버 설치',
+      title: '🚀 Ubuntu Server 22.04 / 24.04 LTS 현장 설비 자동 설치 명령어',
+      desc: '현장 산업용 PC(IPC)에 우분투 서버만 깔려 있으면, 아래 한 줄 명령어로 백그라운드 자동 실행(systemd), 실시간 권한(RTPRIO 95), 방화벽 개방, BangDB 영구 저장소까지 한 번에 세팅됩니다.',
+      tip: '도커(Docker) 환경을 선호하는 공장에서는 두 번째 명령어(docker compose up -d --build) 한 줄로 동일하게 기동할 수 있습니다.'
     }
   ];
 

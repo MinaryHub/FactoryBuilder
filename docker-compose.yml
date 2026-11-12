@@ -1,0 +1,20 @@
+services:
+  factorybuilder:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    container_name: factorybuilder-ipc
+    restart: unless-stopped
+    ports:
+      - "5180:5180"
+      - "18080:18080"
+      - "7432:7432"
+    environment:
+      FB_HOST: "0.0.0.0"
+      FB_PORT: "5180"
+      FB_BANGDB_HOST: "0.0.0.0"
+    cap_add:
+      - NET_RAW
+      - SYS_NICE
+    volumes:
+      - ./data:/opt/factorybuilder/data

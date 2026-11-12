@@ -60,7 +60,11 @@ public sealed class NativeRustProcessImageBus : IProcessImageBus
     private const string DllName = "factory_hal";
     private IntPtr _ctx;
 
-    public string BackendName => "Rust Native L1 Kernel (factory_hal.dll)";
+    public string BackendName => OperatingSystem.IsWindows()
+        ? "Rust Native L1 Kernel (factory_hal.dll)"
+        : (OperatingSystem.IsMacOS()
+            ? "Rust Native L1 Kernel (libfactory_hal.dylib)"
+            : "Rust Native L1 Kernel (libfactory_hal.so)");
 
     public NativeRustProcessImageBus()
     {

@@ -2,6 +2,7 @@ using System.Diagnostics;
 using System.Globalization;
 using System.Text;
 using System.Text.Json;
+using FactoryBuilder.Core.MotionAndRt;
 using FactoryBuilder.Core.Traceability;
 
 namespace FactoryBuilder.Core.Analytics;
@@ -132,10 +133,11 @@ public sealed class BangDbHistorianDb : IDisposable
             psi.ArgumentList.Add(dbSpec);
             if (enableNetworkEndpoints)
             {
+                var netCfg = ServerNetworkBindResolver.Resolve();
                 psi.ArgumentList.Add("-http");
-                psi.ArgumentList.Add("127.0.0.1:18080");
+                psi.ArgumentList.Add($"{netCfg.BangDbBindHost}:{netCfg.BangDbHttpPort}");
                 psi.ArgumentList.Add("-listen");
-                psi.ArgumentList.Add("127.0.0.1:7432");
+                psi.ArgumentList.Add($"{netCfg.BangDbBindHost}:{netCfg.BangDbWirePort}");
             }
 
             var proc = Process.Start(psi);

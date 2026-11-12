@@ -1,0 +1,38 @@
+[Unit]
+Description=FactoryBuilder Autonomous FA Runtime & Web Studio/HMI Daemon
+After=network-online.target time-sync.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=factorybuilder
+Group=factorybuilder
+WorkingDirectory=/opt/factorybuilder
+ExecStart=/opt/factorybuilder/bin/FactoryBuilder.Host
+
+# Expose Studio (5180), Touch HMI (/hmi.html), BangDB Console (18080) & Wire (7432) on Equipment LAN
+Environment="DOTNET_ENVIRONMENT=Production"
+Environment="FB_HOST=0.0.0.0"
+Environment="FB_PORT=5180"
+Environment="FB_BANGDB_HOST=0.0.0.0"
+Environment="FB_BANGDB_HTTP_PORT=18080"
+Environment="FB_BANGDB_WIRE_PORT=7432"
+
+# Grant PROFINET IO (0x8892) / EtherCAT raw socket & SCHED_FIFO RT priority without root
+AmbientCapabilities=CAP_NET_RAW CAP_NET_ADMIN CAP_SYS_NICE
+CapabilityBoundingSet=CAP_NET_RAW CAP_NET_ADMIN CAP_SYS_NICE
+LimitRTPRIO=95
+LimitMEMLOCK=infinity
+LimitNOFILE=65535
+
+# Automatic recovery within 2s on unexpected fault
+Restart=always
+RestartSec=2
+TimeoutStopSec=10
+
+StandardOutput=journal
+StandardError=journal
+SyslogIdentifier=factorybuilder
+
+[Install]
+WantedBy=multi-user.target

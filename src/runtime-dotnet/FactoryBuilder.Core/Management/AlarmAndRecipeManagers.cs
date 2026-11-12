@@ -60,6 +60,15 @@ public sealed class AlarmManager
             CauseHint = "본드헤드 열변위 과다 누적 또는 카메라 마운트 유격 점검 및 3-Point 캘리브레이션 재수행",
             RecoveryOptions = ["Retry", "Ignore"]
         });
+        _catalog.TryAdd(7001, new AlarmSpec
+        {
+            Code = 7001,
+            Name = "ALM_RT_WATCHDOG_JITTER",
+            Severity = "Warning",
+            Message = "L1 실시간 커널 스캔 지터(Jitter)가 허용 가드밴드를 초과했거나 워치독 지연이 감지되었습니다.",
+            CauseHint = "Ubuntu Server PREEMPT_RT 커널 활성화 여부, GRUB isolcpus 코어 격리 및 백그라운드 I/O 프로세스 점검",
+            RecoveryOptions = ["Retry", "Ignore"]
+        });
     }
 
     public IReadOnlyList<ActiveAlarmEntry> ActiveAlarms

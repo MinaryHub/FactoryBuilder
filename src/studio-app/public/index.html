@@ -77,6 +77,7 @@
     <button class="tab-btn" data-tab="tab-wafer-oee">10. 웨이퍼 맵 &amp; OEE 분석</button>
     <button class="tab-btn" data-tab="tab-logistics">11. E84 물류 &amp; 라인 관제</button>
     <button class="tab-btn" data-tab="tab-trace-apc">12. 자재추적 · R2R · 블랙박스</button>
+    <button class="tab-btn" data-tab="tab-rt-scurve">13. S-Curve 모션 · Ubuntu RT</button>
     <div class="tabbar-right">
       <span id="dirtyIndicator" class="dirty-badge hidden">● 미저장 변경사항 있음</span>
       <span id="wsStatusDot" class="ws-dot offline"></span>
@@ -912,6 +913,84 @@
 
           <div id="blackboxFrameInspector" class="mono" style="flex:1;background:#070c16;border:1px solid #263450;border-radius:8px;padding:10px;font-size:11.5px;color:#cbd5e1;overflow-y:auto;">
             상단 [📼 현재 순간 스냅샷 동결]을 누르거나 안전 도어/커튼 알람을 발생시키면 직전 기구 궤적과 I/O 상태가 이곳에 시간대별로 복원됩니다.
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <!-- TAB 13: 3rd-Order 7-Segment S-Curve Trajectory Planner & Headless Ubuntu Server RT / Watchdog Monitor -->
+    <section id="tab-rt-scurve" class="tab-panel">
+      <div class="split-grid" style="grid-template-columns: 1.15fr 1fr;">
+        <!-- Left Card: 7-Segment Jerk-Limited S-Curve Trajectory Designer -->
+        <div class="card" style="display:flex;flex-direction:column;">
+          <div class="card-header">
+            <div>
+              <h2>3차 Jerk 제한 7구간 S-Curve 정밀 모션 궤적 설계기 (C² 연속 프로파일)</h2>
+              <span class="subtext">사다리꼴(Trapezoid) 가감속의 급격한 충격(Jerk=∞)을 제거하여 본드헤드·스테이지 정착 잔류 진동을 원천 억제</span>
+            </div>
+            <span class="badge-ok mono" id="scurveRegimeBadge">7-Segment Full Cruise</span>
+          </div>
+
+          <div id="scurveParamControls" style="display:flex;flex-wrap:wrap;gap:8px;align-items:center;margin-bottom:8px;background:#080e1a;border:1px solid #1e293b;border-radius:8px;padding:8px 10px;">
+            <label class="mono" style="font-size:11.5px;color:#cbd5e1;">
+              이동거리(mm)
+              <input id="inpScurveTarget" type="number" step="5" value="360" class="inline-input mono" style="width:66px;padding:3px 5px;" />
+            </label>
+            <label class="mono" style="font-size:11.5px;color:#cbd5e1;">
+              Vmax(mm/s)
+              <input id="inpScurveVel" type="number" step="50" value="1000" class="inline-input mono" style="width:68px;padding:3px 5px;" />
+            </label>
+            <label class="mono" style="font-size:11.5px;color:#cbd5e1;">
+              Amax(mm/s²)
+              <input id="inpScurveAccel" type="number" step="500" value="6000" class="inline-input mono" style="width:74px;padding:3px 5px;" />
+            </label>
+            <label class="mono" style="font-size:11.5px;color:#cbd5e1;">
+              Jmax(mm/s³)
+              <input id="inpScurveJerk" type="number" step="5000" value="60000" class="inline-input mono" style="width:82px;padding:3px 5px;" />
+            </label>
+            <div style="display:flex;gap:5px;margin-left:auto;">
+              <button class="btn btn-sm" id="btnScurvePresetFull">🎯 360mm 풀스트로크</button>
+              <button class="btn btn-sm" id="btnScurvePresetMicro">🔬 5mm 미세스텝</button>
+              <button class="btn btn-sm btn-start" id="btnScurveCompute">⚡ S-Curve 궤적 계산</button>
+            </div>
+          </div>
+
+          <div class="axis-bars" id="scurveKpiCards" style="margin-bottom:8px;"></div>
+
+          <canvas id="scurveChartCanvas" style="width:100%;height:390px;background:#060a12;border:1px solid #28344e;border-radius:8px;"></canvas>
+        </div>
+
+        <!-- Right Card: Ubuntu Server PREEMPT_RT Kernel, Microsecond Jitter Histogram & Hardware Watchdog -->
+        <div class="card" style="display:flex;flex-direction:column;">
+          <div class="card-header">
+            <div>
+              <h2>Ubuntu Server RT 커널 · 스캔 지터 히스토그램(µs) &amp; 하드웨어 Watchdog 관제</h2>
+              <span class="subtext">PREEMPT_RT · isolcpus 코어 격리 · /dev/watchdog 하트비트 및 FB_HOST=0.0.0.0 무모니터 서버 운영 진단</span>
+            </div>
+            <span class="badge-ok mono" id="rtKernelStatusBadge">RT HEALTHY</span>
+          </div>
+
+          <div class="axis-bars" id="rtKernelSummaryCards" style="margin-bottom:8px;"></div>
+
+          <div id="rtWatchdogControls" style="display:flex;flex-wrap:wrap;gap:6px;align-items:center;margin-bottom:8px;">
+            <span class="mono" style="font-size:11.5px;color:#cbd5e1;">
+              허용 지터 한계(Guardband):
+              <input id="inpRtGuardbandUs" type="number" step="100" min="200" max="10000" value="1500" class="inline-input mono" style="width:68px;padding:2px 5px;" /> µs
+            </span>
+            <button class="btn btn-sm btn-abort" id="btnRtInjectSpike">⚡ 지터 스파이크 결함 주입 (#7001)</button>
+            <button class="btn btn-sm btn-reset" id="btnRtResetStats" style="margin-left:auto;">🔄 히스토그램 초기화</button>
+          </div>
+
+          <div id="rtJitterStatsStrip" class="mono" style="display:flex;justify-content:space-between;background:#080e1a;border:1px solid #1e293b;border-radius:6px;padding:6px 10px;font-size:11.5px;color:#cbd5e1;margin-bottom:8px;"></div>
+
+          <canvas id="rtJitterHistogramCanvas" style="width:100%;height:185px;background:#060a12;border:1px solid #28344e;border-radius:8px;margin-bottom:10px;"></canvas>
+
+          <div id="ubuntuDeployCmdBox" class="mono" style="background:#070c16;border:1px solid #263450;border-radius:8px;padding:10px;font-size:11.5px;color:#cbd5e1;line-height:1.55;">
+            <div style="color:#38bdf8;font-weight:700;margin-bottom:4px;">🐧 Ubuntu Server 22.04 / 24.04 LTS 무모니터(Headless) 원클릭 배포 명령어</div>
+            <div>1) 베어메탈 systemd 데몬 설치 (LAN 원격 접속 활성화):</div>
+            <div style="color:#4ade80;padding-left:10px;">$ sudo bash deploy/ubuntu/install-ubuntu-server.sh --bind 0.0.0.0 --port 5180</div>
+            <div>2) Docker 컨테이너 스택 기동 (BangDB WAL 영구 볼륨 자동 마운트):</div>
+            <div style="color:#fbbf24;padding-left:10px;">$ docker compose up -d --build</div>
           </div>
         </div>
       </div>

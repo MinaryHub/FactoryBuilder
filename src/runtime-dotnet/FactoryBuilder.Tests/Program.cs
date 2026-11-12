@@ -5,6 +5,7 @@ using FactoryBuilder.Core.Hal;
 using FactoryBuilder.Core.Logistics;
 using FactoryBuilder.Core.Management;
 using FactoryBuilder.Core.Models;
+using FactoryBuilder.Core.MotionAndRt;
 using FactoryBuilder.Core.PackMl;
 using FactoryBuilder.Core.Production;
 using FactoryBuilder.Core.Traceability;
@@ -16,7 +17,7 @@ using FactoryBuilder.Sequencer;
 using FactoryBuilder.Sequencer.Scripting;
 using FactoryBuilder.Sequencer.Testing;
 
-Console.WriteLine("=== FactoryBuilder v1.8 (Phase 1~12) End-to-End Verification Suite ===");
+Console.WriteLine("=== FactoryBuilder v1.9 (Phase 1~13) End-to-End Verification Suite ===");
 
 var repoRoot = FindRepoRoot(AppContext.BaseDirectory)
                ?? throw new InvalidOperationException("Could not locate FactoryBuilder repository root.");
@@ -1353,7 +1354,103 @@ var batteryProject = EquipmentProject.LoadFromFile(batteryPath);
     passed++;
 }
 
-Console.WriteLine($"\nALL {passed}/52 FACTORYBUILDER v1.8 VERIFICATION TESTS PASSED SUCCESSFULLY.");
+// Test 53: Phase 13 — Headless Ubuntu Server LAN Network Binding Resolver (127.0.0.1 Default vs 0.0.0.0 LAN)
+{
+    var localCfg = ServerNetworkBindResolver.Resolve("127.0.0.1", "5180", "127.0.0.1");
+    Assert(localCfg.KestrelListenUrl == "http://127.0.0.1:5180" && !localCfg.IsRemoteLanAccessible,
+        "Default localhost binding should remain restricted to 127.0.0.1.");
+
+    var ubuntuLanCfg = ServerNetworkBindResolver.Resolve("0.0.0.0", "5185", "0.0.0.0");
+    Assert(ubuntuLanCfg.KestrelListenUrl == "http://0.0.0.0:5185"
+           && ubuntuLanCfg.BangDbBindHost == "0.0.0.0"
+           && ubuntuLanCfg.IsRemoteLanAccessible,
+        "Ubuntu Server 0.0.0.0 binding should enable remote LAN access on custom port.");
+    Console.WriteLine("[PASS] Test 53: Headless Ubuntu Server LAN Bind Resolver (127.0.0.1 vs 0.0.0.0:5185) verified.");
+    passed++;
+}
+
+// Test 54: Phase 13 — 3rd-Order Jerk-Limited 7-Segment S-Curve Precision Trajectory Planner
+{
+    var fullMove = SevenSegmentSCurvePlanner.GenerateProfile(0.0, 360.0, 1000.0, 6000.0, 60000.0, 120);
+    Assert(fullMove.ProfileRegime.StartsWith("7-Segment", StringComparison.Ordinal)
+           && fullMove.TjSec > 0 && fullMove.TaSec > 0 && fullMove.TvSec > 0,
+        $"Expected 7-segment full cruise regime, got {fullMove.ProfileRegime}");
+    var endFull = fullMove.Samples[^1];
+    Assert(Math.Abs(endFull.Position - 360.0) < 1e-3
+           && Math.Abs(endFull.Velocity) < 1e-3
+           && Math.Abs(endFull.Acceleration) < 1e-3
+           && fullMove.TotalDurationMs > fullMove.TrapezoidDurationMs
+           && fullMove.VibrationReductionPct > 50.0,
+        "Expected exact C² target arrival (x=360mm, v=0, a=0) and >50% vibration suppression.");
+
+    var microMove = SevenSegmentSCurvePlanner.GenerateProfile(0.0, 5.0, 800.0, 5000.0, 50000.0, 80);
+    Assert(microMove.ProfileRegime.StartsWith("4-Segment", StringComparison.Ordinal)
+           && microMove.TvSec == 0.0 && microMove.TaSec == 0.0,
+        $"Expected 4-segment micro-stroke pure S-pulse regime, got {microMove.ProfileRegime}");
+    var endMicro = microMove.Samples[^1];
+    Assert(Math.Abs(endMicro.Position - 5.0) < 1e-3 && Math.Abs(endMicro.Velocity) < 1e-3,
+        "Expected exact 5.0mm micro-stroke arrival with zero terminal velocity.");
+    Console.WriteLine($"[PASS] Test 54: 7-Segment C² S-Curve Planner (360mm={fullMove.TotalDurationMs:F1}ms, Vib -{fullMove.VibrationReductionPct:F1}% & 5mm Micro-Stroke) verified.");
+    passed++;
+}
+
+// Test 55: Phase 13 — L1 Real-Time Scan Jitter Histogram (µs), Watchdog & Alarm #7001 + SOP-RT-7001
+{
+    using var bus = NativeRustProcessImageBus.CreatePreferred();
+    using var ctrl = new EquipmentController(project, bus);
+    ctrl.SendPackMlCommand(PackMlCommand.Reset);
+    for (var i = 0; i < 10; i++) ctrl.StepCycle(2.0);
+
+    var rtHealthy = ctrl.RtMonitor.GetSnapshot(2.0);
+    Assert(rtHealthy.Histogram.Count == 6 && rtHealthy.WatchdogHeartbeatCount >= 10 && rtHealthy.AvgJitterUs < 200.0,
+        "Expected 6-bucket microsecond jitter histogram and active watchdog heartbeats.");
+
+    ctrl.RtMonitor.GuardbandLimitUs = 1200.0;
+    ctrl.RtMonitor.InjectJitterSpike = true;
+    ctrl.StepCycle(2.0);
+
+    var alm7001 = ctrl.Context.Alarms.ActiveAlarms.FirstOrDefault(a => a.Code == 7001);
+    Assert(alm7001 is not null,
+        "Expected Alarm #7001 (ALM_RT_WATCHDOG_JITTER) to be raised on scan jitter guardband violation.");
+    var sop7001 = SemiE10OeeTracker.BuildSopForAlarm(alm7001);
+    Assert(sop7001.SopId == "SOP-RT-7001",
+        "Expected SOP-RT-7001 recovery procedure for Alarm #7001.");
+    Console.WriteLine("[PASS] Test 55: L1 Microsecond Jitter Histogram, Hardware Watchdog & Alarm #7001 (SOP-RT-7001) verified.");
+    passed++;
+}
+
+// Test 56: Phase 13 — Turnkey Ubuntu Server Deployment Stack (systemd RTPRIO/CAP_NET_RAW, LF Shell & Docker)
+{
+    var servicePath = Path.Combine(repoRoot, "deploy", "ubuntu", "factorybuilder.service");
+    var installerPath = Path.Combine(repoRoot, "deploy", "ubuntu", "install-ubuntu-server.sh");
+    var kioskPath = Path.Combine(repoRoot, "deploy", "ubuntu", "kiosk-hmi.sh");
+    var dockerfilePath = Path.Combine(repoRoot, "Dockerfile");
+    var composePath = Path.Combine(repoRoot, "docker-compose.yml");
+
+    Assert(File.Exists(servicePath) && File.Exists(installerPath) && File.Exists(kioskPath)
+           && File.Exists(dockerfilePath) && File.Exists(composePath),
+        "Expected all Ubuntu Server systemd, installer, kiosk & Docker deployment files to exist.");
+
+    var svcText = File.ReadAllText(servicePath);
+    Assert(svcText.Contains("FB_HOST=0.0.0.0", StringComparison.Ordinal)
+           && svcText.Contains("CAP_NET_RAW", StringComparison.Ordinal)
+           && svcText.Contains("LimitRTPRIO=95", StringComparison.Ordinal),
+        "Expected factorybuilder.service to configure FB_HOST=0.0.0.0, CAP_NET_RAW, and LimitRTPRIO=95.");
+
+    var shRaw = File.ReadAllText(installerPath);
+    Assert(!shRaw.Contains("\r\n", StringComparison.Ordinal) && shRaw.StartsWith("#!/usr/bin/env bash\n", StringComparison.Ordinal),
+        "install-ubuntu-server.sh must strictly preserve POSIX LF line endings without CRLF.");
+
+    var dockerText = File.ReadAllText(dockerfilePath);
+    Assert(dockerText.Contains("rust:", StringComparison.Ordinal)
+           && dockerText.Contains("golang:", StringComparison.Ordinal)
+           && dockerText.Contains("dotnet/aspnet:9.0", StringComparison.Ordinal),
+        "Expected 3-stage Rust + Go BangDB + .NET 9 Linux Dockerfile.");
+    Console.WriteLine("[PASS] Test 56: Ubuntu Server 22.04/24.04 systemd Daemon, LF Installer & Multi-Stage Docker verified.");
+    passed++;
+}
+
+Console.WriteLine($"\nALL {passed}/56 FACTORYBUILDER v1.9 VERIFICATION TESTS PASSED SUCCESSFULLY.");
 
 static string? FindRepoRoot(string startDir)
 {

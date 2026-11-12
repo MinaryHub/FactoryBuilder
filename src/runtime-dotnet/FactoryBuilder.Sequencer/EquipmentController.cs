@@ -4,6 +4,7 @@ using FactoryBuilder.Core.Diagnostics;
 using FactoryBuilder.Core.Logistics;
 using FactoryBuilder.Core.Management;
 using FactoryBuilder.Core.Models;
+using FactoryBuilder.Core.MotionAndRt;
 using FactoryBuilder.Core.PackMl;
 using FactoryBuilder.Core.Production;
 using FactoryBuilder.Core.Safety;
@@ -339,6 +340,7 @@ public sealed class EquipmentController : IDisposable
     public RfidAndGenealogyManager Genealogy { get; }
     public RunToRunApcController R2RController { get; }
     public BlackboxFlightRecorder Blackbox { get; } = new(160, 15);
+    public LinuxRtKernelAndWatchdogMonitor RtMonitor { get; } = new();
     public HighSpeedTraceBuffer TraceBuffer { get; } = new(500);
     public PackMlStateMachine PackMl { get; } = new();
     public IReadOnlyList<FsmUnitRunner> Units { get; private set; } = [];
@@ -838,6 +840,13 @@ public sealed class EquipmentController : IDisposable
             // Capture 100Hz Digital Storage Oscilloscope Sample
             TraceBuffer.CaptureCycle(Context, Simulator, PackMl.CurrentState.ToString(), dtMs);
 
+            // Step L1 Real-Time Scan Jitter Histogram & Hardware Watchdog Petter (/dev/watchdog)
+            var (_, jitterExceeded, jitterMsg) = RtMonitor.StepScanAndKickWatchdog(Context.Project.Equipment.FastScanCycleMs);
+            if (jitterExceeded && !string.IsNullOrWhiteSpace(jitterMsg))
+            {
+                Context.Alarms.Raise(7001, "HAL.RTWatchdog", jitterMsg);
+            }
+
             // Capture 50Hz Blackbox Flight Recorder Kinematic & I/O Frame
             var cylMap = Simulator.GetCylinderTelemetry().ToDictionary(c => c.Id, c => c.StrokeRatio, StringComparer.OrdinalIgnoreCase);
             var vacMap = Simulator.GetVacuumTelemetry().ToDictionary(v => v.Id, v => v.PressureKpa, StringComparer.OrdinalIgnoreCase);
@@ -1152,6 +1161,7 @@ public sealed class EquipmentController : IDisposable
 
     public void Dispose()
     {
+        RtMonitor.Dispose();
         Analytics.Historian.Dispose();
         Drivers.Dispose();
         ScriptCompiler.Dispose();

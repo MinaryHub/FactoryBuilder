@@ -659,6 +659,18 @@ public sealed class SemiE10OeeTracker
                     "2. 스핀들 냉각수/팬 상태 및 비전 카메라 브래킷 볼트 풀림 점검",
                     "3. [탭 8: 비전 & 캘리브레이션]에서 Hand-Eye 재교정 수행 후 [R2R 오프셋 초기화] 실행"
                 ]),
+            7001 => new SopGuideEntry(
+                "SOP-RT-7001",
+                alm.Code,
+                alm.Name,
+                alm.Severity,
+                "고속 모션 중 스케줄링 지연 주의: 서보 보간 및 EtherCAT/PROFINET 정주기 동기화를 위해 CPU 코어 격리 점검 필수",
+                4.0,
+                [
+                    "1. [탭 13: S-Curve · Ubuntu RT] 지터 히스토그램에서 P99/Max 지터 수치 및 스파이크 원인 확인",
+                    "2. Ubuntu Server 환경인 경우 'uname -v'로 PREEMPT_RT 커널 적용 여부 및 '/sys/devices/system/cpu/isolated' 격리 확인",
+                    "3. 비정상 지터 주입 해제 및 [지터 통계 초기화] 후 [알람 해제] 실행"
+                ]),
             _ => new SopGuideEntry(
                 $"SOP-GEN-{alm.Code}",
                 alm.Code,
