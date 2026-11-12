@@ -277,8 +277,8 @@
         <div class="card">
           <div class="card-header">
             <div>
-              <h2>실물 필드버스 드라이버 (Modbus / MELSEC 3E / Siemens S7 / LS XGT / OPC-UA / Motion / HSMS)</h2>
-              <span class="subtext">Loopback 체크 해제 시 지정된 실제 PLC/모션 보드 IP:Port에 연결합니다.</span>
+              <h2>실물 필드버스 &amp; CNC 드라이버 (Modbus / MELSEC / S7 / XGT / CC-Link IE / DeviceNet / PROFINET / FOCAS / OPC-UA / HSMS)</h2>
+              <span class="subtext">Loopback 체크 해제 시 지정된 실제 PLC · 리모트 I/O · FANUC CNC · 모션 보드 IP:Port에 연결합니다.</span>
             </div>
             <button class="btn btn-sm" id="addDriverBtn">+ 드라이버 추가</button>
           </div>
@@ -288,11 +288,12 @@
         <div class="card">
           <div class="card-header">
             <div>
-              <h2>하드웨어 SDK 진단 · EtherCAT CiA-402 · OPC-UA · SECS/GEM</h2>
-              <span class="subtext">AXL.dll / ACSCL_x64.dll / TcAdsDll.dll 바인딩 상태, CiA-402 슬레이브 체인 및 SML/OPC-UA 관제</span>
+              <h2>하드웨어 SDK 진단 · EtherCAT · CC-Link/PROFINET/DeviceNet/FOCAS · OPC-UA · SECS/GEM</h2>
+              <span class="subtext">모션 SDK 바인딩, EtherCAT CiA-402, CC-Link IE · DeviceNet · PROFINET RT · FANUC FOCAS CNC 및 SML/OPC-UA 관제</span>
             </div>
             <div style="display:flex;gap:5px;flex-wrap:wrap;">
               <button class="btn btn-sm btn-reset" id="btnViewEtherCat">SDK &amp; EtherCAT 토폴로지</button>
+              <button class="btn btn-sm" id="btnViewIndNet">CC-Link · DeviceNet · PROFINET · FOCAS</button>
               <button class="btn btn-sm" id="btnViewGem">양방향 SECS/GEM 관제</button>
               <button class="btn btn-sm" id="btnViewOpcUa">OPC-UA 노드 트리</button>
               <button class="btn btn-sm" data-gem-test="S1F1">S1F1</button>
@@ -333,6 +334,36 @@
               </thead>
               <tbody></tbody>
             </table>
+          </div>
+          <div class="audit-scroll hidden" id="indNetBrowserBox" style="height:520px;display:flex;flex-direction:column;gap:12px;">
+            <div id="focasCncHud" class="axis-mini" style="padding:10px 12px;border-color:#0ea5e9;"></div>
+            <div>
+              <strong style="font-size:11.5px;color:#38bdf8;">PROFINET IO Real-Time (`EtherType 0x8892`, `RT_CLASS_1` FrameID `0x8000`)</strong>
+              <table class="data-table" id="profinetSlotsTable" style="margin-top:4px;">
+                <thead>
+                  <tr><th>Station</th><th>Slot</th><th>모듈 식별자</th><th>방향</th><th>IOPS 품질</th><th>실시간 데이터</th><th>CycleCnt</th></tr>
+                </thead>
+                <tbody></tbody>
+              </table>
+            </div>
+            <div>
+              <strong style="font-size:11.5px;color:#4ade80;">CC-Link IE Field Basic (`SLMP 0x0E00`, `UDP 61450` RY/RX · RWw/RWr)</strong>
+              <table class="data-table" id="ccLinkStationsTable" style="margin-top:4px;">
+                <thead>
+                  <tr><th>국번</th><th>리모트 스테이션 모델</th><th>점유국</th><th>상태</th><th>RY 출력</th><th>RX 입력</th><th>RWw / RWr 링크</th></tr>
+                </thead>
+                <tbody></tbody>
+              </table>
+            </div>
+            <div>
+              <strong style="font-size:11.5px;color:#fbbf24;">ODVA DeviceNet (`11-bit CAN ID`, Group 2 Poll &amp; CIP Class `0x04` Assembly)</strong>
+              <table class="data-table" id="deviceNetNodesTable" style="margin-top:4px;">
+                <thead>
+                  <tr><th>MAC</th><th>디바이스 모델</th><th>연결 방식</th><th>CAN ID</th><th>Produced(In)</th><th>Consumed(Out)</th><th>상태</th></tr>
+                </thead>
+                <tbody></tbody>
+              </table>
+            </div>
           </div>
         </div>
       </div>

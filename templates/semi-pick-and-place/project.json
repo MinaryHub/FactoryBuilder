@@ -70,6 +70,42 @@
       "enabled": true,
       "useLoopbackSimulation": true,
       "pollIntervalMs": 50
+    },
+    {
+      "id": "DRV_CCLINK_IE",
+      "name": "리모트 I/O · 서보 네트워크 (CC-Link IE Field Basic UDP 61450)",
+      "protocol": "CCLinkIe",
+      "endpoint": "192.168.3.10:61450",
+      "enabled": true,
+      "useLoopbackSimulation": true,
+      "pollIntervalMs": 20
+    },
+    {
+      "id": "DRV_DEVICENET_SCAN",
+      "name": "공압 밸브 · 센서 스캐너 (ODVA DeviceNet CAN Group 2 / CIP)",
+      "protocol": "DeviceNet",
+      "endpoint": "dnet://can0/500kbps/mac0",
+      "enabled": true,
+      "useLoopbackSimulation": true,
+      "pollIntervalMs": 30
+    },
+    {
+      "id": "DRV_PROFINET_RT",
+      "name": "고속 분산 I/O · 드라이브 (PROFINET IO RT_CLASS_1 0x8892)",
+      "protocol": "ProfinetIo",
+      "endpoint": "pnio://et200sp-cell01/192.168.10.60",
+      "enabled": true,
+      "useLoopbackSimulation": true,
+      "pollIntervalMs": 20
+    },
+    {
+      "id": "DRV_FANUC_FOCAS",
+      "name": "웨이퍼 다이싱 · 가공 스핀들 CNC (FANUC FOCAS2 Ethernet Port 8193)",
+      "protocol": "FanucFocas",
+      "endpoint": "192.168.10.80:8193",
+      "enabled": true,
+      "useLoopbackSimulation": true,
+      "pollIntervalMs": 40
     }
   ],
   "handshakeSignals": [

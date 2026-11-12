@@ -41,11 +41,37 @@ public sealed class FieldDriverManager : IDisposable
     private SecsGemHsmsFieldDriver? _secsGemDriver;
     private OpcUaFieldDriver? _opcUaDriver;
     private EtherCatMasterFieldDriver? _etherCatDriver;
+    private CCLinkIeFieldDriver? _ccLinkDriver;
+    private DeviceNetFieldDriver? _deviceNetDriver;
+    private ProfinetIoFieldDriver? _profinetDriver;
+    private FanucFocasFieldDriver? _focasDriver;
     private readonly Lock _sync = new();
 
     public FieldDriverManager(IEnumerable<FieldDriverSpec> specs)
     {
         Rebuild(specs);
+    }
+
+    public static string NormalizeProtocolKey(string? rawProtocol)
+    {
+        var key = (rawProtocol ?? "").Trim().Replace("-", "", StringComparison.Ordinal).Replace("_", "", StringComparison.Ordinal).ToLowerInvariant();
+        return key switch
+        {
+            "modbustcp" or "modbus" => "ModbusTcp",
+            "melsecmc3e" or "melsec" or "mc3e" => "MelsecMc3E",
+            "siemenss7" or "s7" => "SiemensS7",
+            "lsxgtfenet" or "xgt" or "lsxgt" => "LsXgtFenet",
+            "opcua" => "OpcUa",
+            "ajinaxl" or "motionboardsdk" => "AjinAxl",
+            "acsmotion" or "acs" => "AcsMotion",
+            "ethercatmaster" or "ethercat" => "EtherCatMaster",
+            "secsgemhsms" or "secsgem" or "hsms" => "SecsGemHsms",
+            "cclinkie" or "cclink" or "cclinkiefieldbasic" => "CCLinkIe",
+            "devicenet" or "declvicenet" or "odvadevicenet" => "DeviceNet",
+            "profinetio" or "profinet" or "propfinet" or "pniort" => "ProfinetIo",
+            "fanucfocas" or "focas" or "focas2" => "FanucFocas",
+            _ => rawProtocol ?? "ModbusTcp"
+        };
     }
 
     public void Rebuild(IEnumerable<FieldDriverSpec> specs)
@@ -57,10 +83,15 @@ public sealed class FieldDriverManager : IDisposable
             _secsGemDriver = null;
             _opcUaDriver = null;
             _etherCatDriver = null;
+            _ccLinkDriver = null;
+            _deviceNetDriver = null;
+            _profinetDriver = null;
+            _focasDriver = null;
 
             foreach (var spec in specs)
             {
-                IFieldDriverPlugin plugin = spec.Protocol switch
+                var canonical = NormalizeProtocolKey(spec.Protocol);
+                IFieldDriverPlugin plugin = canonical switch
                 {
                     "ModbusTcp" => new ModbusTcpFieldDriver(spec),
                     "MelsecMc3E" => new MelsecMc3EFieldDriver(spec),
@@ -68,24 +99,25 @@ public sealed class FieldDriverManager : IDisposable
                     "LsXgtFenet" => new LsXgtFenetFieldDriver(spec),
                     "OpcUa" => new OpcUaFieldDriver(spec),
                     "AjinAxl" => new AjinextekAxlFieldDriver(spec),
-                    "MotionBoardSdk" => new AjinextekAxlFieldDriver(spec),
                     "AcsMotion" => new AcsMotionFieldDriver(spec),
                     "EtherCatMaster" => new EtherCatMasterFieldDriver(spec),
                     "SecsGemHsms" => new SecsGemHsmsFieldDriver(spec),
+                    "CCLinkIe" => new CCLinkIeFieldDriver(spec),
+                    "DeviceNet" => new DeviceNetFieldDriver(spec),
+                    "ProfinetIo" => new ProfinetIoFieldDriver(spec),
+                    "FanucFocas" => new FanucFocasFieldDriver(spec),
                     _ => new ModbusTcpFieldDriver(spec)
                 };
 
-                if (plugin is SecsGemHsmsFieldDriver gem)
+                switch (plugin)
                 {
-                    _secsGemDriver = gem;
-                }
-                if (plugin is OpcUaFieldDriver opc)
-                {
-                    _opcUaDriver = opc;
-                }
-                if (plugin is EtherCatMasterFieldDriver ec)
-                {
-                    _etherCatDriver = ec;
+                    case SecsGemHsmsFieldDriver gem: _secsGemDriver = gem; break;
+                    case OpcUaFieldDriver opc: _opcUaDriver = opc; break;
+                    case EtherCatMasterFieldDriver ec: _etherCatDriver = ec; break;
+                    case CCLinkIeFieldDriver cc: _ccLinkDriver = cc; break;
+                    case DeviceNetFieldDriver dn: _deviceNetDriver = dn; break;
+                    case ProfinetIoFieldDriver pn: _profinetDriver = pn; break;
+                    case FanucFocasFieldDriver fc: _focasDriver = fc; break;
                 }
                 _entries.Add((plugin, 0.0));
             }
@@ -280,6 +312,38 @@ public sealed class FieldDriverManager : IDisposable
         lock (_sync)
         {
             return _etherCatDriver?.GetSlaveTopology() ?? [];
+        }
+    }
+
+    public IReadOnlyList<CCLinkStationSnapshot> GetCCLinkStations()
+    {
+        lock (_sync)
+        {
+            return _ccLinkDriver?.GetStations() ?? [];
+        }
+    }
+
+    public IReadOnlyList<DeviceNetNodeSnapshot> GetDeviceNetNodes()
+    {
+        lock (_sync)
+        {
+            return _deviceNetDriver?.GetNodes() ?? [];
+        }
+    }
+
+    public IReadOnlyList<ProfinetSlotSnapshot> GetProfinetSlots()
+    {
+        lock (_sync)
+        {
+            return _profinetDriver?.GetSlots() ?? [];
+        }
+    }
+
+    public FanucFocasTelemetrySnapshot? GetFanucFocasTelemetry()
+    {
+        lock (_sync)
+        {
+            return _focasDriver?.GetCncTelemetry();
         }
     }
 

@@ -130,16 +130,19 @@
     document.getElementById('compareSnapshotBtn')?.addEventListener('click', compareWithSnapshot);
     document.getElementById('restoreSnapshotBtn')?.addEventListener('click', restoreSelectedSnapshot);
 
-    // Tab 4 SDK/EtherCAT / GEM / OPC-UA Toggle
+    // Tab 4 SDK/EtherCAT / Industrial Bus (CC-Link/DeviceNet/PROFINET/FOCAS) / GEM / OPC-UA Toggle
     const setDriverPane = mode => {
       document.getElementById('etherCatBrowserBox')?.classList.toggle('hidden', mode !== 'ec');
+      document.getElementById('indNetBrowserBox')?.classList.toggle('hidden', mode !== 'ind');
       document.getElementById('secsGemPaneWrap')?.classList.toggle('hidden', mode !== 'gem');
       document.getElementById('opcUaBrowserBox')?.classList.toggle('hidden', mode !== 'opc');
       document.getElementById('btnViewEtherCat')?.classList.toggle('btn-reset', mode === 'ec');
+      document.getElementById('btnViewIndNet')?.classList.toggle('btn-reset', mode === 'ind');
       document.getElementById('btnViewGem')?.classList.toggle('btn-reset', mode === 'gem');
       document.getElementById('btnViewOpcUa')?.classList.toggle('btn-reset', mode === 'opc');
     };
     document.getElementById('btnViewEtherCat')?.addEventListener('click', () => setDriverPane('ec'));
+    document.getElementById('btnViewIndNet')?.addEventListener('click', () => setDriverPane('ind'));
     document.getElementById('btnViewGem')?.addEventListener('click', () => setDriverPane('gem'));
     document.getElementById('btnViewOpcUa')?.addEventListener('click', () => setDriverPane('opc'));
 
@@ -1334,7 +1337,11 @@
     const container = document.getElementById('driverCardsContainer');
     if (!project || !container) return;
     project.fieldDrivers = project.fieldDrivers || [];
-    const protocols = ['ModbusTcp', 'MelsecMc3E', 'SiemensS7', 'LsXgtFenet', 'OpcUa', 'AjinAxl', 'AcsMotion', 'EtherCatMaster', 'MotionBoardSdk', 'SecsGemHsms'];
+    const protocols = [
+      'ModbusTcp', 'MelsecMc3E', 'SiemensS7', 'LsXgtFenet',
+      'CCLinkIe', 'DeviceNet', 'ProfinetIo', 'FanucFocas',
+      'OpcUa', 'AjinAxl', 'AcsMotion', 'EtherCatMaster', 'MotionBoardSdk', 'SecsGemHsms'
+    ];
 
     container.innerHTML = project.fieldDrivers.map((d, idx) => `
       <div class="drv-card">
@@ -2190,6 +2197,70 @@
           <td class="mono">0x${sl.controlWord6040.toString(16).toUpperCase().padStart(4, '0')}</td>
           <td class="mono">0x${sl.statusWord6041.toString(16).toUpperCase().padStart(4, '0')}</td>
           <td class="mono" style="color:#4ade80;">${sl.actualPulses6064.toLocaleString()} pls</td>
+        </tr>
+      `).join('');
+    }
+
+    // FANUC FOCAS2 CNC & CC-Link IE / PROFINET / DeviceNet Live Diagnostics
+    const focasHud = document.getElementById('focasCncHud');
+    if (focasHud && telemetry.focasCnc) {
+      const fc = telemetry.focasCnc;
+      const runBadge = fc.emergencyActive ? 'badge-err' : (fc.runState === 'STaRT' ? 'badge-ok' : 'paused-tag');
+      focasHud.innerHTML = `
+        <div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:6px;">
+          <strong>⚙️ ${escapeHtml(fc.cncSeries)} (FOCAS2 TCP 8193 · 0xA0A0A0A0)</strong>
+          <span class="${runBadge} mono">${escapeHtml(fc.activeProgram)} | ${escapeHtml(fc.cncMode)} / ${escapeHtml(fc.runState)} | EW_OK(${fc.focasReturnCode})</span>
+        </div>
+        <div class="mono" style="display:grid;grid-template-columns:repeat(auto-fit,minmax(170px,1fr));gap:6px;margin-top:7px;font-size:11.5px;color:#e2e8f0;">
+          <div>Abs X/Y/Z: <strong style="color:#38bdf8;">${fc.absXMm.toFixed(3)} / ${fc.absYMm.toFixed(3)} / ${fc.absZMm.toFixed(3)} mm</strong></div>
+          <div>Spindle: <strong style="color:#4ade80;">${fc.actualSpindleRpm.toLocaleString()} RPM</strong> (Load ${fc.spindleLoadPct.toFixed(1)}%)</div>
+          <div>Feedrate: <strong>${fc.feedRateMmMin} mm/min</strong></div>
+          <div>PMC: <span style="color:#a5f3fc;">G0008=${escapeHtml(fc.pmcG0008Hex)} · R0100=${escapeHtml(fc.pmcR0100Hex)}</span></div>
+        </div>
+      `;
+    }
+
+    const pnBody = document.querySelector('#profinetSlotsTable tbody');
+    if (pnBody && telemetry.profinetSlots) {
+      pnBody.innerHTML = telemetry.profinetSlots.map(s => `
+        <tr>
+          <td class="mono" style="color:#38bdf8;">${escapeHtml(s.stationName)}</td>
+          <td class="mono">${s.slot}.${s.subslot}</td>
+          <td><strong>${escapeHtml(s.moduleIdent)}</strong></td>
+          <td class="mono">${escapeHtml(s.direction)}</td>
+          <td><span class="badge-ok mono">${escapeHtml(s.iopsStatus)}</span></td>
+          <td class="mono" style="color:#4ade80;">${escapeHtml(s.dataPreviewHex)}</td>
+          <td class="mono">${s.cycleCounter}</td>
+        </tr>
+      `).join('');
+    }
+
+    const ccBody = document.querySelector('#ccLinkStationsTable tbody');
+    if (ccBody && telemetry.ccLinkStations) {
+      ccBody.innerHTML = telemetry.ccLinkStations.map(st => `
+        <tr>
+          <td class="mono">ST#${st.stationNo}</td>
+          <td><strong>${escapeHtml(st.stationModel)}</strong></td>
+          <td class="mono">${st.occupiedStations}국</td>
+          <td><span class="badge-ok mono">${escapeHtml(st.state)}</span></td>
+          <td class="mono" style="color:#38bdf8;">${escapeHtml(st.ryOutputHex)}</td>
+          <td class="mono" style="color:#4ade80;">${escapeHtml(st.rxInputHex)}</td>
+          <td class="mono" style="font-size:11px;">${escapeHtml(st.rWwPreview)} / ${escapeHtml(st.rWrPreview)}</td>
+        </tr>
+      `).join('');
+    }
+
+    const dnBody = document.querySelector('#deviceNetNodesTable tbody');
+    if (dnBody && telemetry.deviceNetNodes) {
+      dnBody.innerHTML = telemetry.deviceNetNodes.map(nd => `
+        <tr>
+          <td class="mono">MAC#${String(nd.macId).padStart(2, '0')}</td>
+          <td><strong>${escapeHtml(nd.vendorProduct)}</strong></td>
+          <td style="font-size:11px;color:#94a3b8;">${escapeHtml(nd.connectionType)}</td>
+          <td class="mono">0x${nd.canIdHex.toString(16).toUpperCase().padStart(3, '0')}</td>
+          <td class="mono" style="color:#4ade80;">${escapeHtml(nd.producedIoHex)}</td>
+          <td class="mono" style="color:#fbbf24;">${escapeHtml(nd.consumedIoHex)}</td>
+          <td><span class="badge-ok mono">${escapeHtml(nd.state)}</span></td>
         </tr>
       `).join('');
     }

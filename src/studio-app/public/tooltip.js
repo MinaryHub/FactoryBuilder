@@ -1054,6 +1054,48 @@
       title: '⏪ 3D 디지털 트윈 타임트래블 슬라이더 & 프레임 정밀 분석창',
       desc: '슬라이더를 좌우로 움직이면 사고 발생 전(-ms) → 알람 순간(t = 0.0ms 💥) → 정지 직후(+ms)의 실제 3D 설비 자세, 모터 좌표, 센서(DI/DO) 켜짐 상태가 시간 여행하듯 복원됩니다.',
       tip: '블랙박스 3D 화면도 마우스로 드래그해 원하는 각도로 돌려가며 충돌 지점을 정밀 관찰할 수 있습니다!'
+    },
+
+    // --- CC-Link IE · DeviceNet · PROFINET IO · FANUC FOCAS2 Diagnostics ---
+    {
+      selector: '#btnViewIndNet',
+      key: 'btn-view-indnet',
+      badge: '산업용 필드버스 & CNC',
+      title: '🌐 CC-Link IE · DeviceNet · PROFINET · FANUC FOCAS 통합 진단창',
+      desc: '현장 설비에서 가장 많이 쓰이는 3대 리모트 필드버스(CC-Link, DeviceNet, PROFINET)와 화낙(FANUC) CNC 가공기 제어 프로토콜의 실시간 프레임·국번·스핀들 상태를 한눈에 점검합니다.',
+      tip: '클릭하면 우측 패널이 4대 프로토콜 실시간 상태 모니터로 전환됩니다.'
+    },
+    {
+      selector: '#focasCncHud',
+      key: 'focas-cnc-hud',
+      badge: '화낙 CNC 프로토콜',
+      title: '⚙️ FANUC FOCAS2 이더넷 CNC 관제 (TCP Port 8193 · 0xA0A0A0A0)',
+      desc: '웨이퍼 다이싱 쏘, 그라인더, 배터리 케이싱 가공기 등에 탑재되는 화낙(FANUC) CNC의 현재 가공 프로그램(O번호), 절대좌표(X/Y/Z 0.001mm), 주축 회전수(RPM)·부하율, PMC 래더(G/R 영역)를 실시간 수집합니다.',
+      tip: '비상정지(EMO)가 걸리면 CNC의 *ESP(G0008.4) 신호도 즉시 0으로 떨어지며 스핀들이 정지합니다.'
+    },
+    {
+      selector: '#profinetSlotsTable',
+      key: 'profinet-slots-table',
+      badge: '초고속 실시간 이더넷',
+      title: '⚡ PROFINET IO RT_CLASS_1 슬롯·서브슬롯 진단 (EtherType 0x8892)',
+      desc: '지멘스 ET200SP 등 유럽 표준 분산 I/O와 SINAMICS 서보 드라이브가 1ms 단위로 주고받는 정주기 프레임(FrameID 0x8000)과 각 모듈의 데이터 건강 상태(IOPS=0x80 GOOD)를 보여줍니다.',
+      tip: '배선이 빠지거나 모듈 전원이 꺼지면 해당 슬롯의 IOPS 품질 배지가 즉시 불량(BAD)으로 바뀝니다.'
+    },
+    {
+      selector: '#ccLinkStationsTable',
+      key: 'cclink-stations-table',
+      badge: '미쓰비시/CLPA 표준',
+      title: '🔗 CC-Link IE Field Basic 리모트 국번(Station) 링크 모니터 (UDP 61450)',
+      desc: '아시아 반도체·배터리 장비의 주력 필드버스인 CC-Link의 리모트 입출력 국(Station #1~#4)별 비트 출력(RY), 비트 입력(RX), 워드 레지스터(RWw/RWr) 순환 데이터를 표시합니다.',
+      tip: '별도 전용 보드 없이 일반 표준 이더넷 포트(UDP 61450, SLMP 0x0E00)로 그대로 연결할 수 있습니다.'
+    },
+    {
+      selector: '#deviceNetNodesTable',
+      key: 'devicenet-nodes-table',
+      badge: 'ODVA CAN 필드버스',
+      title: '🔌 ODVA DeviceNet 스캐너 MAC 노드 테이블 (CAN 11-bit ID · CIP)',
+      desc: '공압 솔레노이드 밸브 매니폴드, 포토센서 터미널, 레이저 변위 센서 등을 MAC 주소(0~63번)로 묶어 Group 2 Poll I/O 및 CIP Explicit 메시지(Assembly 100/150)로 제어하는 현황입니다.',
+      tip: '노이즈에 강한 CAN 버스 기반으로 수십 개의 말단 밸브와 센서를 굵은 케이블 하나로 깔끔하게 배선할 때 쓰입니다.'
     }
   ];
 

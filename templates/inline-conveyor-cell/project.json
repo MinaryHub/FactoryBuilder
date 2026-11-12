@@ -70,6 +70,42 @@
       "enabled": true,
       "useLoopbackSimulation": true,
       "pollIntervalMs": 50
+    },
+    {
+      "id": "DRV_CCLINK_IE",
+      "name": "셀 이송 존 리모트 스테이션 (CC-Link IE Field Basic)",
+      "protocol": "CCLinkIe",
+      "endpoint": "192.168.20.30:61450",
+      "enabled": true,
+      "useLoopbackSimulation": true,
+      "pollIntervalMs": 20
+    },
+    {
+      "id": "DRV_DEVICENET_SCAN",
+      "name": "전극 그리퍼 · 레이저 변위계 (ODVA DeviceNet Scanner)",
+      "protocol": "DeviceNet",
+      "endpoint": "dnet://can0/500kbps/mac0",
+      "enabled": true,
+      "useLoopbackSimulation": true,
+      "pollIntervalMs": 30
+    },
+    {
+      "id": "DRV_PROFINET_RT",
+      "name": "유럽형 분산 I/O · 서보 모듈 (PROFINET IO RT_CLASS_1)",
+      "protocol": "ProfinetIo",
+      "endpoint": "pnio://et200sp-bat02/192.168.20.60",
+      "enabled": true,
+      "useLoopbackSimulation": true,
+      "pollIntervalMs": 20
+    },
+    {
+      "id": "DRV_FANUC_FOCAS",
+      "name": "모듈 케이싱 면취 · 용접 CNC 헤드 (FANUC FOCAS2 Port 8193)",
+      "protocol": "FanucFocas",
+      "endpoint": "192.168.20.80:8193",
+      "enabled": true,
+      "useLoopbackSimulation": true,
+      "pollIntervalMs": 40
     }
   ],
   "handshakeSignals": [

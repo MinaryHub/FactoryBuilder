@@ -9,13 +9,14 @@ using FactoryBuilder.Core.PackMl;
 using FactoryBuilder.Core.Production;
 using FactoryBuilder.Core.Traceability;
 using FactoryBuilder.Core.Vision;
+using FactoryBuilder.Drivers;
 using FactoryBuilder.Drivers.HardwareSdk;
 using FactoryBuilder.Drivers.Protocols;
 using FactoryBuilder.Sequencer;
 using FactoryBuilder.Sequencer.Scripting;
 using FactoryBuilder.Sequencer.Testing;
 
-Console.WriteLine("=== FactoryBuilder v1.7 (Phase 1~11) End-to-End Verification Suite ===");
+Console.WriteLine("=== FactoryBuilder v1.8 (Phase 1~12) End-to-End Verification Suite ===");
 
 var repoRoot = FindRepoRoot(AppContext.BaseDirectory)
                ?? throw new InvalidOperationException("Could not locate FactoryBuilder repository root.");
@@ -1214,7 +1215,145 @@ var batteryProject = EquipmentProject.LoadFromFile(batteryPath);
     }
 }
 
-Console.WriteLine($"\nALL {passed}/48 FACTORYBUILDER v1.7 VERIFICATION TESTS PASSED SUCCESSFULLY.");
+// Test 49: Phase 12 — CC-Link IE Field Basic (SLMP 0x5400/0xD400, Cmd 0x0E00, RY/RX + RWw/RWr + CRC16)
+{
+    Assert(FieldDriverManager.NormalizeProtocolKey("cclink") == "CCLinkIe", "Expected 'cclink' alias to normalize to 'CCLinkIe'.");
+    ReadOnlySpan<ushort> rww = [0xA55A, 0x1234, 0x00FF, 0x0007];
+    var txCc = CCLinkIeCodec.BuildMasterCyclicFrame(serialNo: 91, groupNo: 1, ryBitMask: 0x0102030405060708UL, rww);
+    Assert(txCc[0] == 0x54 && txCc[1] == 0x00 && txCc[15] == 0x00 && txCc[16] == 0x0E,
+        "Expected SLMP 0x5400 subheader and 0x0E00 CC-Link IE Cyclic command.");
+
+    ReadOnlySpan<ushort> rwr = [0x00FE, 0x2233];
+    var rxCc = CCLinkIeCodec.SimulateSlaveCyclicResponse(serialNo: 91, stationNo: 2, rxBitMask: 0x00000000CAFEBABEUL, rwr);
+    Assert(CCLinkIeCodec.TryParseSlaveCyclicResponse(rxCc, out var ccSeq, out var stNo, out var ccEnd, out var rxBits)
+           && ccSeq == 91 && stNo == 2 && ccEnd == 0 && rxBits == 0x00000000CAFEBABEUL,
+        "Expected valid CC-Link IE slave cyclic response & RX 64-bit mask.");
+
+    // Verify CRC-16 CCITT rejects bit-corrupted frames
+    rxCc[18] ^= 0xFF;
+    Assert(!CCLinkIeCodec.TryParseSlaveCyclicResponse(rxCc, out _, out _, out _, out _),
+        "Corrupted CC-Link IE frame must be rejected by CRC-16 CCITT.");
+    Console.WriteLine("[PASS] Test 49: CC-Link IE Field Basic (SLMP 0x0E00 UDP 61450, RY/RX 64b & CRC-16) verified.");
+    passed++;
+}
+
+// Test 50: Phase 12 — ODVA DeviceNet (11-bit CAN ID Group 2 Poll + CIP Explicit 0x0E/0x8E Assembly 0x04)
+{
+    Assert(FieldDriverManager.NormalizeProtocolKey("declvicenet") == "DeviceNet" &&
+           FieldDriverManager.NormalizeProtocolKey("devicenet") == "DeviceNet",
+        "Expected 'declvicenet'/'devicenet' aliases to normalize to 'DeviceNet'.");
+
+    ReadOnlySpan<byte> outAssy150 = [0x3C, 0x00, 0x05, 0x01];
+    var pollCmd = DeviceNetCodec.BuildPollIoCommandFrame(slaveMacId: 5, outAssy150);
+    Assert(DeviceNetCodec.GetGroup2PollCommandCanId(5) == 0x42D && DeviceNetCodec.GetGroup2PollResponseCanId(5) == 0x385,
+        "Expected standard ODVA Group 2 11-bit CAN IDs (PollCmd=0x42D, PollResp=0x385 for MAC#5).");
+
+    ReadOnlySpan<byte> inAssy100 = [0xA7, 0x01, 0x00, 0x05];
+    var pollResp = DeviceNetCodec.SimulatePollIoResponseFrame(slaveMacId: 5, inAssy100);
+    Assert(DeviceNetCodec.TryParsePollIoResponse(pollResp, out var dnMac, out var dnCanId, out var dnIn)
+           && dnMac == 5 && dnCanId == 0x385 && dnIn[0] == 0xA7,
+        "Expected valid DeviceNet Group 2 Poll I/O response.");
+
+    var cipReq = DeviceNetCodec.BuildExplicitCipRequestFrame(
+        masterMacId: 0,
+        destMacId: 22,
+        DeviceNetCodec.CipServiceGetAttrSingle,
+        DeviceNetCodec.CipClassAssembly,
+        instanceId: 100,
+        attributeId: 3);
+    Assert(cipReq.Length == 14, "Expected 14-byte encapsulated CAN frame.");
+    var cipResp = DeviceNetCodec.SimulateExplicitCipResponseFrame(0, 22, DeviceNetCodec.CipServiceGetAttrSingle, [0xF4, 0x01]);
+    Assert(DeviceNetCodec.TryParseExplicitCipResponse(cipResp, out var expMac, out var svcReply, out var expData)
+           && expMac == 22 && svcReply == 0x8E && expData.Length == 2,
+        "Expected CIP Get_Attribute_Single reply 0x8E from MAC#22.");
+    Console.WriteLine("[PASS] Test 50: ODVA DeviceNet (CAN ID 0x42D/0x385 Group 2 Poll & CIP Explicit 0x8E) verified.");
+    passed++;
+}
+
+// Test 51: Phase 12 — PROFINET IO Real-Time (EtherType 0x8892, RT_CLASS_1 FrameID 0x8000, IOPS 0x80 & DCP 0xFEFE)
+{
+    Assert(FieldDriverManager.NormalizeProtocolKey("propfinet") == "ProfinetIo" &&
+           FieldDriverManager.NormalizeProtocolKey("profinet") == "ProfinetIo",
+        "Expected 'propfinet'/'profinet' aliases to normalize to 'ProfinetIo'.");
+
+    var pnioRt = ProfinetIoRtCodec.BuildRtCyclicFrame(
+        frameId: 0x8000,
+        cycleCounter: 1024,
+        processWord0: 0xCAFE,
+        processWord1: 0x0055,
+        servoSetpointX: 3600,
+        servoSetpointZ: 480);
+    Assert(pnioRt.Length == 60 && pnioRt[12] == 0x88 && pnioRt[13] == 0x92 && pnioRt[14] == 0x80 && pnioRt[15] == 0x00,
+        "Expected 60-byte Ethernet frame with EtherType 0x8892 & RT_CLASS_1 FrameID 0x8000.");
+    Assert(ProfinetIoRtCodec.TryParseRtCyclicFrame(pnioRt, out var fid, out var cycCnt, out var apduDs, out var w0, out var iopsGood)
+           && fid == 0x8000 && cycCnt == 1024 && apduDs == 0x35 && w0 == 0xCAFE && iopsGood,
+        "Expected PROFINET APDU DataStatus=0x35 (Primary+Valid+Run+OK) and IOPS=0x80 GOOD.");
+
+    var dcpFrame = ProfinetIoRtCodec.BuildDcpIdentifyRequestFrame("et200sp-cell01");
+    Assert(dcpFrame[12] == 0x88 && dcpFrame[13] == 0x92 && dcpFrame[14] == 0xFE && dcpFrame[15] == 0xFE && dcpFrame[16] == 0x05,
+        "Expected PROFINET DCP Identify Multicast frame (FrameID 0xFEFE, ServiceId 0x05).");
+    Console.WriteLine("[PASS] Test 51: PROFINET IO RT_CLASS_1 (EtherType 0x8892, FrameID 0x8000, IOPS=0x80 & DCP) verified.");
+    passed++;
+}
+
+// Test 52: Phase 12 — FANUC FOCAS2 Ethernet CNC (0xA0A0A0A0 FlibHndl3, StatInfo/AbsPos/Spindle & 11-Driver Sync)
+{
+    Assert(FieldDriverManager.NormalizeProtocolKey("focas") == "FanucFocas",
+        "Expected 'focas' alias to normalize to 'FanucFocas'.");
+
+    var openReq = FanucFocasCodec.BuildFlibHndl3ConnectFrame();
+    var openAck = FanucFocasCodec.SimulateFlibHndl3ConnectAckFrame(0x0001);
+    Assert(openReq[0] == 0xA0 && openAck[0] == 0xA0 && openAck[6] == 0x01 && openAck[7] == 0x02,
+        "Expected FOCAS2 0xA0A0A0A0 FlibHndl3 Connect Ack.");
+
+    var cncRx = FanucFocasCodec.SimulateCncStatusAndPosResponseFrame(
+        invokeId: 12,
+        ewResult: FanucFocasCodec.EwOk,
+        progNumber: 1024,
+        autMode: 2,
+        runMode: 3,
+        emergencyFlag: 0,
+        alarmFlag: 0,
+        absXUm: 360125,
+        absYUm: -12500,
+        absZUm: 48000,
+        spindleRpm: 28500,
+        spindleLoadDeciPct: 325,
+        feedMmMin: 1800,
+        pmcG0008Word: 0x0010,
+        pmcR0100Echo: 0x0005);
+    Assert(FanucFocasCodec.TryParseCncStatusAndPosResponse(cncRx, out var fcInv, out var fcSnap)
+           && fcInv == 12
+           && fcSnap.ActiveProgram == "O1024"
+           && fcSnap.CncMode == "MEM"
+           && fcSnap.RunState == "STaRT"
+           && Math.Abs(fcSnap.AbsXMm - 360.125) < 0.0001
+           && fcSnap.ActualSpindleRpm == 28500,
+        "Expected accurate FANUC FOCAS2 CNC state, 0.001mm coordinates & spindle RPM decode.");
+
+    // End-to-End 11-Driver Cyclic Sync in EquipmentController (including CCLinkIe, DeviceNet, ProfinetIo, FanucFocas)
+    using var bus = NativeRustProcessImageBus.CreatePreferred();
+    using var ctrl = new EquipmentController(project, bus);
+    ctrl.SendPackMlCommand(PackMlCommand.Reset);
+    for (var i = 0; i < 12; i++) ctrl.StepCycle(10.0);
+
+    var drvSnaps = ctrl.Drivers.GetDriverSnapshots();
+    foreach (var proto in new[] { "CCLinkIe", "DeviceNet", "ProfinetIo", "FanucFocas" })
+    {
+        Assert(drvSnaps.Any(d => d.Protocol == proto && d.TxFrames > 0 && d.RxFrames > 0 && d.ErrorCount == 0),
+            $"Expected active cyclic TX/RX with 0 errors for protocol '{proto}'.");
+    }
+    Assert(ctrl.Drivers.GetCCLinkStations().Count >= 3 &&
+           ctrl.Drivers.GetDeviceNetNodes().Count >= 4 &&
+           ctrl.Drivers.GetProfinetSlots().Count >= 4 &&
+           ctrl.Drivers.GetFanucFocasTelemetry() is not null,
+        "Expected live station/node/slot/CNC diagnostics from all 4 industrial drivers.");
+
+    Console.WriteLine($"[PASS] Test 52: FANUC FOCAS2 CNC ('O1024', 28500 RPM) & {drvSnaps.Count}-Driver Full Industrial Matrix verified.");
+    passed++;
+}
+
+Console.WriteLine($"\nALL {passed}/52 FACTORYBUILDER v1.8 VERIFICATION TESTS PASSED SUCCESSFULLY.");
 
 static string? FindRepoRoot(string startDir)
 {

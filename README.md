@@ -1,10 +1,10 @@
-# FactoryBuilder v1.7.0 — Autonomous Lights-Out Fab FA Platform (RFID/S3F17 Genealogy · Closed-Loop R2R APC · 3D Blackbox Replay · SEMI E84 & Multi-Cell Fleet · BangDB · SECS/GEM · Wafer Map · Ladder · OEE · SPC/FDC · Vision)
+# FactoryBuilder v1.8.0 — Autonomous Lights-Out Fab FA Platform (CC-Link IE · DeviceNet · PROFINET · FANUC FOCAS · RFID/S3F17 Genealogy · R2R APC · 3D Blackbox · SEMI E84 & Fleet · BangDB · SECS/GEM · Wafer Map · Ladder · OEE · SPC/FDC · Vision)
 
-**무인 자동화(Lights-Out Fab) 양산 설비 및 베이(Bay) 통합 제어 프레임워크 · 로드포트 RFID/25슬롯 매핑(`SEMI E87 S3F17`) & BangDB 단품 전수 역추적(`e-DHR / Genealogy`) · Run-to-Run(`R2R`) EWMA 폐루프 자동 위치 보정(`APC`) · 50Hz 사고 전후 블랙박스 포렌식 리코더 & 3D 디지털 트윈 타임트래블 리플레이 · SEMI E84 OHT/AGV 물류 & 멀티설비(`CELL-01 ~ 04`) TOC 관제 · 임베디드 BangDB([knoxxr/bangdb](https://github.com/knoxxr/bangdb) B+Tree WAL) · 양방향 SECS/GEM · SEMI E142 웨이퍼 맵 · IEC 61131-3 래더 · SEMI E10 OEE · SPC/FDC · 서브픽셀 ZNCC 비전 통합 솔루션**
+**무인 자동화(Lights-Out Fab) 양산 설비 및 베이(Bay) 통합 제어 프레임워크 · 14대 산업용 필드버스/CNC/모션 드라이버 완비(`CC-Link IE` · `ODVA DeviceNet` · `PROFINET IO RT` · `FANUC FOCAS2 CNC` · `EtherCAT` · `Siemens S7` · `MELSEC 3E` · `LS XGT` · `Modbus TCP` · `OPC-UA` · `SECS/GEM`) · 로드포트 RFID/25슬롯 매핑(`SEMI E87 S3F17`) & BangDB 단품 전수 역추적(`e-DHR`) · Run-to-Run(`R2R`) EWMA 폐루프 보정(`APC`) · 50Hz 사고 블랙박스 3D 타임트래블 리플레이 · SEMI E84 OHT/AGV 물류 & 멀티설비(`CELL-01 ~ 04`) TOC 관제 · 임베디드 BangDB([knoxxr/bangdb](https://github.com/knoxxr/bangdb)) 통합 솔루션**
 
 ---
 
-## 아키텍처 구성 (`v1.7.0`: Phase 1 ~ Phase 11 전 계층 양산 완비)
+## 아키텍처 구성 (`v1.8.0`: Phase 1 ~ Phase 12 전 계층 양산 완비)
 
 | 계층 | 디렉토리 / 프로젝트 | 역할 및 핵심 구현 |
 | :--- | :--- | :--- |
@@ -15,8 +15,8 @@
 | **L3 Commissioning Force & Ladder Compiler** | `FactoryBuilder.Core/Diagnostics` | 안전 I/O Force 오버라이드(`IoForceCommissioningManager`, E-Stop 중 DO 차단), 액추에이터 응답시간 실측, IEC 61131-3 비주얼 래더 컴파일러(`LadderLogicCompiler`) |
 | **L3 BangDB Historian, SPC & FDC Analytics** | `src/bangdb/` & `FactoryBuilder.Core/Analytics` | 순수 Go 임베디드 **[BangDB](https://github.com/knoxxr/bangdb) (`v0.7.73`, B+Tree + WAL `factory_historian.bangdb`)**, `unit_genealogy_records` / `cycle_spc_samples` / `lot_summaries` / `fdc_anomaly_events` 영구 보존, 내장 웹 콘솔(`127.0.0.1:18080`) + Wire(`127.0.0.1:7432`), $C_p / C_{pk} / P_{pk}$, Nelson 규칙, FDC 예지보전(`#4001`) |
 | **L3 Machine Vision & Calibration** | `FactoryBuilder.Core/Vision` | 2D ZNCC 템플릿 매칭 + 서브픽셀 보간(`0.12px`), Sobel 엣지·표면 이물 검사, Hand-Eye 아핀 캘리브레이션, 24-bit NG BMP 아카이빙 |
-| **L2 Hardware SDKs & Bidirectional SECS/GEM** | `FactoryBuilder.Drivers` | **양방향 SECS/GEM HSMS (`S1F13`, `S2F41/S2F42 RCMD`, `S3F17/S3F18 CarrierAction`, `S5F1`, `S6F11`, `S7F3/S7F4`, `S7F19/S7F20`)**, **Ajinextek AXL**, **ACS Motion**, **EtherCAT Master (CiA-402 + TwinCAT ADS)**, **OPC-UA**, **Siemens S7**, **LS XGT**, **MELSEC 3E**, **Modbus TCP** |
-| **L1 Native HAL Kernel** | `src/hal-native/` | Rust C-ABI(`factory_hal.dll`) Lock-Free Atomic DI/DO 비트마스크, 16축 슬롯, 커널 레벨 즉시 출력 차단 E-Stop 래치 |
+| **L2 Hardware SDKs, CNC & Industrial Fieldbus** | `FactoryBuilder.Drivers` | **양방향 SECS/GEM HSMS (`S1F13`, `S2F41/S2F42`, `S3F17/S3F18`, `S5F1`, `S6F11`, `S7F3/S7F4`, `S7F19/S7F20`)**, **CC-Link IE Field Basic (`UDP 61450`, `SLMP 0x0E00`)**, **ODVA DeviceNet (`CAN 11-bit Group 2 Poll & CIP`)**, **PROFINET IO RT (`EtherType 0x8892`, `RT_CLASS_1`)**, **FANUC FOCAS2 CNC (`TCP 8193`, `0xA0A0A0A0`)**, **Ajinextek AXL**, **ACS Motion**, **EtherCAT Master (CiA-402 + ADS)**, **OPC-UA**, **Siemens S7**, **LS XGT**, **MELSEC 3E**, **Modbus TCP** |
+| **L1 Native HAL Kernel** | `src/hal-native/` | Rust C-ABI(`factory_hal.dll` / `libfactory_hal.so`) Lock-Free Atomic DI/DO 비트마스크, 16축 슬롯, 커널 레벨 즉시 출력 차단 E-Stop 래치 |
 
 ---
 
@@ -26,11 +26,11 @@
 ```powershell
 .\scripts\start-studio.ps1
 ```
-- **엔지니어링 Studio IDE (`v1.7.0`, 12개 탭)**: http://127.0.0.1:5180
+- **엔지니어링 Studio IDE (`v1.8.0`, 12개 탭)**: http://127.0.0.1:5180
 - **내장 BangDB 웹 콘솔 & BangDB Manager `/v1` API**: http://127.0.0.1:18080 (`bangdb://127.0.0.1:7432`)
 - **현장 오퍼레이터 터치 HMI**: http://127.0.0.1:5180/hmi.html (엔지니어 PIN: `1234`, 관리자 PIN: `9999`)
 
-### 2. End-to-End 자동 검증 스위트 실행 (48종 전수 시나리오)
+### 2. End-to-End 자동 검증 스위트 실행 (52종 전수 시나리오)
 ```powershell
 dotnet run --project src/runtime-dotnet/FactoryBuilder.Tests --no-build
 ```

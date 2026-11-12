@@ -10,9 +10,17 @@
       <CopyToOutputDirectory>PreserveNewest</CopyToOutputDirectory>
       <Link>factory_hal.dll</Link>
     </Content>
+    <Content Include="..\..\hal-native\target\release\libfactory_hal.so" Condition="Exists('..\..\hal-native\target\release\libfactory_hal.so')">
+      <CopyToOutputDirectory>PreserveNewest</CopyToOutputDirectory>
+      <Link>libfactory_hal.so</Link>
+    </Content>
     <Content Include="..\..\bangdb\bin\bangdb_historian.exe" Condition="Exists('..\..\bangdb\bin\bangdb_historian.exe')">
       <CopyToOutputDirectory>PreserveNewest</CopyToOutputDirectory>
       <Link>bangdb_historian.exe</Link>
+    </Content>
+    <Content Include="..\..\bangdb\bin\bangdb_historian" Condition="Exists('..\..\bangdb\bin\bangdb_historian')">
+      <CopyToOutputDirectory>PreserveNewest</CopyToOutputDirectory>
+      <Link>bangdb_historian</Link>
     </Content>
     <Content Include="..\..\bangdb\bin\bangdb.exe" Condition="Exists('..\..\bangdb\bin\bangdb.exe')">
       <CopyToOutputDirectory>PreserveNewest</CopyToOutputDirectory>

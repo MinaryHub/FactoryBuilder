@@ -17,7 +17,7 @@
           "name": { "type": "string" },
           "protocol": {
             "type": "string",
-            "enum": ["ModbusTcp", "MelsecMc3E", "SiemensS7", "LsXgtFenet", "OpcUa", "MotionBoardSdk", "AjinAxl", "AcsMotion", "EtherCatMaster", "SecsGemHsms"]
+            "enum": ["ModbusTcp", "MelsecMc3E", "SiemensS7", "LsXgtFenet", "OpcUa", "MotionBoardSdk", "AjinAxl", "AcsMotion", "EtherCatMaster", "SecsGemHsms", "CCLinkIe", "DeviceNet", "ProfinetIo", "FanucFocas"]
           },
           "endpoint": { "type": "string" },
           "enabled": { "type": "boolean" },

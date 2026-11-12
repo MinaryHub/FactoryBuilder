@@ -161,6 +161,10 @@ object BuildTelemetrySnapshot()
         hardwareSdks = controller.Drivers.GetHardwareSdkDiagnostics(),
         etherCatSlaves = controller.Drivers.GetEtherCatSlaves(),
         opcUaNodes = controller.Drivers.GetOpcUaNodes(),
+        ccLinkStations = controller.Drivers.GetCCLinkStations(),
+        deviceNetNodes = controller.Drivers.GetDeviceNetNodes(),
+        profinetSlots = controller.Drivers.GetProfinetSlots(),
+        focasCnc = controller.Drivers.GetFanucFocasTelemetry(),
         secsGemTraces = controller.Drivers.GetSecsGemTraces().Take(25),
         stepTimings = controller.GetAllStepTimings(),
         visionLatest = controller.Vision.LatestRecord,
@@ -641,6 +645,14 @@ app.MapPost("/api/drivers/secsgem/s7-download", (HttpRequest req, GemRecipeDownl
     var res = controller.DownloadHostRecipeS7F3(dto.Ppid, dto.Name, prms, dto.SelectImmediately);
     return Results.Json(res, EquipmentProject.JsonOptions);
 });
+
+app.MapGet("/api/drivers/industrial", () => Results.Json(new
+{
+    ccLinkStations = controller.Drivers.GetCCLinkStations(),
+    deviceNetNodes = controller.Drivers.GetDeviceNetNodes(),
+    profinetSlots = controller.Drivers.GetProfinetSlots(),
+    focasCnc = controller.Drivers.GetFanucFocasTelemetry()
+}, EquipmentProject.JsonOptions));
 
 app.MapGet("/api/production/wafermap", () =>
     Results.Json(controller.WaferMap.GetSnapshot(), EquipmentProject.JsonOptions));
