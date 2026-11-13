@@ -1,11 +1,17 @@
 (() => {
-  const STORAGE_KEY = 'fb_easy_help_enabled';
-  let helpEnabled = localStorage.getItem(STORAGE_KEY) !== 'off';
+  const STORAGE_KEY = 'fb_help_mode_v2';
+  const LEGACY_KEY = 'fb_easy_help_enabled';
+  const savedMode = localStorage.getItem(STORAGE_KEY);
+  let helpMode = savedMode
+    ? savedMode
+    : (localStorage.getItem(LEGACY_KEY) === 'off' ? 'off' : 'smart'); // 'smart' | 'off' | 'full'
   let tooltipEl = null;
   let activeKey = '';
   let showTimer = null;
   let lastX = 0;
   let lastY = 0;
+  let shownAtX = 0;
+  let shownAtY = 0;
 
   // Ordered from most specific (buttons/inputs/cells) to broader containers/cards
   const HELP_RULES = [
@@ -13,10 +19,10 @@
     {
       selector: '#helpToggleBtn, #hmiHelpToggleBtn',
       key: 'help-toggle',
-      badge: '도움말 설정',
-      title: '❓ 마우스 호버 쉬운 도움말 켜기 / 끄기',
-      desc: '마우스를 버튼·그래프·표 위에 올렸을 때 나타나는 쉬운 기능 설명 풍선을 켜거나 끌 수 있습니다.',
-      tip: '처음 사용하실 때는 [켜짐(ON)] 상태로 두시면 모든 전문 용어와 사용법을 쉽게 확인하실 수 있습니다.'
+      badge: '표시 모드 전환',
+      title: '❓ 마우스 도움말 모드 전환 (요약 → OFF → 상세)',
+      desc: '[요약] 꼭 필요한 버튼 위에서 1초간 멈췄을 때만 작게 표시 | [OFF] 도움말 완전 끔 | [상세] 캔버스·표 포함 전체 초보자 가이드 표시.',
+      tip: '작업에 집중하실 때는 [요약] 또는 [OFF] 모드를 권장합니다.'
     },
 
     // --- PackML Master Equipment Controls (Studio & Touch HMI) ---
@@ -1294,6 +1300,45 @@
     return tooltipEl;
   }
 
+  // In default 'smart' mode, ONLY explicit buttons, ports, chips, tabs & topbar selectors show tooltips (after 950ms stationary rest).
+  // Canvases, FSM nodes, side inspector panels, modal bodies, tables & text inputs never spam popups while working!
+  const SMART_ACTION_SELECTOR = [
+    'button',
+    'a.btn',
+    '.tab-btn',
+    '.pm-tab-btn',
+    '.metric-chip',
+    '.hs-chip',
+    '.insp-hs-pill',
+    '#activeProjectPathChip',
+    '.unit-drag-port',
+    '.node-port-out-wrap',
+    '.inter-unit-wire-group',
+    'label.fault-toggle',
+    '.tower-lamp',
+    '[data-help-title]',
+    '#templateSelect',
+    '#recipeSelect',
+    '#hmiRecipeSelect',
+    '#studioRoleSelect'
+  ].join(', ');
+
+  function formatModeButtonLabel() {
+    if (helpMode === 'off') return '❓ 도움말: OFF';
+    if (helpMode === 'full') return '❓ 도움말: 상세';
+    return '❓ 도움말: 요약';
+  }
+
+  function syncHelpButtonsUI() {
+    ['helpToggleBtn', 'hmiHelpToggleBtn'].forEach(id => {
+      const b = document.getElementById(id);
+      if (!b) return;
+      b.textContent = formatModeButtonLabel();
+      b.classList.toggle('btn-reset', helpMode === 'full');
+      b.classList.toggle('off', helpMode === 'off');
+    });
+  }
+
   function injectHelpToggleButton() {
     // Studio topbar
     const studioBar = document.querySelector('.packml-controls');
@@ -1301,8 +1346,7 @@
       const btn = document.createElement('button');
       btn.id = 'helpToggleBtn';
       btn.type = 'button';
-      btn.className = `btn btn-sm help-toggle-btn ${helpEnabled ? 'btn-reset' : 'off'}`;
-      btn.textContent = helpEnabled ? '❓ 도움말 ON' : '❓ 도움말 OFF';
+      btn.className = 'btn btn-sm help-toggle-btn';
       btn.addEventListener('click', toggleHelpMode);
       studioBar.appendChild(btn);
     }
@@ -1313,26 +1357,25 @@
       const btn = document.createElement('button');
       btn.id = 'hmiHelpToggleBtn';
       btn.type = 'button';
-      btn.className = `btn help-toggle-btn ${helpEnabled ? 'btn-reset' : 'off'}`;
+      btn.className = 'btn help-toggle-btn';
       btn.style.padding = '8px 10px';
-      btn.textContent = helpEnabled ? '❓ 도움말 ON' : '❓ 도움말 OFF';
       btn.addEventListener('click', toggleHelpMode);
       hmiRight.appendChild(btn);
     }
+
+    syncHelpButtonsUI();
   }
 
   function toggleHelpMode() {
-    helpEnabled = !helpEnabled;
-    localStorage.setItem(STORAGE_KEY, helpEnabled ? 'on' : 'off');
-    ['helpToggleBtn', 'hmiHelpToggleBtn'].forEach(id => {
-      const b = document.getElementById(id);
-      if (b) {
-        b.textContent = helpEnabled ? '❓ 도움말 ON' : '❓ 도움말 OFF';
-        b.classList.toggle('btn-reset', helpEnabled);
-        b.classList.toggle('off', !helpEnabled);
-      }
-    });
-    if (!helpEnabled) hideTooltip();
+    // Cycle: smart (default quiet) -> off -> full -> smart
+    if (helpMode === 'smart') helpMode = 'off';
+    else if (helpMode === 'off') helpMode = 'full';
+    else helpMode = 'smart';
+
+    localStorage.setItem(STORAGE_KEY, helpMode);
+    localStorage.setItem(LEGACY_KEY, helpMode === 'off' ? 'off' : 'on');
+    syncHelpButtonsUI();
+    hideTooltip();
   }
 
   function suppressNativeTitles(el) {
@@ -1347,8 +1390,21 @@
     }
   }
 
-  function resolveDescriptor(target) {
+  function isFocusedEditableField(target) {
+    if (!(target instanceof Element)) return false;
+    const field = target.closest('input:not([type="checkbox"]):not([type="radio"]):not([type="button"]), textarea, select');
+    return !!(field && document.activeElement === field);
+  }
+
+  function resolveDescriptor(target, allowAllSurfaces = false) {
     if (!target || typeof target.closest !== 'function') return null;
+    if (isFocusedEditableField(target)) return null;
+
+    if (!allowAllSurfaces && helpMode === 'smart') {
+      if (!target.closest(SMART_ACTION_SELECTOR)) {
+        return null;
+      }
+    }
 
     // 1. Explicit data-help-title attribute if present
     const customEl = target.closest('[data-help-title]');
@@ -1366,7 +1422,6 @@
     for (const rule of HELP_RULES) {
       const matched = target.closest(rule.selector);
       if (matched) {
-        // Dynamic detail enrichment for specific Wafer Die or Fault items
         if (rule.key === 'wafer-die' && matched.hasAttribute('data-die-r')) {
           const r = matched.getAttribute('data-die-r');
           const c = matched.getAttribute('data-die-c');
@@ -1385,16 +1440,16 @@
       }
     }
 
-    // 3. Fallback: upgrade any remaining stashed HTML title attribute into a clean smart tooltip
+    // 3. Fallback: upgrade stashed HTML title attribute only on explicit controls
     const titled = target.closest('[data-fb-title]');
     if (titled) {
       const t = titled.getAttribute('data-fb-title');
       if (t) {
         return {
           key: `fb-title:${t}`,
-          badge: '항목 정보',
-          title: '💡 상세 안내',
-          desc: t,
+          badge: '안내',
+          title: t,
+          desc: '',
           tip: ''
         };
       }
@@ -1409,11 +1464,11 @@
     const vw = window.innerWidth;
     const vh = window.innerHeight;
     const rect = tooltipEl.getBoundingClientRect();
-    const w = rect.width || 310;
-    const h = rect.height || 110;
+    const w = rect.width || 260;
+    const h = rect.height || 80;
 
     let left = clientX + 16;
-    let top = clientY + 18;
+    let top = clientY + 20;
 
     if (left + w + pad > vw) {
       left = Math.max(pad, clientX - w - 14);
@@ -1426,19 +1481,24 @@
     tooltipEl.style.top = `${Math.round(top)}px`;
   }
 
-  function renderTooltip(desc, x, y) {
+  function renderTooltip(desc, x, y, showFullDetail = false) {
     const el = ensureTooltipDom();
-    if (activeKey !== desc.key) {
-      activeKey = desc.key;
-      el.innerHTML = `
-        <div class="fb-tt-header">
-          <span class="fb-tt-title">${esc(desc.title)}</span>
-          ${desc.badge ? `<span class="fb-tt-badge">${esc(desc.badge)}</span>` : ''}
-        </div>
-        <div class="fb-tt-desc">${esc(desc.desc)}</div>
-        ${desc.tip ? `<div class="fb-tt-tip">💡 <strong>팁:</strong> ${esc(desc.tip)}</div>` : ''}
-      `;
-    }
+    const compact = !showFullDetail && helpMode !== 'full';
+    el.classList.toggle('compact', compact);
+
+    activeKey = desc.key;
+    shownAtX = x;
+    shownAtY = y;
+
+    el.innerHTML = `
+      <div class="fb-tt-header" ${!desc.desc && compact ? 'style="margin-bottom:0;padding-bottom:0;border-bottom:none;"' : ''}>
+        <span class="fb-tt-title">${esc(desc.title)}</span>
+        ${desc.badge ? `<span class="fb-tt-badge">${esc(desc.badge)}</span>` : ''}
+      </div>
+      ${desc.desc ? `<div class="fb-tt-desc">${esc(desc.desc)}</div>` : ''}
+      ${!compact && desc.tip ? `<div class="fb-tt-tip">💡 <strong>팁:</strong> ${esc(desc.tip)}</div>` : ''}
+    `;
+
     positionTooltip(x, y);
     el.classList.add('visible');
   }
@@ -1453,6 +1513,13 @@
   }
 
   function onPointerMove(ev) {
+    // Never show or keep tooltips during any active drag/press
+    if (ev.buttons !== 0) {
+      hideTooltip();
+      return;
+    }
+
+    const stepMove = Math.hypot(ev.clientX - lastX, ev.clientY - lastY);
     lastX = ev.clientX;
     lastY = ev.clientY;
 
@@ -1460,36 +1527,52 @@
       suppressNativeTitles(ev.target);
     }
 
-    if (!helpEnabled) {
-      // Still allow hovering the help toggle button itself so user knows how to turn it back on!
-      const isToggle = ev.target instanceof Element && ev.target.closest('#helpToggleBtn, #hmiHelpToggleBtn');
-      if (!isToggle) {
-        hideTooltip();
-        return;
-      }
+    const isToggleBtn = ev.target instanceof Element && !!ev.target.closest('#helpToggleBtn, #hmiHelpToggleBtn');
+
+    if (helpMode === 'off' && !isToggleBtn) {
+      hideTooltip();
+      return;
     }
 
-    const desc = resolveDescriptor(ev.target);
+    const allowAll = helpMode === 'full' || ev.altKey;
+    const desc = resolveDescriptor(ev.target, allowAll);
     if (!desc) {
       hideTooltip();
       return;
     }
 
-    if (activeKey === desc.key) {
-      positionTooltip(lastX, lastY);
+    // If already showing this tooltip: keep it stationary, and dismiss as soon as cursor moves away (> 22px)
+    if (activeKey === desc.key && tooltipEl?.classList.contains('visible')) {
+      if (Math.hypot(lastX - shownAtX, lastY - shownAtY) > 22) {
+        hideTooltip();
+      }
       return;
     }
 
-    if (showTimer) clearTimeout(showTimer);
-    // Quick 90ms hover intent prevents distracting flashes when sweeping mouse fast, feels instant on rest
+    // If switching away from an active tooltip, hide immediately
+    if (activeKey && activeKey !== desc.key) {
+      hideTooltip();
+    }
+
+    // True stationary dwell: reset timer whenever cursor moves >= 1.5px so sweeping across UI never flashes popups
+    if (stepMove >= 1.5 && showTimer) {
+      clearTimeout(showTimer);
+      showTimer = null;
+    }
+    if (showTimer) return;
+
+    const dwellMs = helpMode === 'full' ? 700 : 950;
+    const wantFull = allowAll;
     showTimer = setTimeout(() => {
+      showTimer = null;
       const currentEl = document.elementFromPoint(lastX, lastY);
-      if (currentEl) suppressNativeTitles(currentEl);
-      const confirmed = resolveDescriptor(currentEl);
+      if (!currentEl) return;
+      suppressNativeTitles(currentEl);
+      const confirmed = resolveDescriptor(currentEl, wantFull);
       if (confirmed) {
-        renderTooltip(confirmed, lastX, lastY);
+        renderTooltip(confirmed, lastX, lastY, wantFull);
       }
-    }, activeKey ? 35 : 95);
+    }, dwellMs);
   }
 
   function esc(s) {
@@ -1505,6 +1588,8 @@
     ensureTooltipDom();
     document.addEventListener('pointermove', onPointerMove, { passive: true });
     document.addEventListener('pointerdown', hideTooltip, { passive: true });
+    document.addEventListener('wheel', hideTooltip, { passive: true });
+    document.addEventListener('keydown', hideTooltip, { passive: true });
     window.addEventListener('scroll', hideTooltip, true);
     window.addEventListener('blur', hideTooltip);
   }
