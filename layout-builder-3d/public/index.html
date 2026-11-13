@@ -1,0 +1,230 @@
+<!DOCTYPE html>
+<html lang="ko">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>FactoryLayoutBuilder 3D — 설비 레이아웃 빌더 & HIL 기능 검증기</title>
+  <link rel="stylesheet" href="/styles.css" />
+</head>
+<body>
+  <header class="topbar">
+    <div class="brand">
+      <span class="brand-badge">3D HIL PLANT</span>
+      <div>
+        <h1>FactoryLayoutBuilder 3D</h1>
+        <div class="brand-sub">FactoryBuilder 연동형 1:1mm 설비 기구학 레이아웃 빌더 & 가상 시운전 검증기</div>
+      </div>
+    </div>
+
+    <div class="bridge-bar">
+      <div id="connPill" class="conn-pill offline">
+        <span class="conn-dot"></span>
+        <span id="connStatusText">FactoryBuilder 연결 대기...</span>
+      </div>
+      <input id="fbUrlInput" type="text" class="mono" style="width:185px;" value="http://127.0.0.1:5180" title="연동할 FactoryBuilder 서버 주소" />
+      <button id="btnConnectFb" class="btn btn-xs">연결 적용</button>
+      <button id="btnPullFromFb" class="btn btn-primary" title="현재 FactoryBuilder에 열려있는 설비 프로젝트의 축/티칭/디바이스를 읽어 3D 설비를 자동 구성합니다.">📥 FB 설비 → 3D 자동구성</button>
+      <button id="btnSyncToFb" class="btn btn-success" title="현재 3D 레이아웃의 스테이션 좌표(티칭값)와 추가된 축/디바이스를 FactoryBuilder 활성 프로젝트에 즉시 반영합니다.">📐 3D 치수/티칭 → FB 동기화</button>
+      <button id="btnDeployNewToFb" class="btn btn-warn" title="현재 3D 설비 레이아웃(턴테이블, XYZ 스태커 등)을 기반으로 실행 가능한 신규 FactoryBuilder 프로젝트를 생성·전환합니다.">🚀 신규 설비로 FB 배포</button>
+      <a id="openStudioLink" href="http://127.0.0.1:5180" target="_blank" rel="noopener" class="btn btn-xs" style="text-decoration:none;">🔗 FB Studio 열기</a>
+    </div>
+  </header>
+
+  <main class="workspace" id="mainWorkspace">
+    <!-- Left Panel: Presets, Component Palette & Kinematic Tree -->
+    <aside class="side-panel">
+      <div class="panel-scroll">
+        <section class="section-card">
+          <div class="section-title">
+            <span>🏭 설비 아키텍처 프리셋 & 파일</span>
+            <button id="btnSaveLayout" class="btn btn-xs btn-primary">💾 저장</button>
+          </div>
+          <div style="display:flex;gap:5px;margin-bottom:6px;">
+            <select id="presetSelect"></select>
+            <button id="btnLoadPreset" class="btn btn-xs">로드</button>
+          </div>
+          <div style="display:flex;gap:5px;">
+            <select id="savedLayoutSelect">
+              <option value="">-- 저장된 레이아웃 열기 --</option>
+            </select>
+            <button id="btnOpenSavedLayout" class="btn btn-xs">열기</button>
+          </div>
+          <div style="margin-top:6px;">
+            <label class="field-lbl">설비 레이아웃 이름</label>
+            <input id="layoutNameInput" type="text" placeholder="설비 레이아웃 명칭" />
+          </div>
+        </section>
+
+        <section class="section-card">
+          <div class="section-title"><span>🧱 3D 설비 기구 부품 추가</span></div>
+          <div class="palette-grid">
+            <button class="btn btn-xs" data-add-kind="Station">+ 공정 스테이션</button>
+            <button class="btn btn-xs" data-add-kind="LinearAxis">+ 직교 서보축</button>
+            <button class="btn btn-xs" data-add-kind="RotaryAxis">+ 회전축/턴테이블</button>
+            <button class="btn btn-xs" data-add-kind="PneumaticCylinder">+ 공압 실린더</button>
+            <button class="btn btn-xs" data-add-kind="VacuumTool">+ 진공 그리퍼</button>
+            <button class="btn btn-xs" data-add-kind="VisionCamera">+ 비전 카메라</button>
+            <button class="btn btn-xs" data-add-kind="Conveyor">+ 인라인 컨베이어</button>
+            <button class="btn btn-xs" id="btnAddSensor">+ 가상 광센서(DI/HS)</button>
+          </div>
+        </section>
+
+        <section class="section-card" style="flex:1;display:flex;flex-direction:column;">
+          <div class="section-title">
+            <span>🌳 기구학 씬 트리 (Parent ▸ Child)</span>
+            <span id="nodeCountBadge" class="tree-badge">0 노드</span>
+          </div>
+          <div id="sceneTreeList" class="tree-list"></div>
+
+          <div class="section-title" style="margin-top:10px;">
+            <span>📡 3D 가상 광센서 / 감지 영역</span>
+          </div>
+          <div id="sensorTreeList" class="tree-list" style="max-height:110px;"></div>
+        </section>
+      </div>
+    </aside>
+
+    <div class="col-splitter" id="leftSplitter"></div>
+
+    <!-- Center Stage: 1:1mm 3D CAD Viewport & PackML Live Strip -->
+    <section class="center-stage">
+      <div class="viewport-toolbar">
+        <div class="toolbar-group">
+          <span style="color:#94a3b8;font-size:11px;font-weight:700;">도면 시점:</span>
+          <button class="btn btn-xs" data-view="iso">3D 등각</button>
+          <button class="btn btn-xs" data-view="top">평면 Top(X-Z)</button>
+          <button class="btn btn-xs" data-view="front">정면 Front(X-Y)</button>
+          <button class="btn btn-xs" data-view="side">측면 Side(Z-Y)</button>
+        </div>
+
+        <div class="toolbar-group">
+          <span style="color:#94a3b8;font-size:11px;">스냅:</span>
+          <select id="snapStepSelect" style="width:66px;">
+            <option value="1">1 mm</option>
+            <option value="5" selected>5 mm</option>
+            <option value="10">10 mm</option>
+          </select>
+          <button class="btn btn-xs active" id="togTeaching">🎯 FB 티칭점</button>
+          <button class="btn btn-xs active" id="togSensors">📡 센서영역</button>
+          <button class="btn btn-xs active" id="togSafety">🛡️ Safe-Z면</button>
+          <button class="btn btn-xs active" id="togBones">🦴 기구체인</button>
+        </div>
+
+        <div class="toolbar-group">
+          <button id="btnRespawnWp" class="btn btn-xs">📦 자재 리스폰</button>
+          <button id="btnResetVerify" class="btn btn-xs">🧹 검증 카운터 리셋</button>
+        </div>
+      </div>
+
+      <div class="canvas-wrap">
+        <div id="collisionBanner" class="collision-banner hidden">⚠️ 3D 기구 물리 간섭/충돌 감지!</div>
+        <canvas id="layout3dCanvas"></canvas>
+      </div>
+
+      <div class="live-control-strip">
+        <div class="toolbar-group">
+          <span class="mono" id="packMlBadge" style="font-weight:800;color:#38bdf8;margin-right:6px;">PackML: --</span>
+          <button class="btn btn-xs" data-packml="Reset">Reset</button>
+          <button class="btn btn-xs btn-success" data-packml="Start">▶ Start</button>
+          <button class="btn btn-xs" data-packml="Hold">Hold</button>
+          <button class="btn btn-xs" data-packml="Unhold">Unhold</button>
+          <button class="btn btn-xs btn-warn" data-packml="Stop">Stop</button>
+          <button class="btn btn-xs btn-danger" data-packml="Abort">⛔ Abort</button>
+          <button class="btn btn-xs" data-packml="Clear">Clear</button>
+        </div>
+
+        <div id="liveAxisBar" class="axis-readout-bar mono"></div>
+      </div>
+    </section>
+
+    <div class="col-splitter" id="rightSplitter"></div>
+
+    <!-- Right Panel: Node/Sensor Inspector & HIL Verification Console -->
+    <aside class="side-panel">
+      <div class="tab-bar">
+        <button class="tab-btn active" data-rtab="inspector">🔧 부품 치수 & 바인딩</button>
+        <button class="tab-btn" data-rtab="verify">🧪 설비 검증 & HIL 제어</button>
+      </div>
+
+      <!-- Tab 1: Selected Node / Sensor Inspector -->
+      <div id="rtab-inspector" class="panel-scroll">
+        <div id="inspectorContainer" class="section-card">
+          3D 뷰포트 또는 좌측 트리에서 기구 노드나 센서를 선택하면 1:1mm 치수 및 FactoryBuilder 제어 심볼 바인딩을 편집할 수 있습니다.
+        </div>
+
+        <section class="section-card">
+          <div class="section-title">
+            <span>🕹️ 오프라인/수동 기구 스트로크 프리뷰</span>
+            <button id="btnClearPreview" class="btn btn-xs">실시간 복귀</button>
+          </div>
+          <div style="color:#94a3b8;font-size:11px;margin-bottom:6px;">
+            시퀀스 가동 전 축/실린더 슬라이더를 직접 움직여 기구 간섭과 스트로크 방향을 사전 점검합니다.
+          </div>
+          <div id="previewSlidersBox" style="display:flex;flex-direction:column;gap:6px;"></div>
+        </section>
+      </div>
+
+      <!-- Tab 2: HIL Verification Scorecard, Closed-Loop Controls & Test Scenarios -->
+      <div id="rtab-verify" class="panel-scroll hidden">
+        <section class="section-card">
+          <div class="section-title"><span>🔗 HIL 가상 시운전 폐루프(Closed-Loop) 옵션</span></div>
+          <label style="display:flex;align-items:center;gap:7px;margin-bottom:5px;cursor:pointer;">
+            <input type="checkbox" id="chkAutoAdapt" checked />
+            <span>FB에서 설비 전환 시 3D 레이아웃 자동 재구성</span>
+          </label>
+          <label style="display:flex;align-items:center;gap:7px;margin-bottom:5px;cursor:pointer;">
+            <input type="checkbox" id="chkClosedLoopSensor" />
+            <span>3D 가상 광센서 → FB 신호/DI 자동 피드백 (HIL)</span>
+          </label>
+          <label style="display:flex;align-items:center;gap:7px;cursor:pointer;">
+            <input type="checkbox" id="chkAutoAbortCollision" checked />
+            <span>3D 기구 충돌 감지 시 FB 비상정지(Abort) 자동 발령</span>
+          </label>
+        </section>
+
+        <section class="section-card">
+          <div class="section-title"><span>📊 실시간 설비 기능 검증 스코어카드</span></div>
+          <div class="score-grid">
+            <div class="score-tile err"><div class="field-lbl">3D 기구 충돌</div><div id="scCollision" class="num">0</div></div>
+            <div class="score-tile err"><div class="field-lbl">허공 흡착(AirPick)</div><div id="scAirPick" class="num">0</div></div>
+            <div class="score-tile err"><div class="field-lbl">자재 낙하(Drop)</div><div id="scDrop" class="num">0</div></div>
+            <div class="score-tile warn"><div class="field-lbl">Safe-Z 위험이송</div><div id="scSafeZ" class="num">0</div></div>
+            <div class="score-tile ok"><div class="field-lbl">정상 픽업(Pick)</div><div id="scPickOk" class="num">0</div></div>
+            <div class="score-tile ok"><div class="field-lbl">정상 안착(Place)</div><div id="scPlaceOk" class="num">0</div></div>
+          </div>
+        </section>
+
+        <section class="section-card">
+          <div class="section-title"><span>⚡ 원클릭 설비 검증 테스트 시나리오</span></div>
+          <div style="display:flex;flex-direction:column;gap:5px;">
+            <button id="btnTestMisalign" class="btn btn-warn" style="text-align:left;">
+              ① [티칭 오차 유도] 3D 로더 위치를 X=145mm로 이동 (FB 티칭 80mm와 불일치 → Air-Pick 검출 검증)
+            </button>
+            <button id="btnTestTeachFix" class="btn btn-success" style="text-align:left;">
+              ② [3D 티칭 자동 보정] 현재 3D 스테이션 좌표를 FB 티칭값으로 즉시 동기화 (오차 0mm 복구)
+            </button>
+            <button id="btnTestInterlock" class="btn btn-danger" style="text-align:left;">
+              ③ [Safe-Z 인터락 검증] Z축 하강(45mm) 상태에서 X축 강제 이동 명령 전송 (FB 인터락 차단 확인)
+            </button>
+          </div>
+        </section>
+
+        <section class="section-card">
+          <div class="section-title"><span>🎛️ FactoryBuilder 직접 수동 구동 (Manual Jog)</span></div>
+          <div id="manualJogBox" style="display:flex;flex-direction:column;gap:6px;"></div>
+        </section>
+
+        <section class="section-card">
+          <div class="section-title"><span>📜 엔지니어링 검증 이벤트 로그</span></div>
+          <div id="verifyEventLog" class="event-log mono"></div>
+        </section>
+      </div>
+    </aside>
+  </main>
+
+  <div id="toast" class="toast hidden"></div>
+
+  <script src="/renderer3d.js"></script>
+  <script src="/app.js"></script>
+</body>
+</html>
