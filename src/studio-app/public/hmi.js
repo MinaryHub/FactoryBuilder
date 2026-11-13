@@ -1,17 +1,11 @@
 (() => {
   let project = null;
   let telemetry = null;
-  let twin3d = null;
   let currentRole = 'Operator';
   let authToken = '';
   let lastHmiVisionId = '';
 
   async function init() {
-    const canvas = document.getElementById('hmiTwin3d');
-    if (canvas && window.FactoryTwin3D) {
-      twin3d = new window.FactoryTwin3D(canvas);
-    }
-
     bindEvents();
     await loadProject();
     updateRoleUi();
@@ -19,11 +13,6 @@
   }
 
   function bindEvents() {
-    document.getElementById('hmiResetCamBtn').addEventListener('click', () => {
-      twin3d?.resetCamera();
-      if (telemetry) twin3d?.render(telemetry, project);
-    });
-
     document.querySelectorAll('[data-packml]').forEach(btn => {
       btn.addEventListener('click', async () => {
         const res = await apiPost('/api/command/packml', { command: btn.dataset.packml });
@@ -260,9 +249,7 @@
       banner.classList.add('hidden');
     }
 
-    twin3d?.render(telemetry, project);
-
-    document.getElementById('hmiAxisReadout').innerHTML = telemetry.axes.map(ax => `
+    document.getElementById('hmiAxisReadout').innerHTML = (telemetry.axes || []).map(ax => `
       <div class="axis-mini">
         <div class="axis-mini-top">
           <span>${esc(ax.id)}</span>
@@ -271,6 +258,35 @@
         <div class="axis-mini-pos">${ax.actualPos.toFixed(2)} ${esc(ax.unit)}</div>
       </div>
     `).join('');
+
+    const devBox = document.getElementById('hmiDeviceReadout');
+    if (devBox) {
+      const cylCards = (telemetry.cylinders || []).map(c => {
+        const pct = Math.round((c.strokeRatio || 0) * 100);
+        const stLbl = c.isFwdSensor ? 'FWD' : (c.isBwdSensor ? 'BWD' : `${pct}%`);
+        const stColor = c.isFwdSensor ? '#38bdf8' : (c.isBwdSensor ? '#94a3b8' : '#fbbf24');
+        return `
+          <div class="device-mini-card">
+            <div class="device-mini-top">
+              <span>🔧 ${esc(c.id)}</span>
+              <span style="color:${stColor}">${stLbl}</span>
+            </div>
+            <div class="device-stroke-track"><div class="device-stroke-fill" style="width:${pct}%;"></div></div>
+          </div>`;
+      });
+      const vacCards = (telemetry.vacuums || []).map(v => {
+        const on = !!v.isVacSensor;
+        return `
+          <div class="device-mini-card ${on ? 'vac-on' : ''}">
+            <div class="device-mini-top">
+              <span>🌀 ${esc(v.id)}</span>
+              <span style="color:${on ? '#4ade80' : '#94a3b8'}">${on ? 'VAC ON' : 'VAC OFF'}</span>
+            </div>
+            <div class="mono" style="font-size:11.5px;color:#cbd5e1;margin-top:3px;">${Number(v.pressureKpa || 0).toFixed(1)} kPa</div>
+          </div>`;
+      });
+      devBox.innerHTML = [...cylCards, ...vacCards].join('');
+    }
 
     document.getElementById('hmiUnitsGrid').innerHTML = telemetry.units.map(u => `
       <div class="axis-mini" style="padding:10px 12px;">

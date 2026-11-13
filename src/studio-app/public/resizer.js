@@ -233,14 +233,13 @@
     resetCallbacks.push(resetFn);
   }
 
-  // 3. Tab 1 Right Column: Digital Twin (Top) <-> Fault Injection (Bottom) Splitter
+  // 3. Tab 1 Right Column: Live Mechanism Status (Top) <-> Fault Injection (Bottom) Splitter
   function enhanceTwinRightColumnSplitter() {
     const rightCol = document.querySelector('#tab-twin .right-column');
     const twinPanel = rightCol?.querySelector('.twin-panel');
     const faultPanel = rightCol?.querySelector('.fault-panel');
-    const twin3d = document.getElementById('twin3dCanvas');
-    const twin2d = document.getElementById('twinSvg');
-    if (!rightCol || !twinPanel || !faultPanel || (!twin3d && !twin2d)) return;
+    const mechScroll = document.getElementById('liveMechanismScroll');
+    if (!rightCol || !twinPanel || !faultPanel || !mechScroll) return;
     if (rightCol.dataset.fbRowEnhanced === '1') return;
 
     rightCol.dataset.fbRowEnhanced = '1';
@@ -250,34 +249,33 @@
     splitter.className = 'fb-splitter fb-splitter-row';
     splitter.setAttribute('role', 'separator');
     splitter.setAttribute('aria-orientation', 'horizontal');
-    splitter.title = '드래그: 3D 디지털 트윈 ⇅ 결함 주입 창 높이 조절 | 더블클릭: 기본 높이(215px) 복원';
+    splitter.title = '드래그: 기구 상태 창 ⇅ 결함 주입 창 높이 조절 | 더블클릭: 기본 높이 복원';
     splitter.innerHTML = '<span class="fb-splitter-grip-h"></span>';
 
     twinPanel.insertAdjacentElement('afterend', splitter);
 
-    const applyTwinHeight = px => {
+    const applyMechHeight = px => {
       const val = px ? `${px}px` : '';
-      if (twin3d) twin3d.style.height = val;
-      if (twin2d) twin2d.style.height = val;
+      mechScroll.style.maxHeight = val;
+      mechScroll.style.height = val;
     };
 
-    const savedH = parseInt(loadSaved('height:twin-viewport'), 10);
-    if (Number.isFinite(savedH) && savedH >= 130 && savedH <= 850) {
-      applyTwinHeight(savedH);
+    const savedH = parseInt(loadSaved('height:mech-status'), 10);
+    if (Number.isFinite(savedH) && savedH >= 90 && savedH <= 700) {
+      applyMechHeight(savedH);
     }
 
     let dragging = false;
     let startY = 0;
-    let startH = 215;
+    let startH = 180;
 
     splitter.addEventListener('pointerdown', ev => {
       if (ev.button !== 0) return;
       ev.preventDefault();
       ev.stopPropagation();
       dragging = true;
-      const activeEl = (twin3d && !twin3d.classList.contains('hidden')) ? twin3d : twin2d;
       startY = ev.clientY;
-      startH = activeEl?.getBoundingClientRect().height || 215;
+      startH = mechScroll.getBoundingClientRect().height || 180;
       splitter.classList.add('active');
       splitter.setPointerCapture(ev.pointerId);
       beginDragState('row');
@@ -285,8 +283,8 @@
 
     splitter.addEventListener('pointermove', ev => {
       if (!dragging) return;
-      const nextH = Math.round(Math.max(135, Math.min(820, startH + (ev.clientY - startY))));
-      applyTwinHeight(nextH);
+      const nextH = Math.round(Math.max(90, Math.min(700, startH + (ev.clientY - startY))));
+      applyMechHeight(nextH);
       notifyPaneResized(false);
     });
 
@@ -298,8 +296,8 @@
         splitter.releasePointerCapture(ev.pointerId);
       }
       endDragState();
-      const curH = parseInt(twin3d?.style.height || twin2d?.style.height || '', 10);
-      if (Number.isFinite(curH)) saveValue('height:twin-viewport', curH);
+      const curH = parseInt(mechScroll.style.height || '', 10);
+      if (Number.isFinite(curH)) saveValue('height:mech-status', curH);
       notifyPaneResized(true);
     };
 
@@ -307,8 +305,8 @@
     splitter.addEventListener('pointercancel', stopDrag);
 
     const resetFn = () => {
-      applyTwinHeight(null);
-      saveValue('height:twin-viewport', null);
+      applyMechHeight(null);
+      saveValue('height:mech-status', null);
     };
 
     splitter.addEventListener('dblclick', ev => {
@@ -443,7 +441,7 @@
       { sel: '#fleetEventList', wrap: '.audit-scroll', key: 'h:fleet-log', min: 80, max: 600 },
       { sel: '#genealogyTable', wrap: '.audit-scroll', key: 'h:gen-tbl', min: 100, max: 750 },
       { sel: '#r2rTrendCanvas', key: 'h:r2r-canvas', min: 110, max: 700 },
-      { sel: '#blackboxTwinCanvas', key: 'h:bb-twin', min: 160, max: 850 },
+      { sel: '#blackboxFrameInspector', key: 'h:bb-insp', min: 180, max: 850 },
       { sel: '#scurveChartCanvas', key: 'h:scurve-canvas', min: 170, max: 950 }
     ];
 
@@ -472,7 +470,7 @@
       const tabId = tabPanel?.id || `grid-${idx}`;
       let defPct = 60.0; // 1.5fr / (1.5fr + 1fr)
       if (grid.classList.contains('twin-tab-grid')) {
-        defPct = 67.4;   // 1.82fr / (1.82fr + 0.88fr)
+        defPct = 71.5;   // Expanded FSM workbench width now that 3D/2D views live in Layout Builder (:5190)
       } else if (tabId === 'tab-trace-apc') {
         defPct = 53.3;   // 1.12fr / (1.12fr + 0.98fr)
       } else if (tabId === 'tab-rt-scurve') {

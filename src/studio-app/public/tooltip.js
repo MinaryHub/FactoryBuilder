@@ -280,10 +280,10 @@
     {
       selector: '[data-tab="tab-twin"]',
       key: 'nav-1',
-      badge: '탭 1 · 순서도 & 3D',
-      title: '1️⃣ 다중 유닛 순서도(FSM) 저작 & 3D 디지털 트윈',
-      desc: '설비가 어떤 순서로 움직일지 블록 화살표로 설계하고, 옆의 3D 입체 가상 장비에서 실제로 움직이는 모습을 확인하는 기본 화면입니다.',
-      tip: '결함 주입 체크박스를 눌러 비상 상황에서 장비가 어떻게 반응하는지 시험해 볼 수도 있습니다.'
+      badge: '탭 1 · 순서도 & 운전 관제',
+      title: '1️⃣ 다중 유닛 순서도(FSM) 저작 · 핸드셰이크 & 실시간 기구 관제',
+      desc: '설비가 어떤 순서로 움직일지 블록 화살표로 설계하고, 우측에서 유닛 간 동기화 핸드셰이크 신호, 서보축·액추에이터 실시간 상태 및 결함 주입 시험을 수행합니다.',
+      tip: '입체 3D/2D 가상 설비 레이아웃 배치 및 시각 시뮬레이션은 연동된 [🏗️ 3D 설비 빌더 (:5190)]에서 수행합니다.'
     },
     {
       selector: '[data-tab="tab-hal"]',
@@ -552,20 +552,20 @@
       tip: '테스트 중 신호칩을 마우스로 클릭하면 수동으로 켜짐(ON) / 꺼짐(OFF) 상태를 강제로 바꿔볼 수 있습니다.'
     },
     {
-      selector: '#twin3dCanvas, #hmiTwin3d, #blackboxTwinCanvas',
-      key: 'twin-3d',
-      badge: '3D 무제한 자유 궤도 뷰어',
-      title: '🎥 실시간 3D 기구학 디지털 트윈 (360° Free Orbit)',
-      desc: '상·하·좌·우·바닥 저면(Bottom)·수직 평면(Top)까지 각도 제약이나 짐벌락(Gimbal Lock) 없이 전방향 360° 자유 회전이 가능한 쿼터니언 트랙볼 뷰어입니다.',
-      tip: '좌클릭 드래그: 360° 무제한 회전 | 우클릭(또는 Shift+드래그): 화면 이동 | 휠: 줌 | 더블클릭: 시점 초기화 | 우측 상단 X·Y·Z 기즈모 클릭: 정면·평면·저면·측면 즉시 전환!'
+      selector: 'a[href*="5190"]',
+      key: 'open-layout-builder',
+      badge: '외부 3D CAD & HIL',
+      title: '🏗️ FactoryLayoutBuilder 3D 설비 레이아웃 빌더 열기 (:5190)',
+      desc: '독립 실행형 3D 설비 레이아웃 빌더를 새 창으로 열어 가상 장비를 조립·배치하고, 다중 뷰포트(3D·평면·정면) 및 가상 광센서 폐루프(HIL) 시운전을 수행합니다.',
+      tip: 'FactoryBuilder 런타임(:5180)과 20Hz 실시간 연동되므로 어떤 커스텀 장비든 3D로 검증할 수 있습니다.'
     },
     {
-      selector: '#btnTwin3d, #btnTwin2d, #btnTwinResetCam, #hmiResetCamBtn',
-      key: 'twin-view-btns',
-      badge: '화면 시점 조절',
-      title: '📐 3D 입체 뷰 / 2D 단면도 전환 및 시점 초기화',
-      desc: '입체적인 3D 화면과 높이 제한선(Safe-Z)을 직관적으로 보기 쉬운 2D 정면 단면도를 전환하거나, 돌아간 카메라 각도를 원래대로 되돌립니다.',
-      tip: 'Z축 안전 높이(5mm 점선) 간섭을 정확히 볼 때는 [2D 단면도]도 매우 유용합니다.'
+      selector: '#liveAxisReadout, #liveDeviceReadout, #hmiAxisReadout, #hmiDeviceReadout',
+      key: 'live-mech-readout',
+      badge: '실시간 기구 상태',
+      title: '🎛️ 서보축 엔코더 위치 & 실린더/진공 실시간 리드아웃',
+      desc: '현재 프로젝트에 등록된 모든 서보축(mm/deg), 공압 실린더 스트로크(%), 진공 노즐 압력(kPa) 피드백을 장비 종류에 관계없이 실시간 수치 카드로 표시합니다.',
+      tip: 'MOVING(황색)은 목표 위치 이동 중, IN-POS(초록)는 정위치 도달 완료 상태입니다.'
     },
     // --- Specific Fault Injection Checkboxes ---
     {
@@ -1205,12 +1205,12 @@
       tip: '새벽 무인 가동 중 멈춘 설비도 아침에 출근해 [▶ 슬로모션 재생]만 누르면 무슨 일이 있었는지 그대로 재현됩니다!'
     },
     {
-      selector: '#blackboxTwinCanvas, #blackboxScrubberBox, #blackboxTimelineSlider, #blackboxFrameInspector',
+      selector: '#blackboxScrubberBox, #blackboxTimelineSlider, #blackboxFrameInspector',
       key: 'blackbox-scrubber',
-      badge: '3D 타임머신 리플레이',
-      title: '⏪ 3D 디지털 트윈 타임트래블 슬라이더 & 프레임 정밀 분석창',
-      desc: '슬라이더를 좌우로 움직이면 사고 발생 전(-ms) → 알람 순간(t = 0.0ms 💥) → 정지 직후(+ms)의 실제 3D 설비 자세, 모터 좌표, 센서(DI/DO) 켜짐 상태가 시간 여행하듯 복원됩니다.',
-      tip: '블랙박스 3D 화면도 마우스로 드래그해 원하는 각도로 돌려가며 충돌 지점을 정밀 관찰할 수 있습니다!'
+      badge: '50Hz 타임머신 리플레이',
+      title: '⏪ 블랙박스 타임라인 슬라이더 & 50Hz 프레임 정밀 분석창',
+      desc: '슬라이더를 좌우로 움직이면 사고 발생 전(-ms) → 알람 순간(t = 0.0ms 💥) → 정지 직후(+ms)의 전 서보축 위치, 공압 실린더·진공 상태, 센서(DI/DO) 및 병렬 유닛 스텝이 20ms 단위로 복원됩니다.',
+      tip: '어떤 기구 구성의 설비라도 하드코딩 없이 모든 축·디바이스 데이터를 프레임별로 역추적할 수 있습니다.'
     },
 
     // --- CC-Link IE · DeviceNet · PROFINET IO · FANUC FOCAS2 Diagnostics ---

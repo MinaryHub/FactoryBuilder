@@ -16,9 +16,6 @@
   let isDirty = false;
   let codegenReport = null;
   let selectedCodeFileIndex = 0;
-  let twinMode = '3d';
-  let twin3dEngine = null;
-  let blackboxTwin3dEngine = null;
   let studioRole = 'Engineer';
   let studioToken = '';
   let calPointsDraft = [];
@@ -41,14 +38,6 @@
   const NODE_H = 74;
 
   async function init() {
-    const canvas3d = document.getElementById('twin3dCanvas');
-    if (canvas3d && window.FactoryTwin3D) {
-      twin3dEngine = new window.FactoryTwin3D(canvas3d);
-    }
-    const bbCanvas = document.getElementById('blackboxTwinCanvas');
-    if (bbCanvas && window.FactoryTwin3D) {
-      blackboxTwin3dEngine = new window.FactoryTwin3D(bbCanvas);
-    }
     bindGlobalControls();
     await loadTemplates();
     await loadProject();
@@ -360,13 +349,6 @@
     document.getElementById('recipeSelect').addEventListener('change', async e => {
       await postJson('/api/command/recipe', { recipeId: e.target.value });
       renderRecipeEditor();
-    });
-
-    document.getElementById('btnTwin3d').addEventListener('click', () => setTwinViewMode('3d'));
-    document.getElementById('btnTwin2d').addEventListener('click', () => setTwinViewMode('2d'));
-    document.getElementById('btnTwinResetCam').addEventListener('click', () => {
-      twin3dEngine?.resetCamera();
-      renderDigitalTwin();
     });
 
     document.getElementById('runFatSuiteBtn').addEventListener('click', runFatQualificationSuite);
@@ -1267,19 +1249,6 @@
     } else {
       alert(data.message || '프로젝트 삭제 실패');
     }
-  }
-
-  function setTwinViewMode(mode) {
-    twinMode = mode === '2d' ? '2d' : '3d';
-    const c3d = document.getElementById('twin3dCanvas');
-    const s2d = document.getElementById('twinSvg');
-    const b3d = document.getElementById('btnTwin3d');
-    const b2d = document.getElementById('btnTwin2d');
-    c3d?.classList.toggle('hidden', twinMode !== '3d');
-    s2d?.classList.toggle('hidden', twinMode !== '2d');
-    b3d?.classList.toggle('btn-reset', twinMode === '3d');
-    b2d?.classList.toggle('btn-reset', twinMode === '2d');
-    renderDigitalTwin();
   }
 
   async function runFatQualificationSuite() {
@@ -2827,70 +2796,49 @@
   }
 
   function renderDigitalTwin() {
-    const svg = document.getElementById('twinSvg');
     if (!telemetry) return;
 
-    if (twinMode === '3d' && twin3dEngine) {
-      twin3dEngine.render(telemetry, project);
-    } else if (svg) {
-
-    const axX = telemetry.axes.find(a => a.id === 'Axis_X') || { actualPos: 0 };
-    const axZ = telemetry.axes.find(a => a.id === 'Axis_Z') || { actualPos: 0 };
-    const axT = telemetry.axes.find(a => a.id === 'Axis_Theta') || { actualPos: 0 };
-    const clamp = telemetry.cylinders.find(c => c.id === 'Cyl_StageClamp') || { strokeRatio: 0 };
-    const vac = telemetry.vacuums.find(v => v.id === 'Vac_HeadNozzle') || { isVacSensor: false, pressureKpa: 0 };
-    const partReady = telemetry.handshakeSignals?.find(s => s.id === 'HS_PartReady')?.value;
-    const stageBonded = telemetry.handshakeSignals?.find(s => s.id === 'HS_StageBonded')?.value;
-
-    const headX = 70 + (Math.max(-10, Math.min(420, axX.actualPos)) / 400) * 370;
-    const headZOffset = (Math.max(-2, Math.min(60, axZ.actualPos)) / 55) * 75;
-    const safeZLineY = 74 + (5.0 / 55) * 75;
-    const clampShift = clamp.strokeRatio * 12;
-
-    svg.innerHTML = `
-      <rect x="35" y="22" width="470" height="13" rx="4" fill="#1e293b" stroke="#475569" />
-      <text x="42" y="16" fill="#94a3b8" font-size="10" font-family="Consolas">GANTRY RAIL (Axis_X: ${axX.actualPos.toFixed(1)} mm)</text>
-
-      <line x1="35" y1="${safeZLineY}" x2="505" y2="${safeZLineY}" stroke="#f59e0b" stroke-dasharray="5,4" stroke-width="1" />
-      <text x="500" y="${safeZLineY - 4}" fill="#f59e0b" font-size="9" text-anchor="end">Safe-Z Limit (5.0mm)</text>
-
-      <!-- Loader Tray -->
-      <rect x="114" y="165" width="62" height="20" rx="3" fill="#1e3a8a" stroke="#3b82f6" />
-      ${partReady ? `<rect x="135" y="159" width="20" height="5" fill="#38bdf8" stroke="#fff" stroke-width="0.7" />` : ''}
-      <text x="145" y="200" fill="#93c5fd" font-size="9.5" text-anchor="middle">Loader Tray</text>
-
-      <!-- Bottom Vision -->
-      <rect x="242" y="160" width="46" height="28" rx="4" fill="#3b0764" stroke="#a855f7" />
-      <circle cx="265" cy="166" r="5.5" fill="#e9d5ff" />
-      <text x="265" y="202" fill="#d8b4fe" font-size="9.5" text-anchor="middle">Align Vision</text>
-
-      <!-- Bond Stage + Unloader -->
-      <rect x="368" y="168" width="70" height="20" rx="3" fill="#14532d" stroke="#22c55e" />
-      ${stageBonded ? `<rect x="393" y="162" width="20" height="5" fill="#4ade80" stroke="#fff" stroke-width="0.7" />` : ''}
-      <rect x="${354 + clampShift}" y="158" width="10" height="15" rx="2" fill="#f97316" />
-      <rect x="${442 - clampShift}" y="158" width="10" height="15" rx="2" fill="#f97316" />
-      <text x="403" y="202" fill="#86efac" font-size="9.5" text-anchor="middle">Bond / Unloader</text>
-
-      <!-- Moving Bond Head -->
-      <g transform="translate(${headX}, 18)">
-        <rect x="-21" y="0" width="42" height="24" rx="5" fill="#0284c7" stroke="#bae6fd" />
-        <rect x="-5" y="24" width="10" height="${28 + headZOffset}" fill="#64748b" />
-        <rect x="-11" y="${48 + headZOffset}" width="22" height="7" rx="2" fill="${vac.isVacSensor ? '#22c55e' : '#cbd5e1'}" />
-        ${vac.isVacSensor ? `<rect x="-9" y="${55 + headZOffset}" width="18" height="5" fill="#38bdf8" stroke="#fff" stroke-width="0.7" />` : ''}
-        <text x="0" y="-4" fill="#e0f2fe" font-size="9" text-anchor="middle" font-family="Consolas">θ:${axT.actualPos.toFixed(2)}° | ${vac.pressureKpa}kPa</text>
-      </g>
-    `;
+    const axReadout = document.getElementById('liveAxisReadout');
+    if (axReadout) {
+      axReadout.innerHTML = (telemetry.axes || []).map(ax => `
+        <div class="axis-mini">
+          <div class="axis-mini-top">
+            <span>${escapeHtml(ax.id)}</span>
+            <span style="color:${ax.isBusy ? '#fbbf24' : '#4ade80'}">${ax.isBusy ? 'MOVING' : 'IN-POS'}</span>
+          </div>
+          <div class="axis-mini-pos">${ax.actualPos.toFixed(2)} ${escapeHtml(ax.unit)}</div>
+        </div>
+      `).join('');
     }
 
-    document.getElementById('liveAxisReadout').innerHTML = telemetry.axes.map(ax => `
-      <div class="axis-mini">
-        <div class="axis-mini-top">
-          <span>${ax.id}</span>
-          <span style="color:${ax.isBusy ? '#fbbf24' : '#4ade80'}">${ax.isBusy ? 'MOVING' : 'IN-POS'}</span>
-        </div>
-        <div class="axis-mini-pos">${ax.actualPos.toFixed(2)} ${ax.unit}</div>
-      </div>
-    `).join('');
+    const devReadout = document.getElementById('liveDeviceReadout');
+    if (devReadout) {
+      const cylCards = (telemetry.cylinders || []).map(c => {
+        const pct = Math.round((c.strokeRatio || 0) * 100);
+        const stLbl = c.isFwdSensor ? 'FWD' : (c.isBwdSensor ? 'BWD' : `${pct}%`);
+        const stColor = c.isFwdSensor ? '#38bdf8' : (c.isBwdSensor ? '#94a3b8' : '#fbbf24');
+        return `
+          <div class="device-mini-card">
+            <div class="device-mini-top">
+              <span>🔧 ${escapeHtml(c.id)}</span>
+              <span style="color:${stColor}">${stLbl}</span>
+            </div>
+            <div class="device-stroke-track"><div class="device-stroke-fill" style="width:${pct}%;"></div></div>
+          </div>`;
+      });
+      const vacCards = (telemetry.vacuums || []).map(v => {
+        const on = !!v.isVacSensor;
+        return `
+          <div class="device-mini-card ${on ? 'vac-on' : ''}">
+            <div class="device-mini-top">
+              <span>🌀 ${escapeHtml(v.id)}</span>
+              <span style="color:${on ? '#4ade80' : '#94a3b8'}">${on ? 'VAC ON' : 'VAC OFF'}</span>
+            </div>
+            <div class="mono" style="font-size:11px;color:#cbd5e1;margin-top:2px;">${Number(v.pressureKpa || 0).toFixed(1)} kPa</div>
+          </div>`;
+      });
+      devReadout.innerHTML = [...cylCards, ...vacCards].join('');
+    }
   }
 
   // --- Tab 2: Full Hardware, Teaching, Recipe & Interlock CRUD ---
@@ -4795,9 +4743,6 @@
 
     if (!incidents.length) {
       sel.innerHTML = '<option value="">(보존된 사고 캡슐 없음 — 알람 발생 시 자동 동결)</option>';
-      if (!activeBlackboxCapsule && telemetry && blackboxTwin3dEngine) {
-        blackboxTwin3dEngine.render(telemetry, project);
-      }
       return;
     }
 
@@ -4876,23 +4821,45 @@
       timeEl.style.color = isTrig ? '#f87171' : (t < 0 ? '#38bdf8' : '#fbbf24');
     }
 
-    if (blackboxTwin3dEngine) {
-      blackboxTwin3dEngine.render(frame, project);
-    }
-
     const insp = document.getElementById('blackboxFrameInspector');
     if (insp) {
-      const axesHtml = (frame.axes || []).map(a => `${escapeHtml(a.id)}: <strong>${a.actualPos.toFixed(2)}</strong> (목표 ${a.targetPos.toFixed(1)}${a.isBusy ? ' MOVING' : ''})`).join(' | ');
-      const unitsHtml = (frame.units || []).map(u => `<span style="color:#7dd3fc;">${escapeHtml(u.unitId)}</span>=${escapeHtml(u.activeStateId)}`).join(' · ');
+      const axesCards = (frame.axes || []).map(a => `
+        <div class="axis-mini" style="padding:6px 8px;">
+          <div class="axis-mini-top">
+            <span>${escapeHtml(a.id)}</span>
+            <span style="color:${a.isBusy ? '#fbbf24' : '#4ade80'}">${a.isBusy ? 'MOVING' : 'IN-POS'}</span>
+          </div>
+          <div class="axis-mini-pos">${a.actualPos.toFixed(2)} <span style="font-size:10px;color:#94a3b8;">(목표 ${a.targetPos.toFixed(1)})</span></div>
+        </div>`).join('');
+
+      const cylCards = (frame.cylinders || []).map(c => {
+        const pct = Math.round((c.strokeRatio || 0) * 100);
+        return `<span class="hs-chip" style="cursor:default;">🔧 ${escapeHtml(c.id)}: <strong>${pct}%</strong></span>`;
+      }).join('');
+
+      const vacCards = (frame.vacuums || []).map(v => {
+        const on = !!v.isVacSensor;
+        return `<span class="hs-chip ${on ? 'on' : ''}" style="cursor:default;">🌀 ${escapeHtml(v.id)}: <strong>${on ? 'ON' : 'OFF'}</strong> (${Number(v.pressureKpa || 0).toFixed(1)}kPa)</span>`;
+      }).join('');
+
+      const unitsHtml = (frame.units || []).map(u => `
+        <div class="axis-mini" style="padding:6px 8px;">
+          <div style="color:#7dd3fc;font-weight:700;font-size:11px;">${escapeHtml(u.unitId)}</div>
+          <div style="color:#e2e8f0;margin-top:2px;">▶ ${escapeHtml(u.activeStateId)}</div>
+        </div>`).join('');
+
       const diHex = '0x' + Number(frame.diMask || 0).toString(16).toUpperCase().padStart(4, '0');
       const doHex = '0x' + Number(frame.doMask || 0).toString(16).toUpperCase().padStart(4, '0');
       insp.innerHTML = `
-        <div style="display:flex;justify-content:space-between;margin-bottom:5px;">
+        <div style="display:flex;justify-content:space-between;align-items:center;padding-bottom:7px;margin-bottom:8px;border-bottom:1px solid #1e293b;">
           <span>PackML: <strong style="color:${frame.eStopLatched ? '#f87171' : '#4ade80'};">${escapeHtml(frame.packMlState)}</strong> | E-Stop: <strong style="color:${frame.eStopLatched ? '#f87171' : '#4ade80'};">${frame.eStopLatched ? 'LATCHED (차단됨)' : 'OK'}</strong></span>
-          <span>DI=${diHex} · DO=${doHex}</span>
+          <span>DI=<strong style="color:#4ade80;">${diHex}</strong> · DO=<strong style="color:#38bdf8;">${doHex}</strong></span>
         </div>
-        <div style="margin-bottom:5px;color:#e2e8f0;">🎯 서보 축 궤적: ${axesHtml}</div>
-        <div>🧩 병렬 유닛 단계: ${unitsHtml}</div>
+        <div style="font-size:11px;color:#94a3b8;margin-bottom:4px;">🎯 서보 축 궤적 (50Hz 스냅샷)</div>
+        <div class="axis-bars" style="margin-bottom:8px;">${axesCards || '<span style="color:#64748b;">축 데이터 없음</span>'}</div>
+        ${(cylCards || vacCards) ? `<div style="font-size:11px;color:#94a3b8;margin-bottom:4px;">🔧 공압 실린더 &amp; 진공 상태</div><div style="display:flex;flex-wrap:wrap;gap:6px;margin-bottom:8px;">${cylCards}${vacCards}</div>` : ''}
+        <div style="font-size:11px;color:#94a3b8;margin-bottom:4px;">🧩 병렬 유닛 실행 단계</div>
+        <div class="axis-bars">${unitsHtml || '<span style="color:#64748b;">유닛 데이터 없음</span>'}</div>
       `;
     }
   }

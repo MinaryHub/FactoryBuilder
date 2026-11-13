@@ -83,7 +83,7 @@ $TrackedFiles = @(
     "src/studio-app/public/hmi.html",
     "src/studio-app/public/app.js",
     "src/studio-app/public/hmi.js",
-    "src/studio-app/public/twin3d.js",
+    "src/studio-app/public/resizer.js",
     "src/studio-app/public/tooltip.js"
 )
 

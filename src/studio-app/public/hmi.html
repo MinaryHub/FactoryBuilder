@@ -3,8 +3,8 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>FactoryBuilder Touch HMI v1.4 — Shop-Floor Operator Panel (OEE · Wafer Map · GEM)</title>
-  <link rel="stylesheet" href="/styles.css" />
+  <title>FactoryBuilder Touch HMI v1.9 — Shop-Floor Operator Panel (OEE · Wafer Map · GEM)</title>
+  <link rel="stylesheet" href="/styles.css?v=2" />
   <style>
     .hmi-topbar {
       display: flex; align-items: center; justify-content: space-between;
@@ -42,10 +42,6 @@
     .touch-emo {
       grid-column: 1 / -1; min-height: 54px; background: linear-gradient(180deg, #dc2626, #991b1b);
       border-color: #f87171; font-size: 16px;
-    }
-    .hmi-canvas-3d {
-      width: 100%; height: 340px; background: #070c16; border: 1px solid #28344e;
-      border-radius: 10px; cursor: grab; touch-action: none;
     }
     .role-badge {
       padding: 6px 12px; border-radius: 6px; font-weight: 700; font-size: 12px;
@@ -107,13 +103,13 @@
       <div class="card">
         <div class="card-header">
           <div>
-            <h2>실시간 3D 설비 디지털 트윈 모니터</h2>
-            <span class="subtext">터치/마우스 360° 전방향 무제한 회전 · 두 손가락/휠 줌 · 우측 상단 XYZ 축 클릭 시 시점 전환</span>
+            <h2>실시간 서보축 &amp; 액추에이터 운전 모니터</h2>
+            <span class="subtext">현재 엔코더 위치, 구동 상태(MOVING / IN-POS), 공압 실린더 및 진공 흡착 실시간 피드백</span>
           </div>
-          <button class="btn btn-sm" id="hmiResetCamBtn">3D 시점 초기화</button>
+          <a class="btn btn-sm" href="http://127.0.0.1:5190" target="_blank" rel="noopener" style="text-decoration:none;border-color:#38bdf8;color:#7dd3fc;">🏗️ 3D 설비 빌더</a>
         </div>
-        <canvas id="hmiTwin3d" class="hmi-canvas-3d"></canvas>
         <div class="axis-bars" id="hmiAxisReadout"></div>
+        <div class="device-mini-grid" id="hmiDeviceReadout" style="margin-top:8px;"></div>
       </div>
 
       <div class="card" style="flex:1;">
@@ -212,8 +208,7 @@
     </div>
   </div>
 
-  <script src="/twin3d.js"></script>
-  <script src="/hmi.js"></script>
-  <script src="/tooltip.js"></script>
+  <script src="/hmi.js?v=2"></script>
+  <script src="/tooltip.js?v=2"></script>
 </body>
 </html>

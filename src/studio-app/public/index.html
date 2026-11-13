@@ -3,8 +3,8 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>FactoryBuilder Studio v1.4 — Bidirectional SECS/GEM, Wafer Map, Ladder &amp; SEMI E10 OEE</title>
-  <link rel="stylesheet" href="/styles.css" />
+  <title>FactoryBuilder Studio v1.9 — Multi-Unit FSM, Ladder, Vision, SECS/GEM &amp; HIL Runtime</title>
+  <link rel="stylesheet" href="/styles.css?v=2" />
 </head>
 <body>
   <header class="topbar">
@@ -62,6 +62,7 @@
         <option value="Operator">🔒 Operator (잠금)</option>
         <option value="Admin">🛡️ Admin</option>
       </select>
+      <a class="btn btn-sm" href="http://127.0.0.1:5190" target="_blank" rel="noopener" style="text-decoration:none;border-color:#38bdf8;color:#7dd3fc;" title="가상 장비 3D 레이아웃 빌더 &amp; HIL 검증기(:5190) 열기">🏗️ 3D 설비 빌더</a>
       <a class="btn btn-unhold" href="/hmi.html" target="_blank" style="text-decoration:none;" title="현장 오퍼레이터용 전용 터치 패널 열기">🖥️ 터치 HMI</a>
     </div>
   </header>
@@ -76,7 +77,7 @@
   <div id="manualFeedbackToast" class="toast hidden" style="margin:6px 16px 0 16px;"></div>
 
   <nav class="tabbar">
-    <button class="tab-btn active" data-tab="tab-twin">1. 다중 유닛 FSM &amp; 트윈</button>
+    <button class="tab-btn active" data-tab="tab-twin">1. 다중 유닛 FSM &amp; 운전 관제</button>
     <button class="tab-btn" data-tab="tab-hal">2. 하드웨어 · Force · 래더(LD)</button>
     <button class="tab-btn" data-tab="tab-codegen">3. 코드생성 &amp; Diff</button>
     <button class="tab-btn" data-tab="tab-drivers">4. SDK · EtherCAT · 양방향 GEM</button>
@@ -149,20 +150,18 @@
           <div class="card twin-panel">
             <div class="card-header">
               <div>
-                <h2>기구학 디지털 트윈 &amp; 유닛 간 핸드셰이크 버스</h2>
-                <span class="subtext">360° 무제한 자유 회전(드래그) · 평행이동(우클릭/Shift+드래그) · 휠 줌 · 더블클릭 리셋</span>
+                <h2>유닛 간 핸드셰이크 버스 &amp; 실시간 기구 상태</h2>
+                <span class="subtext">신호 클릭 시 수동 토글 · 가상 설비 형상 및 3D 시뮬레이션은 연동된 3D 설비 빌더(:5190)에서 수행</span>
               </div>
               <div style="display:flex;gap:4px;flex-shrink:0;align-items:center;">
-                <button class="btn btn-sm btn-reset" id="btnTwin3d">3D 입체 뷰</button>
-                <button class="btn btn-sm" id="btnTwin2d">2D 단면도</button>
-                <button class="btn btn-sm" id="btnTwinResetCam" title="3D 카메라 시점 초기화">시점 리셋</button>
-                <a href="http://127.0.0.1:5190" target="_blank" rel="noopener" class="btn btn-sm" style="text-decoration:none;border-color:#38bdf8;color:#7dd3fc;" title="독립 실행형 3D 설비 레이아웃 빌더 & HIL 기능 검증기(포트 5190) 열기">🏗️ 3D 설비 빌더</a>
+                <a href="http://127.0.0.1:5190" target="_blank" rel="noopener" class="btn btn-sm" style="text-decoration:none;border-color:#38bdf8;color:#7dd3fc;" title="독립 실행형 3D 설비 레이아웃 빌더 &amp; HIL 기능 검증기(포트 5190) 열기">🏗️ 3D 설비 빌더</a>
               </div>
             </div>
             <div class="handshake-bar" id="handshakeBar"></div>
-            <canvas id="twin3dCanvas" class="twin-canvas-3d"></canvas>
-            <svg id="twinSvg" viewBox="0 0 540 245" class="twin-svg hidden"></svg>
-            <div class="axis-bars" id="liveAxisReadout"></div>
+            <div id="liveMechanismScroll" class="mechanism-telemetry-scroll">
+              <div class="axis-bars" id="liveAxisReadout"></div>
+              <div class="device-mini-grid" id="liveDeviceReadout"></div>
+            </div>
           </div>
 
           <div class="card fault-panel">
@@ -906,12 +905,12 @@
           </div>
         </div>
 
-        <!-- Pillar 3: 50Hz Post-Mortem Blackbox Flight Recorder & 3D Digital Twin Time-Travel Replay -->
+        <!-- Pillar 3: 50Hz Post-Mortem Blackbox Flight Recorder & Frame Telemetry Replay -->
         <div class="card" style="display:flex;flex-direction:column;">
           <div class="card-header">
             <div>
-              <h2>사고 전후 블랙박스 포렌식 리플레이어 &amp; 3D 타임트래블 (Flight Recorder)</h2>
-              <span class="subtext">알람/비상정지 발생 순간 직전 ~ 직후 전 축 좌표·실린더·진공·I/O를 50Hz로 동결 보존하여 3D 트윈으로 역재생</span>
+              <h2>사고 전후 블랙박스 포렌식 리플레이어 (50Hz Flight Recorder)</h2>
+              <span class="subtext">알람/비상정지 발생 순간 직전 ~ 직후 전 축 좌표·실린더·진공·I/O·유닛 상태를 50Hz로 동결 보존하여 프레임 단위로 정밀 역추적</span>
             </div>
             <span class="badge-ok mono" id="blackboxBufferBadge">Rolling 160f</span>
           </div>
@@ -922,8 +921,6 @@
             <button class="btn btn-sm btn-unhold" id="btnBlackboxPlayPause">▶ 슬로모션 재생</button>
             <button class="btn btn-sm btn-reset" id="btnBlackboxJumpZero">🎯 t=0ms 알람 시점</button>
           </div>
-
-          <canvas id="blackboxTwinCanvas" class="twin-canvas-3d" style="width:100%;height:275px;border:1px solid #28344e;border-radius:8px;"></canvas>
 
           <div class="blackbox-scrubber-box" id="blackboxScrubberBox">
             <div style="display:flex;justify-content:space-between;align-items:center;font-size:12px;margin-bottom:4px;">
@@ -938,7 +935,7 @@
             </div>
           </div>
 
-          <div id="blackboxFrameInspector" class="mono" style="flex:1;background:#070c16;border:1px solid #263450;border-radius:8px;padding:10px;font-size:11.5px;color:#cbd5e1;overflow-y:auto;">
+          <div id="blackboxFrameInspector" class="mono" style="flex:1;min-height:260px;background:#070c16;border:1px solid #263450;border-radius:8px;padding:12px;font-size:11.5px;color:#cbd5e1;overflow-y:auto;">
             상단 [📼 현재 순간 스냅샷 동결]을 누르거나 안전 도어/커튼 알람을 발생시키면 직전 기구 궤적과 I/O 상태가 이곳에 시간대별로 복원됩니다.
           </div>
         </div>
@@ -1244,9 +1241,8 @@
     </div>
   </div>
 
-  <script src="/twin3d.js"></script>
-  <script src="/app.js"></script>
-  <script src="/resizer.js"></script>
-  <script src="/tooltip.js"></script>
+  <script src="/app.js?v=2"></script>
+  <script src="/resizer.js?v=2"></script>
+  <script src="/tooltip.js?v=2"></script>
 </body>
 </html>
