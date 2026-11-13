@@ -83,7 +83,14 @@
       tip: '[CLEAR] 후 이어서 [RESET]을 누르면 다시 운전 가능한 대기 상태(IDLE)가 됩니다.'
     },
 
-    // --- Topbar Selectors & Status Chips ---
+    {
+      selector: '#resetPaneLayoutBtn',
+      key: 'reset-pane-layout',
+      badge: '창 크기 복원',
+      title: '📐 내부 창 가로·세로 비율 전체 초기화',
+      desc: '마우스로 드래그하여 조절했던 좌·우 분할선, 노드 편집창 폭, 3D 트윈 및 차트/테이블 높이를 모두 기본 화면 비율로 되돌립니다.',
+      tip: '개별 분할선(Splitter)을 마우스로 더블클릭하면 해당 영역만 부분 초기화할 수도 있습니다.'
+    },
     {
       selector: '#templateSelect',
       key: 'tpl-select',

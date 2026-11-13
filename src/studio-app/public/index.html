@@ -90,6 +90,7 @@
     <button class="tab-btn" data-tab="tab-trace-apc">12. 자재추적 · R2R · 블랙박스</button>
     <button class="tab-btn" data-tab="tab-rt-scurve">13. S-Curve 모션 · Ubuntu RT</button>
     <div class="tabbar-right">
+      <button class="btn btn-sm" id="resetPaneLayoutBtn" title="마우스로 조절한 모든 내부 창 가로·세로 크기를 기본 비율로 초기화">📐 창 초기화</button>
       <span id="dirtyIndicator" class="dirty-badge hidden">● 미저장 변경사항 있음</span>
       <span id="wsStatusDot" class="ws-dot offline"></span>
       <span id="wsStatusText" class="ws-text">Disconnected</span>
@@ -498,7 +499,7 @@
             <span class="badge-ok mono" id="visionYieldBadge">YIELD 100.0%</span>
           </div>
 
-          <div style="display:grid;grid-template-columns:330px 1fr;gap:12px;align-items:start;">
+          <div id="visionCameraSplit" class="vision-camera-split" style="display:grid;grid-template-columns:330px 1fr;gap:12px;align-items:start;">
             <div style="background:#05080f;border:1px solid #28344e;border-radius:8px;padding:8px;text-align:center;">
               <img id="visionLiveImg" src="/api/vision/latest.bmp" alt="Vision Fiducial Camera" style="width:100%;height:auto;image-rendering:pixelated;border-radius:4px;border:1px solid #1e293b;" />
               <div class="mono" id="visionImgCaption" style="font-size:11px;color:#94a3b8;margin-top:6px;">실시간 동축 카메라 뷰포트 (240×180 BMP)</div>
@@ -1244,6 +1245,7 @@
 
   <script src="/twin3d.js"></script>
   <script src="/app.js"></script>
+  <script src="/resizer.js"></script>
   <script src="/tooltip.js"></script>
 </body>
 </html>

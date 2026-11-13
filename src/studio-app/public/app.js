@@ -848,6 +848,19 @@
       }
     });
 
+    window.addEventListener('fb:pane-resized', ev => {
+      renderDigitalTwin();
+      if (latestSCurveProfile && document.getElementById('tab-rt-scurve')?.classList.contains('active')) {
+        renderSCurveProfile(latestSCurveProfile);
+      }
+      if (ev.detail?.final) {
+        pollOscilloscopeIfActive(true);
+        pollAnalyticsIfActive(true);
+        pollLogisticsIfActive(true);
+        pollTraceabilityIfActive(true);
+      }
+    });
+
     // Authoring & Debugger Toolbar
     document.getElementById('addUnitBtn').addEventListener('click', addNewUnit);
     document.getElementById('addStateBtn').addEventListener('click', addNewStateNode);
@@ -2647,6 +2660,8 @@
 
     document.getElementById('btnExpandInspector')?.addEventListener('click', () => {
       inspectorWide = !inspectorWide;
+      box.style.width = '';
+      try { localStorage.removeItem('fb_pane_layout_v1:inspector:width'); } catch { /* ignore */ }
       renderNodeInspector();
     });
     document.getElementById('btnCollapseInspector')?.addEventListener('click', () => {

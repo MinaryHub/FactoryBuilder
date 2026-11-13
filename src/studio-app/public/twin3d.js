@@ -195,6 +195,13 @@
         this.distance = Math.max(150, Math.min(1650, this.distance + e.deltaY * 0.42));
         this.requestRedraw();
       }, { passive: false });
+
+      if (typeof ResizeObserver !== 'undefined') {
+        this.resizeObserver = new ResizeObserver(() => {
+          this.requestRedraw();
+        });
+        this.resizeObserver.observe(this.canvas);
+      }
     }
 
     project(wx, wy, wz, width, height, m) {
