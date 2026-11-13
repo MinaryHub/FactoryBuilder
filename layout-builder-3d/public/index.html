@@ -9,10 +9,10 @@
 <body>
   <header class="topbar">
     <div class="brand">
-      <span class="brand-badge">3D HIL PLANT</span>
+      <span class="brand-badge">3D CAD &amp; HIL</span>
       <div>
         <h1>FactoryLayoutBuilder 3D</h1>
-        <div class="brand-sub">FactoryBuilder 연동형 1:1mm 설비 기구학 레이아웃 빌더 & 가상 시운전 검증기</div>
+        <div class="brand-sub">FactoryBuilder 연동형 1:1mm 설비 기구학 CAD 레이아웃 빌더 &amp; 가상 시운전 검증기</div>
       </div>
     </div>
 
@@ -21,7 +21,7 @@
         <span class="conn-dot"></span>
         <span id="connStatusText">FactoryBuilder 연결 대기...</span>
       </div>
-      <input id="fbUrlInput" type="text" class="mono" style="width:185px;" value="http://127.0.0.1:5180" title="연동할 FactoryBuilder 서버 주소" />
+      <input id="fbUrlInput" type="text" class="mono" style="width:175px;" value="http://127.0.0.1:5180" title="연동할 FactoryBuilder 서버 주소" />
       <button id="btnConnectFb" class="btn btn-xs">연결 적용</button>
       <button id="btnPullFromFb" class="btn btn-primary" title="현재 FactoryBuilder에 열려있는 설비 프로젝트의 축/티칭/디바이스를 읽어 3D 설비를 자동 구성합니다.">📥 FB 설비 → 3D 자동구성</button>
       <button id="btnSyncToFb" class="btn btn-success" title="현재 3D 레이아웃의 스테이션 좌표(티칭값)와 추가된 축/디바이스를 FactoryBuilder 활성 프로젝트에 즉시 반영합니다.">📐 3D 치수/티칭 → FB 동기화</button>
@@ -31,15 +31,15 @@
   </header>
 
   <main class="workspace" id="mainWorkspace">
-    <!-- Left Panel: Presets, Component Palette & Kinematic Tree -->
+    <!-- Left Panel: Presets, Ghost Palette, Macro Prefabs & Drag-and-Drop Kinematic Tree -->
     <aside class="side-panel">
       <div class="panel-scroll">
         <section class="section-card">
           <div class="section-title">
-            <span>🏭 설비 아키텍처 프리셋 & 파일</span>
+            <span>🏭 설비 아키텍처 프리셋 &amp; 파일</span>
             <button id="btnSaveLayout" class="btn btn-xs btn-primary">💾 저장</button>
           </div>
-          <div style="display:flex;gap:5px;margin-bottom:6px;">
+          <div style="display:flex;gap:5px;margin-bottom:5px;">
             <select id="presetSelect"></select>
             <button id="btnLoadPreset" class="btn btn-xs">로드</button>
           </div>
@@ -49,14 +49,17 @@
             </select>
             <button id="btnOpenSavedLayout" class="btn btn-xs">열기</button>
           </div>
-          <div style="margin-top:6px;">
+          <div style="margin-top:5px;">
             <label class="field-lbl">설비 레이아웃 이름</label>
             <input id="layoutNameInput" type="text" placeholder="설비 레이아웃 명칭" />
           </div>
         </section>
 
         <section class="section-card">
-          <div class="section-title"><span>🧱 3D 설비 기구 부품 추가</span></div>
+          <div class="section-title">
+            <span>🧱 단품 마우스 배치 팔레트</span>
+            <span style="font-size:10px;color:#94a3b8;font-weight:400;">클릭 후 도면에 찍기</span>
+          </div>
           <div class="palette-grid">
             <button class="btn btn-xs" data-add-kind="Station">+ 공정 스테이션</button>
             <button class="btn btn-xs" data-add-kind="LinearAxis">+ 직교 서보축</button>
@@ -69,56 +72,123 @@
           </div>
         </section>
 
+        <section class="section-card">
+          <div class="section-title">
+            <span>🧩 원클릭 복합 모듈 &amp; 마법사</span>
+            <button id="btnOpenWizard" class="btn btn-xs btn-purple">🧙 자동배치 마법사</button>
+          </div>
+          <div class="macro-grid">
+            <button class="btn btn-xs macro-btn" data-macro="stationFull" title="스테이션 + 양방향 공압 클램프 + 부모 종속 자재감지 광센서를 한번에 배치합니다.">🍱 스테이션 풀세트 (스테이션+클램프+광센서)</button>
+            <button class="btn btn-xs macro-btn" data-macro="head2Axis" title="갠트리 브리지 + X캐리지 + Z수직축 + θ회전축 + 진공그리퍼 어셈블리를 배치합니다.">🦾 2축(X-Z-θ) 픽앤플레이스 헤드 세트</button>
+            <button class="btn btn-xs macro-btn" data-macro="gantry3Axis" title="X레일 + Y크로스빔 + Z수직헤드 + 진공그리퍼 3축 직교 로봇 세트를 배치합니다.">🏗️ 3축(X-Y-Z-θ) 직교 갠트리 로봇 세트</button>
+            <button class="btn btn-xs macro-btn" data-macro="conveyorStopper" title="인라인 벨트 컨베이어 + 스토퍼 실린더 + 도착 감지 광센서 모듈을 배치합니다.">🛤️ 스토퍼·광센서 내장 컨베이어 모듈</button>
+          </div>
+        </section>
+
         <section class="section-card" style="flex:1;display:flex;flex-direction:column;">
           <div class="section-title">
-            <span>🌳 기구학 씬 트리 (Parent ▸ Child)</span>
+            <span>🌳 기구학 씬 트리 (드래그 부모변경)</span>
             <span id="nodeCountBadge" class="tree-badge">0 노드</span>
+          </div>
+          <div id="treeRootDropZone" class="tree-root-drop" title="자식 노드나 센서를 이곳으로 드래그하면 부모 연결을 해제하고 World 좌표를 유지한 채 최상위로 분리합니다.">
+            🌍 World Root로 분리 (여기로 드래그&amp;드롭)
           </div>
           <div id="sceneTreeList" class="tree-list"></div>
 
-          <div class="section-title" style="margin-top:10px;">
-            <span>📡 3D 가상 광센서 / 감지 영역</span>
+          <div class="section-title" style="margin-top:9px;">
+            <span>📡 3D 가상 광센서 (스테이션 종속 지원)</span>
           </div>
-          <div id="sensorTreeList" class="tree-list" style="max-height:110px;"></div>
+          <div id="sensorTreeList" class="tree-list" style="max-height:105px;"></div>
         </section>
       </div>
     </aside>
 
     <div class="col-splitter" id="leftSplitter"></div>
 
-    <!-- Center Stage: 1:1mm 3D CAD Viewport & PackML Live Strip -->
+    <!-- Center Stage: Multi-Viewport 1:1mm CAD Authoring Canvas & PackML Live Strip -->
     <section class="center-stage">
+      <!-- Row 1: Viewport Layout, Camera Preset & CAD Overlay Toggles -->
       <div class="viewport-toolbar">
         <div class="toolbar-group">
-          <span style="color:#94a3b8;font-size:11px;font-weight:700;">도면 시점:</span>
+          <span style="color:#94a3b8;font-size:11px;font-weight:700;">화면분할:</span>
+          <button class="btn btn-xs active" data-split="single" title="단일 전체 뷰포트">단일뷰</button>
+          <button class="btn btn-xs" data-split="split2" title="좌: 평면도 Top(X-Z) | 우: 3D 자유궤도 동시 편집">2분할(Top+3D)</button>
+          <button class="btn btn-xs" data-split="split3" title="좌상: 평면 Top(X-Z) | 좌하: 정면 Front(X-Y) | 우: 3D 자유궤도">3분할(CAD)</button>
+          <span class="toolbar-sep"></span>
           <button class="btn btn-xs" data-view="iso">3D 등각</button>
-          <button class="btn btn-xs" data-view="top">평면 Top(X-Z)</button>
-          <button class="btn btn-xs" data-view="front">정면 Front(X-Y)</button>
-          <button class="btn btn-xs" data-view="side">측면 Side(Z-Y)</button>
+          <button class="btn btn-xs" data-view="top">Top(X-Z)</button>
+          <button class="btn btn-xs" data-view="front">Front(X-Y)</button>
+          <button class="btn btn-xs" data-view="side">Side(Z-Y)</button>
         </div>
 
         <div class="toolbar-group">
           <span style="color:#94a3b8;font-size:11px;">스냅:</span>
-          <select id="snapStepSelect" style="width:66px;">
+          <select id="snapStepSelect" style="width:62px;">
             <option value="1">1 mm</option>
             <option value="5" selected>5 mm</option>
             <option value="10">10 mm</option>
           </select>
-          <button class="btn btn-xs active" id="togTeaching">🎯 FB 티칭점</button>
-          <button class="btn btn-xs active" id="togSensors">📡 센서영역</button>
-          <button class="btn btn-xs active" id="togSafety">🛡️ Safe-Z면</button>
-          <button class="btn btn-xs active" id="togBones">🦴 기구체인</button>
+          <button class="btn btn-xs active" id="togSnapGuides" title="드래그 시 이웃 스테이션 중심선 및 FB 티칭점에 자동 자석 정렬합니다 (Ctrl 누르면 일시 해제).">🧲 자석정렬</button>
+          <button class="btn btn-xs active" id="togDims" title="이웃 스테이션 간 피치(Pitch)·여유간격 및 노즐 하단 수직 클리어런스 치수선을 표시합니다.">📏 치수선</button>
+          <button class="btn btn-xs active" id="togTeaching">🎯 티칭점</button>
+          <button class="btn btn-xs active" id="togSensors">📡 센서</button>
+          <button class="btn btn-xs active" id="togSafety">🛡️ Safe-Z</button>
+          <button class="btn btn-xs active" id="togBones">🦴 체인</button>
+        </div>
+      </div>
+
+      <!-- Row 2: CAD Quick Authoring, Undo/Redo, Alignment, Pitch Distribution & Nozzle Snap -->
+      <div class="cad-authoring-bar">
+        <div class="toolbar-group">
+          <button id="btnUndo" class="btn btn-xs" disabled title="실행 취소 (Ctrl+Z)">↩ 취소</button>
+          <button id="btnRedo" class="btn btn-xs" disabled title="다시 실행 (Ctrl+Y)">↪ 재실행</button>
+          <span class="toolbar-sep"></span>
+          <button id="btnDuplicate" class="btn btn-xs" title="선택한 부품(및 종속 클램프·센서)을 복제합니다 (Ctrl+D)">복제(Ctrl+D)</button>
+          <button id="btnRotate90" class="btn btn-xs" title="선택 부품을 수평 90° 회전합니다 (R / Shift+R)">↻ 90°회전(R)</button>
+          <button id="btnDropFloor" class="btn btn-xs" title="선택 부품의 바닥면을 Y=0mm 또는 부모 상면에 정확히 밀착시킵니다 (G)">⤓ 바닥밀착(G)</button>
+          <button id="btnFocusSel" class="btn btn-xs" title="카메라 회전 중심을 선택 부품으로 이동합니다 (F)">🎯 포커스(F)</button>
         </div>
 
         <div class="toolbar-group">
-          <button id="btnRespawnWp" class="btn btn-xs">📦 자재 리스폰</button>
-          <button id="btnResetVerify" class="btn btn-xs">🧹 검증 카운터 리셋</button>
+          <button id="btnAlignZ" class="btn btn-xs" title="Shift+클릭으로 다중 선택한 부품들의 전후(Z) 중심선을 일렬 정렬합니다.">⫼ Z중심 정렬</button>
+          <button id="btnAlignX" class="btn btn-xs" title="Shift+클릭으로 다중 선택한 부품들의 좌우(X) 중심선을 일렬 정렬합니다.">⫿ X중심 정렬</button>
+          <button id="btnDistributeX" class="btn btn-xs" title="다중 선택한 스테이션들을 X축 등간격(동일 피치)으로 균등 배분합니다.">⇔ X등간격 배분</button>
+          <span class="toolbar-sep"></span>
+          <button id="btnSnapUnderNozzle" class="btn btn-xs btn-primary" title="선택 스테이션의 X/Z 좌표를 현재 3D 진공 노즐(헤드) 직하방 위치로 즉시 이동합니다.">📌 노즐 직하방 스냅</button>
+          <label class="inline-chk" title="체크하면 3D 스테이션을 마우스로 드래그 이동할 때마다 연결된 FactoryBuilder 티칭 좌표를 실시간으로 자동 갱신합니다.">
+            <input type="checkbox" id="chkLiveSyncTeach" />
+            <span>⚡ 드래그 시 FB 티칭 자동추종</span>
+          </label>
+          <button id="btnRespawnWp" class="btn btn-xs" title="공급 로더 위에 3D 자재를 다시 생성합니다.">📦 자재 리스폰</button>
+          <button id="btnResetVerify" class="btn btn-xs" title="충돌/검증 카운터를 초기화합니다.">🧹 검증 리셋</button>
         </div>
       </div>
 
       <div class="canvas-wrap">
+        <div id="ghostBanner" class="ghost-banner hidden">
+          <span id="ghostBannerText">👻 배치 모드 — 도면 위 원하는 위치를 클릭해 배치하세요 (Shift+클릭: 연속 배치)</span>
+          <button id="btnCancelGhost" class="btn btn-xs">취소 (ESC)</button>
+        </div>
         <div id="collisionBanner" class="collision-banner hidden">⚠️ 3D 기구 물리 간섭/충돌 감지!</div>
         <canvas id="layout3dCanvas"></canvas>
+      </div>
+
+      <div class="shortcut-strip">
+        <div>
+          <span class="kbd">선택 부품 드래그</span> 수평(XZ)/정면(XY) 즉시 이동 ·
+          <span class="kbd">Alt+드래그</span> 높이(Y) 조절 ·
+          <span class="kbd">■ 주황그립 드래그</span> 치수(W/H/D) 늘리기 ·
+          <span class="kbd">Shift+클릭</span> 다중선택 ·
+          <span class="kbd">Ctrl 누른채 드래그</span> 자석스냅 해제
+        </div>
+        <div>
+          <span class="kbd">Ctrl+Z/Y</span> 실행취소 ·
+          <span class="kbd">Ctrl+D</span> 복제 ·
+          <span class="kbd">R</span> 90°회전 ·
+          <span class="kbd">G</span> 바닥밀착 ·
+          <span class="kbd">방향키</span> 1mm 미세이동(<span class="kbd">Shift</span> 10mm) ·
+          <span class="kbd">Del</span> 삭제
+        </div>
       </div>
 
       <div class="live-control-strip">
@@ -142,14 +212,14 @@
     <!-- Right Panel: Node/Sensor Inspector & HIL Verification Console -->
     <aside class="side-panel">
       <div class="tab-bar">
-        <button class="tab-btn active" data-rtab="inspector">🔧 부품 치수 & 바인딩</button>
-        <button class="tab-btn" data-rtab="verify">🧪 설비 검증 & HIL 제어</button>
+        <button class="tab-btn active" data-rtab="inspector">🔧 부품 치수 &amp; 바인딩</button>
+        <button class="tab-btn" data-rtab="verify">🧪 설비 검증 &amp; HIL 제어</button>
       </div>
 
       <!-- Tab 1: Selected Node / Sensor Inspector -->
       <div id="rtab-inspector" class="panel-scroll">
         <div id="inspectorContainer" class="section-card">
-          3D 뷰포트 또는 좌측 트리에서 기구 노드나 센서를 선택하면 1:1mm 치수 및 FactoryBuilder 제어 심볼 바인딩을 편집할 수 있습니다.
+          3D 뷰포트 또는 좌측 트리에서 기구 노드나 센서를 선택하면 1:1mm 치수, 회전각(Yaw) 및 FactoryBuilder 제어 심볼 바인딩을 편집할 수 있습니다.
         </div>
 
         <section class="section-card">
@@ -197,13 +267,13 @@
         <section class="section-card">
           <div class="section-title"><span>⚡ 원클릭 설비 검증 테스트 시나리오</span></div>
           <div style="display:flex;flex-direction:column;gap:5px;">
-            <button id="btnTestMisalign" class="btn btn-warn" style="text-align:left;">
+            <button id="btnTestMisalign" class="btn btn-warn" style="text-align:left;justify-content:flex-start;">
               ① [티칭 오차 유도] 3D 로더 위치를 X=145mm로 이동 (FB 티칭 80mm와 불일치 → Air-Pick 검출 검증)
             </button>
-            <button id="btnTestTeachFix" class="btn btn-success" style="text-align:left;">
+            <button id="btnTestTeachFix" class="btn btn-success" style="text-align:left;justify-content:flex-start;">
               ② [3D 티칭 자동 보정] 현재 3D 스테이션 좌표를 FB 티칭값으로 즉시 동기화 (오차 0mm 복구)
             </button>
-            <button id="btnTestInterlock" class="btn btn-danger" style="text-align:left;">
+            <button id="btnTestInterlock" class="btn btn-danger" style="text-align:left;justify-content:flex-start;">
               ③ [Safe-Z 인터락 검증] Z축 하강(45mm) 상태에서 X축 강제 이동 명령 전송 (FB 인터락 차단 확인)
             </button>
           </div>
@@ -221,6 +291,103 @@
       </div>
     </aside>
   </main>
+
+  <!-- Parametric Layout Generator Wizard Modal -->
+  <div id="wizardModal" class="modal-backdrop hidden">
+    <div class="modal-card">
+      <div class="modal-header">
+        <span>🧙 파라메트릭 설비 자동 배치 마법사</span>
+        <button id="btnCloseWizard" class="btn btn-xs">닫기 ✕</button>
+      </div>
+      <div class="tab-bar">
+        <button class="tab-btn active" data-wiztab="turntable">🔄 로터리 인덱스 턴테이블 (N분할)</button>
+        <button class="tab-btn" data-wiztab="grid">🔢 다열 트레이 / 매거진 그리드 (행×열)</button>
+      </div>
+      <div class="modal-body">
+        <!-- Wizard Tab 1: Rotary Index Turntable -->
+        <div id="wiz-turntable" style="display:flex;flex-direction:column;gap:8px;">
+          <div style="color:#94a3b8;font-size:11.5px;">
+            원주 삼각함수 계산 없이 중심 좌표·직경·분할 수만 지정하면 회전 인덱스 테이블과 등각 네스트(`Nest 1..N`) 및 감지 센서를 자동 생성합니다.
+          </div>
+          <div class="form-grid-3">
+            <div>
+              <label class="field-lbl">중심 X 좌표 (mm)</label>
+              <input id="wizTtCx" type="number" value="280" />
+            </div>
+            <div>
+              <label class="field-lbl">중심 Z 좌표 (mm)</label>
+              <input id="wizTtCz" type="number" value="0" />
+            </div>
+            <div>
+              <label class="field-lbl">인덱스 분할 수 (N)</label>
+              <select id="wizTtDiv">
+                <option value="4" selected>4 분할 (90° 간격)</option>
+                <option value="6">6 분할 (60° 간격)</option>
+                <option value="8">8 분할 (45° 간격)</option>
+                <option value="12">12 분할 (30° 간격)</option>
+              </select>
+            </div>
+          </div>
+          <div class="form-grid-3">
+            <div>
+              <label class="field-lbl">테이블 외경 Ø (mm)</label>
+              <input id="wizTtDia" type="number" value="180" />
+            </div>
+            <div>
+              <label class="field-lbl">네스트 배치 반경 R (mm)</label>
+              <input id="wizTtRad" type="number" value="65" />
+            </div>
+            <div>
+              <label class="field-lbl">FB 회전 서보축 심볼</label>
+              <input id="wizTtAxis" type="text" class="mono" value="Axis_Index" />
+            </div>
+          </div>
+          <button id="btnExecTurntableWiz" class="btn btn-primary" style="margin-top:4px;">✨ N분할 로터리 턴테이블 일괄 생성</button>
+        </div>
+
+        <!-- Wizard Tab 2: Matrix Tray / Grid Stations -->
+        <div id="wiz-grid" class="hidden" style="display:flex;flex-direction:column;gap:8px;">
+          <div style="color:#94a3b8;font-size:11.5px;">
+            시작 기준점과 행(Row)×열(Col) 개수 및 피치(Pitch mm)를 입력해 트레이 포켓이나 다연장 스테이지를 정확한 등간격으로 일괄 생성합니다.
+          </div>
+          <div class="form-grid-2">
+            <div>
+              <label class="field-lbl">시작점 [X0, Z0] (mm)</label>
+              <div class="form-grid-2">
+                <input id="wizGrX0" type="number" value="60" placeholder="X0" />
+                <input id="wizGrZ0" type="number" value="-45" placeholder="Z0" />
+              </div>
+            </div>
+            <div>
+              <label class="field-lbl">열 수(Cols, X) × 행 수(Rows, Z)</label>
+              <div class="form-grid-2">
+                <input id="wizGrCols" type="number" min="1" max="12" value="3" />
+                <input id="wizGrRows" type="number" min="1" max="12" value="2" />
+              </div>
+            </div>
+          </div>
+          <div class="form-grid-2">
+            <div>
+              <label class="field-lbl">피치 간격 [Pitch X, Pitch Z] (mm)</label>
+              <div class="form-grid-2">
+                <input id="wizGrPx" type="number" value="55" />
+                <input id="wizGrPz" type="number" value="55" />
+              </div>
+            </div>
+            <div>
+              <label class="field-lbl">개별 포켓 치수 [W, H, D] (mm)</label>
+              <div class="form-grid-3">
+                <input id="wizGrW" type="number" value="40" />
+                <input id="wizGrH" type="number" value="16" />
+                <input id="wizGrD" type="number" value="40" />
+              </div>
+            </div>
+          </div>
+          <button id="btnExecGridWiz" class="btn btn-primary" style="margin-top:4px;">✨ 매트릭스 그리드 포켓 일괄 생성</button>
+        </div>
+      </div>
+    </div>
+  </div>
 
   <div id="toast" class="toast hidden"></div>
 

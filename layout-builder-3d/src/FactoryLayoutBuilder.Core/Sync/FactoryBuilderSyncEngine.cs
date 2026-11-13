@@ -369,7 +369,8 @@ public static class FactoryBuilderSyncEngine
         {
             Id = "Sens_LoaderPart",
             Name = $"공급 스테이션 자재 감지 ({readySig})",
-            CenterMm = new(pickX, 24, pickZDepth),
+            ParentId = "Node_LoaderStation",
+            CenterMm = new(0, 14, 0),
             SizeMm = new(46, 18, 46),
             DetectTarget = "AnyWorkpiece",
             FeedbackKind = "HandshakeSignal",
@@ -380,7 +381,8 @@ public static class FactoryBuilderSyncEngine
         {
             Id = "Sens_StagePlaced",
             Name = $"공정 스테이지 안착 감지 ({bondedSig})",
-            CenterMm = new(workX, 18, workZDepth),
+            ParentId = "Node_BondStation",
+            CenterMm = new(0, 11, 0),
             SizeMm = new(52, 18, 52),
             DetectTarget = "AnyWorkpiece",
             FeedbackKind = "HandshakeSignal",
@@ -904,27 +906,38 @@ public static class FactoryBuilderSyncEngine
     private static Dictionary<string, Vec3Mm> ComputeStaticRestWorldPositions(EquipmentLayoutDocument layout)
     {
         var map = layout.Nodes.ToDictionary(n => n.Id, StringComparer.OrdinalIgnoreCase);
-        var cache = new Dictionary<string, Vec3Mm>(StringComparer.OrdinalIgnoreCase);
+        var cache = new Dictionary<string, (Vec3Mm Pos, double Yaw)>(StringComparer.OrdinalIgnoreCase);
         var visiting = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
 
-        Vec3Mm Solve(KinematicNodeSpec n)
+        (Vec3Mm Pos, double Yaw) Solve(KinematicNodeSpec n)
         {
             if (cache.TryGetValue(n.Id, out var c)) return c;
-            if (!visiting.Add(n.Id)) return n.LocalPosMm;
-            var px = 0.0; var py = 0.0; var pz = 0.0;
+            if (!visiting.Add(n.Id)) return (n.LocalPosMm, n.LocalYawDeg);
+            var px = 0.0; var py = 0.0; var pz = 0.0; var pYaw = 0.0;
             if (!string.IsNullOrWhiteSpace(n.ParentId) && map.TryGetValue(n.ParentId, out var p))
             {
                 var pv = Solve(p);
-                px = pv.X; py = pv.Y; pz = pv.Z;
+                px = pv.Pos.X; py = pv.Pos.Y; pz = pv.Pos.Z; pYaw = pv.Yaw;
             }
-            var res = new Vec3Mm(px + n.LocalPosMm.X, py + n.LocalPosMm.Y, pz + n.LocalPosMm.Z);
+
+            double lx = n.LocalPosMm.X, lz = n.LocalPosMm.Z;
+            if (Math.Abs(pYaw) > 1e-4)
+            {
+                var rad = pYaw * Math.PI / 180.0;
+                var cos = Math.Cos(rad);
+                var sin = Math.Sin(rad);
+                lx = n.LocalPosMm.X * cos - n.LocalPosMm.Z * sin;
+                lz = n.LocalPosMm.X * sin + n.LocalPosMm.Z * cos;
+            }
+
+            var res = (new Vec3Mm(px + lx, py + n.LocalPosMm.Y, pz + lz), pYaw + n.LocalYawDeg);
             cache[n.Id] = res;
             visiting.Remove(n.Id);
             return res;
         }
 
         foreach (var n in layout.Nodes) Solve(n);
-        return cache;
+        return cache.ToDictionary(kv => kv.Key, kv => kv.Value.Pos, StringComparer.OrdinalIgnoreCase);
     }
 
     private static JsonObject CreateBaselineProjectNode(EquipmentLayoutDocument layout) => new()

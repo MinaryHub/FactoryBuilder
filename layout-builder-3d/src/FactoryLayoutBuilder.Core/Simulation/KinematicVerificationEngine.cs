@@ -52,7 +52,7 @@ public sealed class KinematicVerificationEngine
             {
                 ResetVerificationInternal();
             }
-            else
+            else if (_wpState == "AtSource")
             {
                 SnapWorkpieceToSourceInternal();
             }
@@ -121,16 +121,29 @@ public sealed class KinematicVerificationEngine
     {
         _wpState = "AtSource";
         _wpYawDeg = 0;
-        var src = _layout.Nodes.FirstOrDefault(n => string.Equals(n.Id, _layout.WorkpieceFlow.SpawnStationNodeId, StringComparison.OrdinalIgnoreCase));
-        if (src is not null)
+        var map = _layout.Nodes.ToDictionary(n => n.Id, StringComparer.OrdinalIgnoreCase);
+        if (map.TryGetValue(_layout.WorkpieceFlow.SpawnStationNodeId, out var src))
         {
-            var topY = src.LocalPosMm.Y + src.SizeMm.Y * 0.5 + _layout.WorkpieceFlow.PartSizeMm.Y * 0.5;
-            _wpWorldPos = new Vec3Mm(src.LocalPosMm.X, topY, src.LocalPosMm.Z);
+            var world = ResolveStaticWorldPos(src, map, new HashSet<string>(StringComparer.OrdinalIgnoreCase));
+            var topY = world.Y + src.SizeMm.Y * 0.5 + _layout.WorkpieceFlow.PartSizeMm.Y * 0.5;
+            _wpWorldPos = new Vec3Mm(world.X, topY, world.Z);
         }
         else
         {
             _wpWorldPos = new Vec3Mm(80, 23, 0);
         }
+    }
+
+    private static Vec3Mm ResolveStaticWorldPos(KinematicNodeSpec n, Dictionary<string, KinematicNodeSpec> map, HashSet<string> vis)
+    {
+        if (!vis.Add(n.Id)) return n.LocalPosMm;
+        if (string.IsNullOrWhiteSpace(n.ParentId) || !map.TryGetValue(n.ParentId, out var p))
+        {
+            return new Vec3Mm(n.LocalPosMm.X, n.LocalPosMm.Y, n.LocalPosMm.Z);
+        }
+        var pw = ResolveStaticWorldPos(p, map, vis);
+        var (rx, rz) = RotateXz(n.LocalPosMm.X, n.LocalPosMm.Z, p.LocalYawDeg);
+        return new Vec3Mm(pw.X + rx, pw.Y + n.LocalPosMm.Y, pw.Z + rz);
     }
 
     public LayoutVerificationFrame Step(ExternalControllerTelemetry? telemetry)
@@ -146,7 +159,7 @@ public sealed class KinematicVerificationEngine
                 if (solvedCache.TryGetValue(spec.Id, out var cached)) return cached;
                 if (!visiting.Add(spec.Id))
                 {
-                    return (new Vec3Mm(spec.LocalPosMm.X, spec.LocalPosMm.Y, spec.LocalPosMm.Z), 0, 0, false, 0);
+                    return (new Vec3Mm(spec.LocalPosMm.X, spec.LocalPosMm.Y, spec.LocalPosMm.Z), spec.LocalYawDeg, 0, false, 0);
                 }
 
                 Vec3Mm parentCenter = new(0, 0, 0);
@@ -160,20 +173,21 @@ public sealed class KinematicVerificationEngine
 
                 // Read bound controller value
                 var (ctrlVal, sigActive) = ReadBoundValue(spec.Motion, telemetry);
-                double dx = 0, dy = 0, dz = 0, localYaw = 0, jawSpan = 0;
+                double dx = 0, dy = 0, dz = 0, localMotionYaw = 0, jawSpan = 0;
 
                 if (spec.Motion.BindingType == "ServoAxis")
                 {
                     var delta = (ctrlVal - spec.Motion.ZeroOffset) * spec.Motion.Scale;
                     if (spec.Kind == "RotaryAxis")
                     {
-                        localYaw = delta * (Math.Abs(spec.Motion.AxisVector.Y) >= 0.1 ? Math.Sign(spec.Motion.AxisVector.Y) : 1.0);
+                        localMotionYaw = delta * (Math.Abs(spec.Motion.AxisVector.Y) >= 0.1 ? Math.Sign(spec.Motion.AxisVector.Y) : 1.0);
                     }
                     else
                     {
-                        dx = spec.Motion.AxisVector.X * delta;
+                        var (avx, avz) = RotateXz(spec.Motion.AxisVector.X, spec.Motion.AxisVector.Z, spec.LocalYawDeg);
+                        dx = avx * delta;
                         dy = spec.Motion.AxisVector.Y * delta;
-                        dz = spec.Motion.AxisVector.Z * delta;
+                        dz = avz * delta;
                     }
 
                     // Track min/max stroke & mechanical hard-limit overtravel
@@ -207,9 +221,10 @@ public sealed class KinematicVerificationEngine
                     else
                     {
                         var delta = (ctrlVal - spec.Motion.ZeroOffset) * spec.Motion.Scale;
-                        dx = spec.Motion.AxisVector.X * delta;
+                        var (avx, avz) = RotateXz(spec.Motion.AxisVector.X, spec.Motion.AxisVector.Z, spec.LocalYawDeg);
+                        dx = avx * delta;
                         dy = spec.Motion.AxisVector.Y * delta;
-                        dz = spec.Motion.AxisVector.Z * delta;
+                        dz = avz * delta;
                     }
                 }
 
@@ -217,23 +232,14 @@ public sealed class KinematicVerificationEngine
                 var relX = spec.LocalPosMm.X + dx;
                 var relY = spec.LocalPosMm.Y + dy;
                 var relZ = spec.LocalPosMm.Z + dz;
-
-                double rotX = relX, rotZ = relZ;
-                if (Math.Abs(parentYawDeg) > 1e-4)
-                {
-                    var rad = parentYawDeg * Math.PI / 180.0;
-                    var cos = Math.Cos(rad);
-                    var sin = Math.Sin(rad);
-                    rotX = relX * cos - relZ * sin;
-                    rotZ = relX * sin + relZ * cos;
-                }
+                var (rotX, rotZ) = RotateXz(relX, relZ, parentYawDeg);
 
                 var worldCenter = new Vec3Mm(
                     Math.Round(parentCenter.X + rotX, 3),
                     Math.Round(parentCenter.Y + relY, 3),
                     Math.Round(parentCenter.Z + rotZ, 3));
 
-                var totalYaw = NormalizeDeg(parentYawDeg + localYaw);
+                var totalYaw = NormalizeDeg(parentYawDeg + spec.LocalYawDeg + localMotionYaw);
                 var res = (worldCenter, totalYaw, ctrlVal, sigActive, Math.Round(jawSpan, 3));
                 solvedCache[spec.Id] = res;
                 visiting.Remove(spec.Id);
@@ -245,7 +251,7 @@ public sealed class KinematicVerificationEngine
                 ResolveNode(n);
             }
 
-            // 2. Collision / Interference Detection (3D AABB between MovingAssembly/EndEffector and StaticFixture/ClampJaw)
+            // 2. Collision / Interference Detection (3D yaw-aware AABB between MovingAssembly/EndEffector and StaticFixture/ClampJaw)
             var collidingIds = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
             var interferencePairs = new List<string>();
 
@@ -255,26 +261,30 @@ public sealed class KinematicVerificationEngine
             foreach (var mov in movers)
             {
                 var mp = solvedCache[mov.Id];
+                var movEffSize = EffectiveRotatedSize(mov.SizeMm, mp.YawDeg);
+
                 foreach (var obs in obstacles)
                 {
                     if (string.Equals(mov.Id, obs.Id, StringComparison.OrdinalIgnoreCase)) continue;
                     if (AreStructurallyAttached(mov, obs, nodeMap)) continue;
 
                     var op = solvedCache[obs.Id];
+                    var obsEffSize = EffectiveRotatedSize(obs.SizeMm, op.YawDeg);
+
                     if (obs.CollisionRole == "ClampJaw" && op.JawSpan > 0.01)
                     {
-                        // Check both symmetric +/- clamp jaws
-                        var leftJaw = new Vec3Mm(op.Center.X - op.JawSpan, op.Center.Y, op.Center.Z);
-                        var rightJaw = new Vec3Mm(op.Center.X + op.JawSpan, op.Center.Y, op.Center.Z);
-                        if (BoxesOverlap(mp.Center, mov.SizeMm, leftJaw, obs.SizeMm, 0.4) ||
-                            BoxesOverlap(mp.Center, mov.SizeMm, rightJaw, obs.SizeMm, 0.4))
+                        var (jx, jz) = RotateXz(op.JawSpan, 0, op.YawDeg);
+                        var leftJaw = new Vec3Mm(op.Center.X - jx, op.Center.Y, op.Center.Z - jz);
+                        var rightJaw = new Vec3Mm(op.Center.X + jx, op.Center.Y, op.Center.Z + jz);
+                        if (BoxesOverlap(mp.Center, movEffSize, leftJaw, obsEffSize, 0.4) ||
+                            BoxesOverlap(mp.Center, movEffSize, rightJaw, obsEffSize, 0.4))
                         {
                             collidingIds.Add(mov.Id);
                             collidingIds.Add(obs.Id);
                             interferencePairs.Add($"{mov.Name} ↔ {obs.Name}");
                         }
                     }
-                    else if (BoxesOverlap(mp.Center, mov.SizeMm, op.Center, obs.SizeMm, 0.4))
+                    else if (BoxesOverlap(mp.Center, movEffSize, op.Center, obsEffSize, 0.4))
                     {
                         collidingIds.Add(mov.Id);
                         collidingIds.Add(obs.Id);
@@ -329,7 +339,7 @@ public sealed class KinematicVerificationEngine
                 wpSnapshot = StepWorkpiecePhysics(solvedCache, nodeMap, telemetry);
             }
 
-            // 5. Virtual 3D Proximity / Photo-Sensor Zones
+            // 5. Virtual 3D Proximity / Photo-Sensor Zones (supports ParentId attachment!)
             var solvedNodes = _layout.Nodes.Select(n =>
             {
                 var p = solvedCache[n.Id];
@@ -385,7 +395,6 @@ public sealed class KinematicVerificationEngine
         var srcTopCenterY = srcPose.Center.Y + (srcSpec?.SizeMm.Y ?? 20.0) * 0.5 + partHalfH;
         var dstTopCenterY = dstPose.Center.Y + (dstSpec?.SizeMm.Y ?? 14.0) * 0.5 + partHalfH;
 
-        // Keep stationary workpiece riding its parent station (e.g., if station is on a rotary turntable!)
         if (_wpState == "AtSource")
         {
             _wpWorldPos = new Vec3Mm(srcPose.Center.X, srcTopCenterY, srcPose.Center.Z);
@@ -397,7 +406,6 @@ public sealed class KinematicVerificationEngine
             _wpYawDeg = dstPose.YawDeg;
         }
 
-        // Rising edge of Vacuum Suction -> Attempt 3D Pick!
         if (vacActive && !_prevVacActive)
         {
             var nozzleTipY = toolPose.Center.Y - toolHalfH;
@@ -422,7 +430,6 @@ public sealed class KinematicVerificationEngine
             }
         }
 
-        // Carry workpiece while PickedByTool
         if (_wpState == "PickedByTool")
         {
             if (vacActive)
@@ -435,7 +442,6 @@ public sealed class KinematicVerificationEngine
             }
             else
             {
-                // Vacuum released -> Check if workpiece is over TargetStation (or SourceStation)
                 var distToTargetH = Math.Sqrt(Math.Pow(_wpWorldPos.X - dstPose.Center.X, 2) + Math.Pow(_wpWorldPos.Z - dstPose.Center.Z, 2));
                 var distToTargetV = Math.Abs(_wpWorldPos.Y - dstTopCenterY);
 
@@ -469,7 +475,6 @@ public sealed class KinematicVerificationEngine
             }
         }
 
-        // Auto-respawn new part at feeder once head clears upward after successful placement (or Unloader clears stage)
         if (flow.AutoRespawnAfterCycle && _wpState == "PlacedAtTarget" && !vacActive)
         {
             var stageBondedSignal = telemetry?.HandshakeSignals.TryGetValue("HS_StageBonded", out var sb) == true && sb;
@@ -503,9 +508,29 @@ public sealed class KinematicVerificationEngine
 
     private List<SensorEvaluationState> EvaluateSensors(List<SolvedNodePose> nodes, SolvedWorkpieceState? wp)
     {
+        var nodeById = nodes.ToDictionary(n => n.Id, StringComparer.OrdinalIgnoreCase);
         var list = new List<SensorEvaluationState>(_layout.Sensors.Count);
+
         foreach (var s in _layout.Sensors)
         {
+            Vec3Mm worldCenter;
+            double yawDeg = 0;
+
+            if (!string.IsNullOrWhiteSpace(s.ParentId) && nodeById.TryGetValue(s.ParentId, out var parentNode))
+            {
+                var (rx, rz) = RotateXz(s.CenterMm.X, s.CenterMm.Z, parentNode.YawDeg);
+                worldCenter = new Vec3Mm(
+                    Math.Round(parentNode.WorldCenterMm.X + rx, 3),
+                    Math.Round(parentNode.WorldCenterMm.Y + s.CenterMm.Y, 3),
+                    Math.Round(parentNode.WorldCenterMm.Z + rz, 3));
+                yawDeg = parentNode.YawDeg;
+            }
+            else
+            {
+                worldCenter = new Vec3Mm(s.CenterMm.X, s.CenterMm.Y, s.CenterMm.Z);
+            }
+
+            var effSensorSize = EffectiveRotatedSize(s.SizeMm, yawDeg);
             bool hit = false;
             string hitBy = "";
 
@@ -513,7 +538,7 @@ public sealed class KinematicVerificationEngine
             {
                 if (s.DetectTarget == "AnyWorkpiece" && wp is not null)
                 {
-                    if (BoxesOverlap(s.CenterMm, s.SizeMm, wp.WorldCenterMm, wp.SizeMm, 0.0))
+                    if (BoxesOverlap(worldCenter, effSensorSize, wp.WorldCenterMm, wp.SizeMm, 0.0))
                     {
                         hit = true;
                         hitBy = $"Workpiece({wp.State})";
@@ -523,7 +548,7 @@ public sealed class KinematicVerificationEngine
                 {
                     var m = nodes.FirstOrDefault(n =>
                         n.CollisionRole is "MovingAssembly" or "EndEffector" &&
-                        BoxesOverlap(s.CenterMm, s.SizeMm, n.WorldCenterMm, n.SizeMm, 0.0));
+                        BoxesOverlap(worldCenter, effSensorSize, n.WorldCenterMm, EffectiveRotatedSize(n.SizeMm, n.YawDeg), 0.0));
                     if (m is not null)
                     {
                         hit = true;
@@ -532,8 +557,8 @@ public sealed class KinematicVerificationEngine
                 }
                 else if (s.DetectTarget == "SpecificNode" && !string.IsNullOrWhiteSpace(s.TargetNodeId))
                 {
-                    var target = nodes.FirstOrDefault(n => string.Equals(n.Id, s.TargetNodeId, StringComparison.OrdinalIgnoreCase));
-                    if (target is not null && BoxesOverlap(s.CenterMm, s.SizeMm, target.WorldCenterMm, target.SizeMm, 0.0))
+                    if (nodeById.TryGetValue(s.TargetNodeId, out var target) &&
+                        BoxesOverlap(worldCenter, effSensorSize, target.WorldCenterMm, EffectiveRotatedSize(target.SizeMm, target.YawDeg), 0.0))
                     {
                         hit = true;
                         hitBy = target.Id;
@@ -542,7 +567,9 @@ public sealed class KinematicVerificationEngine
             }
 
             var output = s.InvertLogic ? !hit : hit;
-            list.Add(new SensorEvaluationState(s.Id, s.Name, hit, output, s.FeedbackKind, s.FeedbackSymbol, hitBy));
+            list.Add(new SensorEvaluationState(
+                s.Id, s.Name, s.ParentId, worldCenter, s.SizeMm, yawDeg,
+                hit, output, s.FeedbackKind, s.FeedbackSymbol, hitBy));
         }
         return list;
     }
@@ -575,12 +602,29 @@ public sealed class KinematicVerificationEngine
         };
     }
 
+    private static (double X, double Z) RotateXz(double x, double z, double yawDeg)
+    {
+        if (Math.Abs(yawDeg) < 1e-4) return (x, z);
+        var rad = yawDeg * Math.PI / 180.0;
+        var cos = Math.Cos(rad);
+        var sin = Math.Sin(rad);
+        return (x * cos - z * sin, x * sin + z * cos);
+    }
+
+    private static Vec3Mm EffectiveRotatedSize(Vec3Mm size, double yawDeg)
+    {
+        if (Math.Abs(yawDeg) < 1e-3) return size;
+        var rad = yawDeg * Math.PI / 180.0;
+        var c = Math.Abs(Math.Cos(rad));
+        var s = Math.Abs(Math.Sin(rad));
+        return new Vec3Mm(size.X * c + size.Z * s, size.Y, size.X * s + size.Z * c);
+    }
+
     private static bool AreStructurallyAttached(
         KinematicNodeSpec a,
         KinematicNodeSpec b,
         Dictionary<string, KinematicNodeSpec> map)
     {
-        // Only exempt if one is a direct ancestor of the other (and neither is an opposing ClampJaw vs EndEffector)
         if ((a.CollisionRole == "EndEffector" && b.CollisionRole == "ClampJaw") ||
             (b.CollisionRole == "EndEffector" && a.CollisionRole == "ClampJaw"))
         {

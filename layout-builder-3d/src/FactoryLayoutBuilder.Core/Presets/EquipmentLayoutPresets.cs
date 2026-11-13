@@ -244,7 +244,8 @@ public static class EquipmentLayoutPresets
                 {
                     Id = "Sens_LoaderPart",
                     Name = "로더 포켓 자재 감지 포토센서",
-                    CenterMm = new(80, 24, 0),
+                    ParentId = "Node_LoaderStation",
+                    CenterMm = new(0, 14, 0),
                     SizeMm = new(44, 16, 44),
                     DetectTarget = "AnyWorkpiece",
                     FeedbackKind = "HandshakeSignal",
@@ -255,7 +256,8 @@ public static class EquipmentLayoutPresets
                 {
                     Id = "Sens_StageBonded",
                     Name = "본드 스테이지 안착 완료 감지 센서",
-                    CenterMm = new(360, 18, 0),
+                    ParentId = "Node_BondStation",
+                    CenterMm = new(0, 11, 0),
                     SizeMm = new(50, 16, 50),
                     DetectTarget = "AnyWorkpiece",
                     FeedbackKind = "HandshakeSignal",
@@ -494,7 +496,8 @@ public static class EquipmentLayoutPresets
                 {
                     Id = "Sens_InfeedCell",
                     Name = "인입 컨베이어 셀 도착 감지 센서",
-                    CenterMm = new(80, 24, -65),
+                    ParentId = "Node_LoaderStation",
+                    CenterMm = new(0, 14, 0),
                     SizeMm = new(56, 18, 46),
                     DetectTarget = "AnyWorkpiece",
                     FeedbackKind = "HandshakeSignal",
@@ -505,7 +508,8 @@ public static class EquipmentLayoutPresets
                 {
                     Id = "Sens_PalletStacked",
                     Name = "모듈 팔레트 적재 감지 센서",
-                    CenterMm = new(360, 18, 65),
+                    ParentId = "Node_BondStation",
+                    CenterMm = new(0, 11, 0),
                     SizeMm = new(64, 18, 54),
                     DetectTarget = "AnyWorkpiece",
                     FeedbackKind = "HandshakeSignal",
@@ -732,7 +736,8 @@ public static class EquipmentLayoutPresets
                 {
                     Id = "Sens_FeederPart",
                     Name = "피더 부품 감지 센서",
-                    CenterMm = new(80, 24, 0),
+                    ParentId = "Node_LoaderStation",
+                    CenterMm = new(0, 14, 0),
                     SizeMm = new(44, 16, 44),
                     DetectTarget = "AnyWorkpiece",
                     FeedbackKind = "HandshakeSignal",
@@ -743,7 +748,8 @@ public static class EquipmentLayoutPresets
                 {
                     Id = "Sens_NestLoaded",
                     Name = "턴테이블 Nest 안착 감지 센서",
-                    CenterMm = new(220, 18, 0),
+                    ParentId = "Node_BondStation",
+                    CenterMm = new(0, 8, 0),
                     SizeMm = new(44, 18, 44),
                     DetectTarget = "AnyWorkpiece",
                     FeedbackKind = "HandshakeSignal",

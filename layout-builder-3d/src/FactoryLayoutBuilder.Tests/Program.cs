@@ -168,5 +168,29 @@ foreach (var p in EquipmentLayoutPresets.ListPresets())
         "Auto-Synthesizer reconstructs Axis_Y carriage from custom multi-axis project JSON");
 }
 
+// Test 7: Parent-Attached Virtual Sensor Co-Movement & LocalYawDeg 90-Degree Rotation
+{
+    var doc = EquipmentLayoutPresets.CreateSemiGantryBonder();
+    var loader = doc.Nodes.First(n => n.Id == "Node_LoaderStation");
+    loader.LocalPosMm.X = 195.0;
+    loader.LocalPosMm.Z = 45.0;
+    loader.LocalYawDeg = 90.0;
+
+    var eng = new KinematicVerificationEngine(doc);
+    var frame = eng.Step(null);
+    var loaderSensor = frame.Sensors.First(s => s.SensorId == "Sens_LoaderPart");
+    Assert(Math.Abs(loaderSensor.WorldCenterMm.X - 195.0) < 0.01 &&
+           Math.Abs(loaderSensor.WorldCenterMm.Z - 45.0) < 0.01 &&
+           loaderSensor.OutputValue,
+        "Parent-attached photo-sensor automatically follows relocated & rotated Station (195, 45) and detects workpiece");
+
+    var bondStage = doc.Nodes.First(n => n.Id == "Node_BondStation");
+    bondStage.LocalYawDeg = 90.0;
+    var f2 = eng.Step(null);
+    var clamp = f2.Nodes.First(n => n.Id == "Node_StageClamp");
+    Assert(Math.Abs(clamp.YawDeg - 90.0) < 0.01,
+        "Child clamp inherits parent station 90-degree LocalYawDeg orientation");
+}
+
 Console.WriteLine($"\nResult: {passed} passed, {failed} failed.");
 return failed == 0 ? 0 : 1;

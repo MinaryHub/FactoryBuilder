@@ -5,7 +5,7 @@ namespace FactoryLayoutBuilder.Core.Models;
 
 public sealed class EquipmentLayoutDocument
 {
-    public string SchemaVersion { get; set; } = "1.0.0";
+    public string SchemaVersion { get; set; } = "1.1.0";
     public string LayoutId { get; set; } = "semi-gantry-bonder";
     public string Name { get; set; } = "반도체 오버헤드 갠트리 다이 본더 3D 설비";
     public string ArchitectureType { get; set; } = "OverheadGantry"; // OverheadGantry | InlineConveyorXyz | RotaryTurntable | DualXyStage | Custom
@@ -79,6 +79,11 @@ public sealed class KinematicNodeSpec
     public Vec3Mm LocalPosMm { get; set; } = new(0, 0, 0);
 
     /// <summary>
+    /// Static mounting yaw orientation around Y-axis in degrees (e.g., 0, 90, 180, 270).
+    /// </summary>
+    public double LocalYawDeg { get; set; }
+
+    /// <summary>
     /// Physical bounding box dimensions [Width(X), Height(Y), Depth(Z)] in mm.
     /// </summary>
     public Vec3Mm SizeMm { get; set; } = new(60, 20, 60);
@@ -146,6 +151,12 @@ public sealed class VirtualSensorZoneSpec
 {
     public string Id { get; set; } = "";
     public string Name { get; set; } = "";
+
+    /// <summary>
+    /// Optional parent kinematic node ID (e.g. Node_LoaderStation). When set, CenterMm is a local offset so moving/rotating the station carries its sensor!
+    /// </summary>
+    public string? ParentId { get; set; }
+
     public Vec3Mm CenterMm { get; set; } = new(80, 22, 0);
     public Vec3Mm SizeMm { get; set; } = new(44, 24, 44);
 
@@ -281,6 +292,10 @@ public sealed record SolvedWorkpieceState(
 public sealed record SensorEvaluationState(
     string SensorId,
     string Name,
+    string? ParentId,
+    Vec3Mm WorldCenterMm,
+    Vec3Mm SizeMm,
+    double YawDeg,
     bool Triggered,
     bool OutputValue,
     string FeedbackKind,
