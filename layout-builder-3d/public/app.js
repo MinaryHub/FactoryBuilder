@@ -20,6 +20,8 @@
   let renderer = null;
   let saveTimer = null;
   let liveTeachTimer = null;
+  let pendingLayoutSyncCount = 0;
+  let optimisticFreezeUntilMs = 0;
   let lastKnownLayoutSignature = '';
   let lastCatalogSignature = '';
 
@@ -108,7 +110,7 @@
     renderSceneTree();
     renderInspector();
     renderPreviewSliders();
-    schedulePushLayout();
+    schedulePushLayout(true);
     maybeScheduleLiveTeachingSync();
     if (toastMsg) showToast(toastMsg, true);
   }
@@ -270,13 +272,20 @@
     renderer?.updateScene(layout, frame, catalog, telemetry);
   }
 
-  function schedulePushLayout() {
+  function schedulePushLayout(immediate = false) {
+    optimisticFreezeUntilMs = performance.now() + 450;
     clearTimeout(saveTimer);
     saveTimer = setTimeout(async () => {
       if (!layout) return;
       lastKnownLayoutSignature = `${layout.layoutId}:${layout.name}`;
-      await apiJson('/api/layout', 'PUT', layout);
-    }, 90);
+      pendingLayoutSyncCount++;
+      try {
+        await apiJson('/api/layout', 'PUT', layout);
+      } finally {
+        pendingLayoutSyncCount = Math.max(0, pendingLayoutSyncCount - 1);
+        optimisticFreezeUntilMs = performance.now() + 180;
+      }
+    }, immediate ? 12 : 75);
   }
 
   function maybeScheduleLiveTeachingSync() {
@@ -304,7 +313,7 @@
         pushUndoSnapshot();
       },
       onDragEnd: () => {
-        schedulePushLayout();
+        schedulePushLayout(true);
         maybeScheduleLiveTeachingSync();
       },
       onGizmoTranslate: (type, id, axis, deltaMm) => {
@@ -1286,12 +1295,13 @@
     updateLiveTelemetryUi();
     updateUndoRedoButtons();
     renderer.updateScene(layout, frame, catalog, telemetry);
+    renderer.fitAll();
   }
 
   function populateSavedLayouts(list) {
     const sel = document.getElementById('savedLayoutSelect');
     sel.innerHTML = `<option value="">-- 저장된 레이아웃 (${list.length}개) --</option>` +
-      list.map(x => `<option value="${escapeHtml(x.fileId)}">${escapeHtml(x.name)} [${escapeHtml(x.fileId)}]</option>`).join('');
+      list.map(x => `<option value="${escapeHtml(x.fileId)}">${escapeHtml(x.fileId === layout?.layoutId ? '★ ' : '')}${escapeHtml(x.name)} [${escapeHtml(x.fileId)}]</option>`).join('');
   }
 
   function connectLiveWebSocket() {
@@ -1301,20 +1311,37 @@
       try {
         const msg = JSON.parse(ev.data);
         telemetry = msg.telemetry;
-        // Avoid overwriting optimistic local drag positions mid-drag
-        if (!renderer?.dragMode) {
+        const holdOptimistic =
+          !!renderer?.dragMode ||
+          pendingLayoutSyncCount > 0 ||
+          performance.now() < optimisticFreezeUntilMs;
+
+        if (!holdOptimistic) {
           frame = msg.frame;
-        } else if (msg.frame) {
+        } else if (msg.frame && frame) {
+          // Merge live motion/workpiece/scorecard without overwriting optimistic local node edits!
           frame.workpiece = msg.frame.workpiece;
           frame.scorecard = msg.frame.scorecard;
           frame.recentEvents = msg.frame.recentEvents;
+          if (msg.frame.nodes && frame.nodes) {
+            const srvMap = new Map(msg.frame.nodes.map(n => [n.id, n]));
+            for (const fn of frame.nodes) {
+              const sn = srvMap.get(fn.id);
+              if (sn) {
+                fn.motionValue = sn.motionValue;
+                fn.symmetricJawCurrentSpanMm = sn.symmetricJawCurrentSpanMm;
+                fn.isColliding = sn.isColliding;
+                fn.isActiveSignal = sn.isActiveSignal;
+              }
+            }
+          }
           syncLocalFramePreview();
         }
         catalog = msg.catalog;
         settings = msg.settings;
 
         const sig = `${msg.layoutId}:${msg.layoutName}`;
-        if (lastKnownLayoutSignature && sig !== lastKnownLayoutSignature && !renderer?.dragMode) {
+        if (lastKnownLayoutSignature && sig !== lastKnownLayoutSignature && !holdOptimistic) {
           lastKnownLayoutSignature = sig;
           layout = await apiJson('/api/layout');
           document.getElementById('layoutNameInput').value = layout.name || '';
@@ -1322,6 +1349,8 @@
           renderSceneTree();
           renderInspector();
           renderPreviewSliders();
+          renderer.updateScene(layout, frame, catalog, telemetry);
+          renderer.fitAll();
         }
 
         const catSig = JSON.stringify((catalog?.axes || []).map(a => `${a.id}:${a.positions?.map(p => `${p.id}=${p.target}`).join(',')}`));
@@ -1331,7 +1360,7 @@
         }
 
         updateLiveTelemetryUi();
-        if (!renderer?.dragMode) {
+        if (!holdOptimistic) {
           renderer.updateScene(layout, frame, catalog, telemetry);
         }
       } catch {
@@ -1970,6 +1999,11 @@
         renderer?.focusOnSelection();
         return;
       }
+      if (!ctrl && (e.key.toLowerCase() === 'h' || e.key === 'Home')) {
+        e.preventDefault();
+        renderer?.fitAll();
+        return;
+      }
       if (e.key === 'Delete' || e.key === 'Backspace') {
         e.preventDefault();
         deleteSelectedEntities();
@@ -2023,6 +2057,8 @@
         lastKnownLayoutSignature = `${layout.layoutId}:${layout.name}`;
         document.getElementById('layoutNameInput').value = layout.name || '';
         validateSelectionExists();
+        syncLocalFramePreview();
+        renderer?.fitAll();
         renderSceneTree();
         renderInspector();
         renderPreviewSliders();
@@ -2072,6 +2108,8 @@
         multiSelectedNodeIds.clear();
         if (selected) multiSelectedNodeIds.add(selected.id);
         syncSelectionToRenderer();
+        syncLocalFramePreview();
+        renderer?.fitAll();
         renderSceneTree();
         renderInspector();
         renderPreviewSliders();
@@ -2099,6 +2137,8 @@
         lastKnownLayoutSignature = `${layout.layoutId}:${layout.name}`;
         document.getElementById('layoutNameInput').value = layout.name;
         validateSelectionExists();
+        syncLocalFramePreview();
+        renderer?.fitAll();
         renderSceneTree();
         renderInspector();
         renderPreviewSliders();
@@ -2225,6 +2265,24 @@
     document.getElementById('btnAlignX').addEventListener('click', () => alignSelectedAxis('x'));
     document.getElementById('btnDistributeX').addEventListener('click', distributeSelectedAlongX);
     document.getElementById('btnSnapUnderNozzle').addEventListener('click', snapSelectedUnderNozzle);
+
+    // Floating Viewport Camera Navigation Overlay
+    document.getElementById('btnNavFitAll')?.addEventListener('click', () => renderer?.fitAll());
+    document.getElementById('btnNavFocus')?.addEventListener('click', () => renderer?.focusOnSelection());
+    document.getElementById('btnNavZoomIn')?.addEventListener('click', () => renderer?.zoomStep(renderer.activePaneId || 'main', 1.22));
+    document.getElementById('btnNavZoomOut')?.addEventListener('click', () => renderer?.zoomStep(renderer.activePaneId || 'main', 0.82));
+    document.getElementById('btnNavProj')?.addEventListener('click', e => {
+      if (!renderer) return;
+      const isOrtho = renderer.toggleMainProjection();
+      e.currentTarget.textContent = isOrtho ? '📐 직교투영' : '📐 원근투영';
+      e.currentTarget.classList.toggle('active', isOrtho);
+    });
+    document.getElementById('btnNavBodyDrag')?.addEventListener('click', e => {
+      if (!renderer) return;
+      renderer.allow3DBodyDrag = !renderer.allow3DBodyDrag;
+      e.currentTarget.textContent = renderer.allow3DBodyDrag ? '✋ 3D본체이동: ON' : '✋ 3D본체이동: OFF';
+      e.currentTarget.classList.toggle('active', renderer.allow3DBodyDrag);
+    });
 
     document.getElementById('btnRespawnWp').addEventListener('click', async () => {
       const res = await apiJson('/api/verification/respawn', 'POST');

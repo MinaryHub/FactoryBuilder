@@ -419,13 +419,31 @@ input:focus, select:focus {
   flex: 1;
   position: relative;
   min-height: 240px;
+  background: #060a13;
+  overflow: hidden;
 }
 
-#layout3dCanvas {
+#layoutGlCanvas {
+  position: absolute;
+  inset: 0;
   width: 100%;
   height: 100%;
   display: block;
+  pointer-events: none;
+  z-index: 1;
+}
+
+#layout3dCanvas {
+  position: relative;
+  z-index: 2;
+  width: 100%;
+  height: 100%;
+  display: block;
+  background: transparent;
   cursor: grab;
+}
+#layout3dCanvas:active {
+  cursor: grabbing;
 }
 #layout3dCanvas.ghost-cursor {
   cursor: crosshair;
@@ -435,6 +453,24 @@ input:focus, select:focus {
 }
 #layout3dCanvas.scale-cursor {
   cursor: nwse-resize;
+}
+#layout3dCanvas.pan-cursor {
+  cursor: all-scroll;
+}
+
+.viewport-nav-overlay {
+  position: absolute;
+  bottom: 30px;
+  right: 12px;
+  z-index: 10;
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  background: rgba(11, 17, 32, 0.88);
+  border: 1px solid #334155;
+  border-radius: 6px;
+  padding: 4px 6px;
+  box-shadow: 0 6px 18px rgba(0, 0, 0, 0.45);
 }
 
 /* Floating Banners over 3D Viewport */

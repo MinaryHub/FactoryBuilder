@@ -4,7 +4,7 @@
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <title>FactoryLayoutBuilder 3D — 설비 레이아웃 빌더 & HIL 기능 검증기</title>
-  <link rel="stylesheet" href="/styles.css" />
+  <link rel="stylesheet" href="/styles.css?v=2" />
 </head>
 <body>
   <header class="topbar">
@@ -170,24 +170,36 @@
           <button id="btnCancelGhost" class="btn btn-xs">취소 (ESC)</button>
         </div>
         <div id="collisionBanner" class="collision-banner hidden">⚠️ 3D 기구 물리 간섭/충돌 감지!</div>
+
+        <canvas id="layoutGlCanvas"></canvas>
         <canvas id="layout3dCanvas"></canvas>
+
+        <div class="viewport-nav-overlay">
+          <button id="btnNavFitAll" class="btn btn-xs" title="설비 전체가 화면 중앙에 한눈에 들어오도록 카메라를 자동 맞춤합니다 (단축키 H)">🏠 전체맞춤(H)</button>
+          <button id="btnNavFocus" class="btn btn-xs" title="선택된 부품을 회전 중심(Target)으로 맞춥니다 (단축키 F 또는 부품 더블클릭)">🎯 선택중심(F)</button>
+          <button id="btnNavZoomIn" class="btn btn-xs" title="확대 (마우스 휠 위)">🔍+</button>
+          <button id="btnNavZoomOut" class="btn btn-xs" title="축소 (마우스 휠 아래)">🔍−</button>
+          <button id="btnNavProj" class="btn btn-xs" title="3D 원근(Perspective) / 직교 등각(Orthographic) 투영 전환">📐 원근투영</button>
+          <button id="btnNavBodyDrag" class="btn btn-xs" title="켜면 3D 뷰에서도 선택 부품 본체를 바로 드래그해 이동합니다. 끄면 좌클릭 드래그가 항상 안전하게 3D 화면만 회전합니다.">✋ 3D본체이동: OFF</button>
+        </div>
       </div>
 
       <div class="shortcut-strip">
         <div>
-          <span class="kbd">선택 부품 드래그</span> 수평(XZ)/정면(XY) 즉시 이동 ·
-          <span class="kbd">Alt+드래그</span> 높이(Y) 조절 ·
-          <span class="kbd">■ 주황그립 드래그</span> 치수(W/H/D) 늘리기 ·
-          <span class="kbd">Shift+클릭</span> 다중선택 ·
-          <span class="kbd">Ctrl 누른채 드래그</span> 자석스냅 해제
+          <span class="kbd">좌클릭 드래그</span> 3D 회전(Orbit) ·
+          <span class="kbd">우클릭 / Space+드래그</span> 화면이동(Pan) ·
+          <span class="kbd">마우스 휠</span> 커서 기준 확대/축소 ·
+          <span class="kbd">부품 더블클릭</span> 중심 포커스 ·
+          <span class="kbd">✥ 중앙패드 / 화살표 드래그</span> 부품 평면·축 이동(<span class="kbd">Alt</span> 높이)
         </div>
         <div>
-          <span class="kbd">Ctrl+Z/Y</span> 실행취소 ·
+          <span class="kbd">H</span> 전체맞춤 ·
+          <span class="kbd">F</span> 선택포커스 ·
+          <span class="kbd">Ctrl+Z/Y</span> 취소·재실행 ·
           <span class="kbd">Ctrl+D</span> 복제 ·
           <span class="kbd">R</span> 90°회전 ·
           <span class="kbd">G</span> 바닥밀착 ·
-          <span class="kbd">방향키</span> 1mm 미세이동(<span class="kbd">Shift</span> 10mm) ·
-          <span class="kbd">Del</span> 삭제
+          <span class="kbd">방향키</span> 1mm 이동
         </div>
       </div>
 
@@ -391,7 +403,7 @@
 
   <div id="toast" class="toast hidden"></div>
 
-  <script src="/renderer3d.js"></script>
-  <script src="/app.js"></script>
+  <script src="/renderer3d.js?v=2"></script>
+  <script src="/app.js?v=2"></script>
 </body>
 </html>
