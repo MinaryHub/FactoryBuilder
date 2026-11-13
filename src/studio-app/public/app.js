@@ -1358,6 +1358,39 @@
     renderNodeInspector();
   }
 
+  function intersectNodeBox(cx, cy, tx, ty, hw, hh) {
+    const vx = tx - cx;
+    const vy = ty - cy;
+    if (Math.abs(vx) < 1e-4 && Math.abs(vy) < 1e-4) return { x: cx + hw, y: cy };
+    const scaleX = Math.abs(vx) > 1e-4 ? hw / Math.abs(vx) : Infinity;
+    const scaleY = Math.abs(vy) > 1e-4 ? hh / Math.abs(vy) : Infinity;
+    const t = Math.min(scaleX, scaleY);
+    const hitSide = scaleX <= scaleY;
+    const portPad = hitSide && Math.abs(vy * t) < 14 ? 8 : 0;
+    const tAdj = hitSide && portPad > 0 ? (hw + portPad) / Math.abs(vx) : t;
+    return { x: cx + vx * tAdj, y: cy + vy * tAdj };
+  }
+
+  function evalQuadBezier(p0, p1, p2, t) {
+    const mt = 1 - t;
+    const x = mt * mt * p0.x + 2 * mt * t * p1.x + t * t * p2.x;
+    const y = mt * mt * p0.y + 2 * mt * t * p1.y + t * t * p2.y;
+    const dx = 2 * mt * (p1.x - p0.x) + 2 * t * (p2.x - p1.x);
+    const dy = 2 * mt * (p1.y - p0.y) + 2 * t * (p2.y - p1.y);
+    const deg = (Math.atan2(dy, dx) * 180) / Math.PI;
+    return { x, y, deg };
+  }
+
+  function evalCubicBezier(x1, y1, cx1, cy1, cx2, cy2, x2, y2, t) {
+    const mt = 1 - t;
+    const x = mt * mt * mt * x1 + 3 * mt * mt * t * cx1 + 3 * mt * t * t * cx2 + t * t * t * x2;
+    const y = mt * mt * mt * y1 + 3 * mt * mt * t * cy1 + 3 * mt * t * t * cy2 + t * t * t * y2;
+    const dx = 3 * mt * mt * (cx1 - x1) + 6 * mt * t * (cx2 - cx1) + 3 * t * t * (x2 - cx2);
+    const dy = 3 * mt * mt * (cy1 - y1) + 6 * mt * t * (cy2 - cy1) + 3 * t * t * (y2 - cy2);
+    const deg = (Math.atan2(dy, dx) * 180) / Math.PI;
+    return { x, y, deg };
+  }
+
   function renderFsmGraph() {
     const svg = document.getElementById('fsmSvg');
     if (!svg || !project?.units?.length) {
@@ -1373,19 +1406,29 @@
 
     const defs = `
       <defs>
-        <marker id="arrow" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
-          <path d="M 0 1 L 10 5 L 0 9 z" fill="#5b73a3" />
+        <marker id="arrow" viewBox="0 0 12 12" refX="10" refY="6" markerWidth="7.5" markerHeight="7.5" orient="auto">
+          <path d="M 0 1.5 L 11 6 L 0 10.5 L 2.6 6 z" fill="#7da2e0" />
         </marker>
-        <marker id="arrowInter" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="6.5" markerHeight="6.5" orient="auto-start-reverse">
-          <path d="M 0 1 L 10 5 L 0 9 z" fill="#d946ef" />
+        <marker id="arrowActive" viewBox="0 0 12 12" refX="10" refY="6" markerWidth="8" markerHeight="8" orient="auto">
+          <path d="M 0 1.2 L 11.5 6 L 0 10.8 L 2.8 6 z" fill="#38bdf8" />
         </marker>
-        <marker id="arrowRubberIntra" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
-          <path d="M 0 1 L 10 5 L 0 9 z" fill="#38bdf8" />
+        <marker id="arrowReturn" viewBox="0 0 12 12" refX="10" refY="6" markerWidth="7.5" markerHeight="7.5" orient="auto">
+          <path d="M 0 1.5 L 11 6 L 0 10.5 L 2.6 6 z" fill="#2dd4bf" />
+        </marker>
+        <marker id="arrowInter" viewBox="0 0 12 12" refX="10" refY="6" markerWidth="8" markerHeight="8" orient="auto">
+          <path d="M 0 1.2 L 11.5 6 L 0 10.8 L 2.8 6 z" fill="#c084fc" />
+        </marker>
+        <marker id="arrowInterLive" viewBox="0 0 12 12" refX="10" refY="6" markerWidth="8.5" markerHeight="8.5" orient="auto">
+          <path d="M 0 1.2 L 11.5 6 L 0 10.8 L 2.8 6 z" fill="#f0abfc" />
+        </marker>
+        <marker id="arrowRubberIntra" viewBox="0 0 12 12" refX="10" refY="6" markerWidth="8" markerHeight="8" orient="auto">
+          <path d="M 0 1.2 L 11.5 6 L 0 10.8 L 2.8 6 z" fill="#38bdf8" />
         </marker>
       </defs>`;
 
     let swimlanesHtml = '';
-    let intraEdgesHtml = '';
+    let intraEdgeLinesHtml = '';
+    let intraEdgeHeadsHtml = '';
     let nodesHtml = '';
     const nodeWorldCoords = new Map(); // key `${unitIdx}::${stateId}` -> { x, y }
 
@@ -1419,20 +1462,87 @@
 
       for (const st of u.states) {
         const srcCoord = nodeWorldCoords.get(`${uIdx}::${st.id}`);
-        const sx = srcCoord.x + NODE_W / 2;
-        const sy = srcCoord.y + NODE_H / 2;
+        const scx = srcCoord.x + NODE_W / 2;
+        const scy = srcCoord.y + NODE_H / 2;
+        const isActiveSrc = liveUnit?.activeStateId === st.id || (uIdx === selectedUnitIndex && st.id === selectedStateId);
+
         for (const tr of st.transitions) {
           const dst = stateMap.get(tr.toStateId);
           if (!dst) continue;
           const dstCoord = nodeWorldCoords.get(`${uIdx}::${dst.id}`);
-          const dx = dstCoord.x + NODE_W / 2;
-          const dy = dstCoord.y + NODE_H / 2;
-          const mx = (sx + dx) / 2;
-          const my = (sy + dy) / 2 - 14;
-          intraEdgesHtml += `
-            <path class="fsm-edge" d="M ${sx} ${sy} Q ${mx} ${my} ${dx} ${dy}" marker-end="url(#arrow)" />
-            <text class="fsm-edge-label" x="${mx}" y="${my - 4}" text-anchor="middle">${escapeHtml((tr.label || tr.condition).slice(0, 30))}</text>
+          const dcx = dstCoord.x + NODE_W / 2;
+          const dcy = dstCoord.y + NODE_H / 2;
+
+          const hasReverse = st.id !== dst.id && (dst.transitions || []).some(rt => rt.toStateId === st.id);
+          const isReturnLoop = st.id !== dst.id && (
+            dst.id === u.initialStateId ||
+            st.nodeType === 'CycleComplete' ||
+            (dcy < scy - 95 && Math.abs(dcx - scx) < 85)
+          );
+
+          const vx = dcx - scx;
+          const vy = dcy - scy;
+          const dist = Math.hypot(vx, vy) || 1;
+          const nx = -vy / dist;
+          const ny = vx / dist;
+
+          let ctrlX = (scx + dcx) * 0.5;
+          let ctrlY = (scy + dcy) * 0.5;
+
+          if (st.id === dst.id) {
+            ctrlX = scx + NODE_W * 0.65;
+            ctrlY = scy - NODE_H * 1.1;
+          } else if (isReturnLoop && Math.abs(dcx - scx) < 90) {
+            // Bow vertical cycle-return loop out around the right side so it never cuts across intermediate stacked nodes
+            ctrlX = Math.max(scx, dcx) + NODE_W * 0.78;
+            ctrlY = (scy + dcy) * 0.5;
+          } else if (hasReverse) {
+            ctrlX += nx * 24;
+            ctrlY += ny * 24;
+          } else {
+            ctrlX += nx * 10;
+            ctrlY += ny * 10;
+          }
+
+          const pStart = intersectNodeBox(scx, scy, ctrlX, ctrlY, NODE_W / 2 + 2, NODE_H / 2 + 2);
+          const pEnd = intersectNodeBox(dcx, dcy, ctrlX, ctrlY, NODE_W / 2 + 4, NODE_H / 2 + 4);
+          const pCtrl = { x: ctrlX, y: ctrlY };
+
+          const edgeCls = isActiveSrc
+            ? 'fsm-edge active-flow'
+            : (isReturnLoop ? 'fsm-edge return-loop' : 'fsm-edge');
+          const markerId = isActiveSrc ? 'arrowActive' : (isReturnLoop ? 'arrowReturn' : 'arrow');
+          const chevClass = isActiveSrc
+            ? 'fsm-flow-chevron active-flow'
+            : (isReturnLoop ? 'fsm-flow-chevron return-loop' : 'fsm-flow-chevron');
+
+          intraEdgeLinesHtml += `
+            <path class="${edgeCls}" d="M ${pStart.x.toFixed(1)} ${pStart.y.toFixed(1)} Q ${pCtrl.x.toFixed(1)} ${pCtrl.y.toFixed(1)} ${pEnd.x.toFixed(1)} ${pEnd.y.toFixed(1)}" marker-end="url(#${markerId})" />
           `;
+
+          // Place crisp directional flow chevrons right along the curve
+          const spanLen = Math.hypot(pEnd.x - pStart.x, pEnd.y - pStart.y);
+          const sampleTs = spanLen > 210 ? [0.33, 0.7] : [0.5];
+          for (const tVal of sampleTs) {
+            const pt = evalQuadBezier(pStart, pCtrl, pEnd, tVal);
+            intraEdgeHeadsHtml += `
+              <polygon class="${chevClass}" points="-5.5,-4.2 6.2,0 -5.5,4.2 -2.6,0"
+                       transform="translate(${pt.x.toFixed(1)}, ${pt.y.toFixed(1)}) rotate(${pt.deg.toFixed(1)})" />
+            `;
+          }
+
+          const lblRaw = (tr.label || tr.condition || '').slice(0, 28);
+          if (lblRaw) {
+            const midPt = evalQuadBezier(pStart, pCtrl, pEnd, 0.5);
+            const lblY = spanLen > 210 ? midPt.y - 4 : midPt.y - 11;
+            const pillW = Math.max(46, lblRaw.length * 6.2 + 12);
+            intraEdgeHeadsHtml += `
+              <g class="fsm-edge-label-grp">
+                <rect class="fsm-edge-label-bg" x="${(midPt.x - pillW / 2).toFixed(1)}" y="${(lblY - 9.5).toFixed(1)}" width="${pillW.toFixed(1)}" height="14" rx="4" />
+                <text class="fsm-edge-label" x="${midPt.x.toFixed(1)}" y="${(lblY + 0.5).toFixed(1)}" text-anchor="middle">${escapeHtml(lblRaw)}</text>
+              </g>
+            `;
+          }
         }
       }
 
@@ -1471,7 +1581,7 @@
       }
     }
 
-    // Inter-Unit Handshake Cables across Swimlanes
+    // Inter-Unit Handshake Cables across Swimlanes (with directional flow chevrons & clear port arrowheads)
     let interWiresHtml = '';
     if (multiUnitView) {
       const hsLinks = collectInterUnitHandshakeLinks();
@@ -1480,29 +1590,35 @@
         const dstC = nodeWorldCoords.get(`${lnk.dstUnitIdx}::${lnk.dstStateId}`);
         if (!srcC || !dstC) return;
 
-        const x1 = srcC.x + NODE_W + 8;
+        const x1 = srcC.x + NODE_W + 9;
         const y1 = srcC.y + NODE_H / 2;
-        const x2 = dstC.x - 7;
+        const x2 = dstC.x - 8;
         const y2 = dstC.y + NODE_H / 2;
         const goingLeft = x2 < x1;
-        const bowOffset = goingLeft ? -75 - (idx % 3) * 22 : 0;
-        const c1x = goingLeft ? x1 + 95 : x1 + Math.max(65, (x2 - x1) * 0.45);
-        const c2x = goingLeft ? x2 - 95 : x2 - Math.max(65, (x2 - x1) * 0.45);
+        const bowOffset = goingLeft ? -78 - (idx % 3) * 24 : 0;
+        const c1x = goingLeft ? x1 + 98 : x1 + Math.max(68, (x2 - x1) * 0.45);
+        const c2x = goingLeft ? x2 - 98 : x2 - Math.max(68, (x2 - x1) * 0.45);
         const c1y = y1 + bowOffset;
         const c2y = y2 + bowOffset;
-        const midX = 0.125 * x1 + 0.375 * c1x + 0.375 * c2x + 0.125 * x2;
-        const midY = 0.125 * y1 + 0.375 * c1y + 0.375 * c2y + 0.125 * y2;
-        const badgeText = `⚡ ${lnk.signalId}`;
-        const badgeW = Math.max(94, badgeText.length * 6.8 + 16);
+        const midPt = evalCubicBezier(x1, y1, c1x, c1y, c2x, c2y, x2, y2, 0.5);
+        const arrowPt1 = evalCubicBezier(x1, y1, c1x, c1y, c2x, c2y, x2, y2, 0.24);
+        const arrowPt2 = evalCubicBezier(x1, y1, c1x, c1y, c2x, c2y, x2, y2, 0.78);
+        const dirGlyph = goingLeft ? '⬅ ' : ' ➜';
+        const badgeText = goingLeft ? `${dirGlyph}⚡ ${lnk.signalId}` : `⚡ ${lnk.signalId}${dirGlyph}`;
+        const badgeW = Math.max(106, badgeText.length * 6.8 + 18);
 
         interWiresHtml += `
           <g class="inter-unit-wire-group" data-hs-src-u="${lnk.srcUnitIdx}" data-hs-src-s="${escapeHtml(lnk.srcStateId)}" data-hs-sig="${escapeHtml(lnk.signalId)}">
             <path class="inter-unit-wire ${lnk.liveOn ? 'live-on' : ''}"
                   d="M ${x1} ${y1} C ${c1x} ${c1y}, ${c2x} ${c2y}, ${x2} ${y2}"
-                  marker-end="url(#arrowInter)" />
+                  marker-end="url(#${lnk.liveOn ? 'arrowInterLive' : 'arrowInter'})" />
+            <polygon class="inter-flow-chevron ${lnk.liveOn ? 'live-on' : ''}" points="-6,-4.6 7,0 -6,4.6 -2.8,0"
+                     transform="translate(${arrowPt1.x.toFixed(1)}, ${arrowPt1.y.toFixed(1)}) rotate(${arrowPt1.deg.toFixed(1)})" />
+            <polygon class="inter-flow-chevron ${lnk.liveOn ? 'live-on' : ''}" points="-6,-4.6 7,0 -6,4.6 -2.8,0"
+                     transform="translate(${arrowPt2.x.toFixed(1)}, ${arrowPt2.y.toFixed(1)}) rotate(${arrowPt2.deg.toFixed(1)})" />
             <rect class="inter-unit-pill-bg ${lnk.liveOn ? 'live-on' : ''}"
-                  x="${midX - badgeW / 2}" y="${midY - 10}" width="${badgeW}" height="20" />
-            <text class="inter-unit-pill-txt" x="${midX}" y="${midY + 3.5}" text-anchor="middle">${escapeHtml(badgeText)}</text>
+                  x="${(midPt.x - badgeW / 2).toFixed(1)}" y="${(midPt.y - 10).toFixed(1)}" width="${badgeW}" height="20" />
+            <text class="inter-unit-pill-txt" x="${midPt.x.toFixed(1)}" y="${(midPt.y + 3.5).toFixed(1)}" text-anchor="middle">${escapeHtml(badgeText)}</text>
           </g>
         `;
       });
@@ -1521,11 +1637,11 @@
       rubberbandHtml = `
         <path class="${isInter ? 'wire-rubberband-inter' : 'wire-rubberband-intra'}"
               d="M ${x1} ${y1} C ${cx1} ${y1}, ${cx2} ${y2}, ${x2} ${y2}"
-              marker-end="${isInter ? 'url(#arrowInter)' : 'url(#arrowRubberIntra)'}" />
+              marker-end="${isInter ? 'url(#arrowInterLive)' : 'url(#arrowRubberIntra)'}" />
       `;
     }
 
-    svg.innerHTML = defs + swimlanesHtml + intraEdgesHtml + interWiresHtml + nodesHtml + rubberbandHtml;
+    svg.innerHTML = defs + swimlanesHtml + intraEdgeLinesHtml + nodesHtml + intraEdgeHeadsHtml + interWiresHtml + rubberbandHtml;
 
     svg.querySelectorAll('[data-lane-header-idx]').forEach(hdr => {
       hdr.addEventListener('pointerdown', ev => {
