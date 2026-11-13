@@ -1042,6 +1042,156 @@ body {
   padding: 10px 12px;
 }
 
+/* ============================================================================
+   Project Lifecycle Bar & Project Manager Modal (Create / Open / Save As)
+   ============================================================================ */
+.active-project-chip {
+  display: inline-block;
+  margin-left: 6px;
+  padding: 2px 7px;
+  border-radius: 5px;
+  font-size: 10.5px;
+  font-weight: 700;
+  background: rgba(56, 189, 248, 0.13);
+  border: 1px solid rgba(56, 189, 248, 0.42);
+  color: #bae6fd;
+  vertical-align: middle;
+}
+.active-project-chip.user-proj {
+  background: rgba(168, 85, 247, 0.18);
+  border-color: rgba(192, 132, 252, 0.55);
+  color: #f3e8ff;
+}
+
+.project-file-bar {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 3px 5px;
+  background: #0b111e;
+  border: 1px solid #2d3e5e;
+  border-radius: 7px;
+}
+.btn-project-new {
+  background: #172554;
+  border-color: #3b82f6;
+  color: #dbeafe;
+}
+.btn-project-new:hover { background: #1d4ed8; }
+.btn-project-open {
+  background: #1e293b;
+  border-color: #64748b;
+  color: #f1f5f9;
+}
+.btn-project-open:hover { background: #334155; }
+.btn-project-saveas {
+  background: #2e1065;
+  border-color: #a855f7;
+  color: #f3e8ff;
+}
+.btn-project-saveas:hover { background: #581c87; }
+
+.pm-modal-card {
+  width: min(840px, 95vw);
+  max-height: 88vh;
+  display: flex;
+  flex-direction: column;
+}
+.pm-tabs-bar {
+  display: flex;
+  gap: 4px;
+  padding: 8px 16px 0 16px;
+  background: #0b111e;
+  border-bottom: 1px solid #263450;
+}
+.pm-tab-btn {
+  padding: 7px 14px;
+  background: transparent;
+  border: 1px solid transparent;
+  border-bottom: none;
+  border-radius: 7px 7px 0 0;
+  color: #94a3b8;
+  font-size: 12px;
+  font-weight: 700;
+  cursor: pointer;
+}
+.pm-tab-btn:hover {
+  color: #e2e8f0;
+  background: rgba(51, 65, 85, 0.35);
+}
+.pm-tab-btn.active {
+  background: #111827;
+  border-color: #38bdf8;
+  color: #f8fafc;
+}
+.pm-pane {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+.pm-local-dropzone {
+  padding: 11px 14px;
+  border-radius: 8px;
+  border: 1.5px dashed #38bdf8;
+  background: rgba(14, 165, 233, 0.07);
+  transition: background 0.15s, border-color 0.15s;
+}
+.pm-local-dropzone.drag-over {
+  background: rgba(56, 189, 248, 0.2);
+  border-color: #7dd3fc;
+}
+.pm-project-list {
+  display: flex;
+  flex-direction: column;
+  gap: 7px;
+  max-height: 360px;
+  overflow-y: auto;
+  padding-right: 4px;
+}
+.pm-project-item {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 10px;
+  padding: 9px 12px;
+  border-radius: 8px;
+  background: #0b111e;
+  border: 1px solid #263450;
+}
+.pm-project-item.active {
+  border-color: #38bdf8;
+  background: rgba(14, 165, 233, 0.11);
+}
+.pm-src-badge {
+  display: inline-block;
+  padding: 2px 6px;
+  border-radius: 4px;
+  font-size: 10px;
+  font-weight: 800;
+}
+.pm-src-badge.project {
+  background: rgba(168, 85, 247, 0.22);
+  border: 1px solid #a855f7;
+  color: #e9d5ff;
+}
+.pm-src-badge.template {
+  background: rgba(56, 189, 248, 0.16);
+  border: 1px solid #38bdf8;
+  color: #bae6fd;
+}
+.pm-export-box {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 12px;
+  padding: 11px 14px;
+  border-radius: 8px;
+  background: rgba(21, 128, 61, 0.1);
+  border: 1px solid rgba(74, 222, 128, 0.45);
+  flex-wrap: wrap;
+}
+
+
 
 
 

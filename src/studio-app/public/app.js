@@ -456,10 +456,98 @@
     });
 
     document.getElementById('globalSaveBtn').addEventListener('click', saveAndHotReloadProject);
+    document.getElementById('btnProjectNew')?.addEventListener('click', () => openProjectManagerModal('create'));
+    document.getElementById('btnProjectOpen')?.addEventListener('click', () => openProjectManagerModal('open'));
+    document.getElementById('btnProjectSaveAs')?.addEventListener('click', () => openProjectManagerModal('saveas'));
+    document.getElementById('btnCloseProjectModal')?.addEventListener('click', closeProjectManagerModal);
+    document.getElementById('projectManagerModal')?.addEventListener('click', e => {
+      if (e.target.id === 'projectManagerModal') closeProjectManagerModal();
+    });
+    document.querySelectorAll('[data-pm-tab]').forEach(btn => {
+      btn.addEventListener('click', () => switchProjectManagerTab(btn.dataset.pmTab));
+    });
+    document.getElementById('btnRefreshProjectList')?.addEventListener('click', refreshProjectManagerDirectory);
+    document.getElementById('btnConfirmProjectCreate')?.addEventListener('click', createNewEquipmentProject);
+    document.getElementById('btnConfirmProjectSaveAs')?.addEventListener('click', saveCurrentProjectAs);
+    document.getElementById('btnDownloadCurrentProject')?.addEventListener('click', downloadCurrentProjectJson);
+
+    const createEqInput = document.getElementById('pmCreateEquipId');
+    const createSlugInput = document.getElementById('pmCreateSlug');
+    if (createEqInput && createSlugInput) {
+      createSlugInput.addEventListener('input', () => { createSlugInput.dataset.manual = '1'; });
+      createEqInput.addEventListener('input', () => {
+        if (!createSlugInput.dataset.manual) {
+          createSlugInput.value = toSafeProjectSlug(createEqInput.value);
+        }
+      });
+    }
+
+    const saveAsEqInput = document.getElementById('pmSaveAsEquipId');
+    const saveAsSlugInput = document.getElementById('pmSaveAsSlug');
+    if (saveAsEqInput && saveAsSlugInput) {
+      saveAsSlugInput.addEventListener('input', () => { saveAsSlugInput.dataset.manual = '1'; });
+      saveAsEqInput.addEventListener('input', () => {
+        if (!saveAsSlugInput.dataset.manual) {
+          saveAsSlugInput.value = toSafeProjectSlug(saveAsEqInput.value);
+        }
+      });
+    }
+
+    const fileInput = document.getElementById('pmLocalFileInput');
+    fileInput?.addEventListener('change', async e => {
+      const f = e.target.files?.[0];
+      if (f) await importLocalProjectFile(f);
+      e.target.value = '';
+    });
+
+    const dropzone = document.getElementById('pmLocalDropzone');
+    if (dropzone) {
+      dropzone.addEventListener('dragover', e => {
+        e.preventDefault();
+        dropzone.classList.add('drag-over');
+      });
+      dropzone.addEventListener('dragleave', () => dropzone.classList.remove('drag-over'));
+      dropzone.addEventListener('drop', async e => {
+        e.preventDefault();
+        dropzone.classList.remove('drag-over');
+        const f = e.dataTransfer?.files?.[0];
+        if (f) await importLocalProjectFile(f);
+      });
+    }
+
+    document.getElementById('pmProjectListContainer')?.addEventListener('click', async e => {
+      const openBtn = e.target.closest('[data-pm-open]');
+      if (openBtn) {
+        await openServerProjectEntry(openBtn.dataset.pmOpen);
+        return;
+      }
+      const expBtn = e.target.closest('[data-pm-export]');
+      if (expBtn) {
+        window.location.href = `/api/projects/export?projectKey=${encodeURIComponent(expBtn.dataset.pmExport)}`;
+        return;
+      }
+      const delBtn = e.target.closest('[data-pm-delete]');
+      if (delBtn) {
+        await deleteServerProjectEntry(delBtn.dataset.pmDelete);
+      }
+    });
+
     window.addEventListener('keydown', e => {
-      if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 's') {
+      const key = e.key.toLowerCase();
+      if ((e.ctrlKey || e.metaKey) && e.shiftKey && key === 's') {
+        e.preventDefault();
+        openProjectManagerModal('saveas');
+      } else if ((e.ctrlKey || e.metaKey) && key === 's') {
         e.preventDefault();
         saveAndHotReloadProject();
+      } else if ((e.ctrlKey || e.metaKey) && key === 'o') {
+        e.preventDefault();
+        openProjectManagerModal('open');
+      } else if (e.altKey && key === 'n') {
+        e.preventDefault();
+        openProjectManagerModal('create');
+      } else if (e.key === 'Escape') {
+        closeProjectManagerModal();
       }
     });
 
@@ -549,43 +637,325 @@
     window.addEventListener('pointerup', onSvgPointerUp);
   }
 
+  function toSafeProjectSlug(raw) {
+    return String(raw || '')
+      .trim()
+      .toLowerCase()
+      .replace(/[^a-z0-9_-]+/g, '-')
+      .replace(/-+/g, '-')
+      .replace(/^[-_]+|[-_]+$/g, '') || 'custom-equip-01';
+  }
+
+  function syncActiveProjectPathChip(source, slug) {
+    const chip = document.getElementById('activeProjectPathChip');
+    if (!chip || !slug) return;
+    const isUser = source === 'project';
+    chip.textContent = `${isUser ? 'projects' : 'templates'}/${slug}`;
+    chip.classList.toggle('user-proj', isUser);
+  }
+
   async function loadTemplates() {
     try {
       const resp = await fetch('/api/templates');
       const data = await resp.json();
       const sel = document.getElementById('templateSelect');
       if (!sel || !data.templates) return;
-      sel.innerHTML = data.templates
-        .map(t => `<option value="${escapeHtml(t.templateId)}" ${t.templateId === data.activeTemplateId ? 'selected' : ''}>[${escapeHtml(t.domain)}] ${escapeHtml(t.name)}</option>`)
-        .join('');
+
+      const userItems = data.templates.filter(t => t.source === 'project');
+      const tplItems = data.templates.filter(t => t.source !== 'project');
+
+      const renderOpt = t =>
+        `<option value="${escapeHtml(t.templateId)}" ${t.isActive || t.templateId === data.activeTemplateId ? 'selected' : ''}>[${escapeHtml(t.domain)}] ${escapeHtml(t.name)} (${escapeHtml(t.slug || t.templateId)})</option>`;
+
+      let html = '';
+      if (userItems.length > 0) {
+        html += `<optgroup label="📁 내 설비 프로젝트 (projects/)">${userItems.map(renderOpt).join('')}</optgroup>`;
+      }
+      if (tplItems.length > 0) {
+        html += `<optgroup label="📦 표준 레퍼런스 템플릿 (templates/)">${tplItems.map(renderOpt).join('')}</optgroup>`;
+      }
+      sel.innerHTML = html;
+
+      const activeEntry = data.templates.find(t => t.isActive || t.templateId === data.activeTemplateId);
+      if (activeEntry) {
+        syncActiveProjectPathChip(activeEntry.source || 'template', activeEntry.slug || activeEntry.templateId);
+      }
     } catch {
       // Ignore if template endpoint unavailable
     }
   }
 
+  async function reloadFullStudioWorkspaceAfterProjectSwitch(toastMsg) {
+    selectedUnitIndex = 0;
+    markDirty(false);
+    await loadTemplates();
+    await loadProject();
+    await loadSnapshots();
+    await loadVisionState();
+    await refreshCodegen();
+    const tbody = document.querySelector('#fatResultsTable tbody');
+    if (tbody) tbody.innerHTML = '';
+    const fatBox = document.getElementById('fatSummaryBox');
+    if (fatBox && project) {
+      fatBox.className = 'validation-box';
+      fatBox.innerHTML = `활성 설비 프로젝트가 <strong>${escapeHtml(project.equipment.name)}</strong> (<span class="mono">${escapeHtml(project.equipment.id)}</span>)로 로드되었습니다. [▶ 전체 FAT 시나리오 일괄 검증 실행]을 클릭하여 품질 인증을 수행하십시오.`;
+    }
+    if (toastMsg) showToast(toastMsg, true);
+  }
+
   async function switchTemplate(templateId) {
     if (!templateId) return;
-    if (isDirty && !confirm('저장하지 않은 변경사항이 있습니다. 템플릿을 전환하시겠습니까?')) {
+    if (isDirty && !confirm('저장하지 않은 변경사항이 있습니다. 프로젝트를 전환하시겠습니까?')) {
       await loadTemplates();
       return;
     }
     const res = await postJson('/api/templates/load', { templateId });
     if (res.accepted) {
-      selectedUnitIndex = 0;
-      await loadProject();
-      await loadSnapshots();
-      await loadVisionState();
-      await refreshCodegen();
-      const tbody = document.querySelector('#fatResultsTable tbody');
-      if (tbody) tbody.innerHTML = '';
-      const fatBox = document.getElementById('fatSummaryBox');
-      if (fatBox) {
-        fatBox.className = 'validation-box';
-        fatBox.innerHTML = `설비 템플릿이 <strong>${escapeHtml(project.equipment.name)}</strong>로 전환되었습니다. [▶ 전체 FAT 시나리오 일괄 검증 실행]을 클릭하여 품질 인증을 수행하십시오.`;
-      }
-      showToast(res.message, true);
+      await reloadFullStudioWorkspaceAfterProjectSwitch(res.message);
     } else {
-      alert(res.message || '템플릿 전환 실패');
+      alert(res.message || '프로젝트 전환 실패');
+      await loadTemplates();
+    }
+  }
+
+  function switchProjectManagerTab(tabName) {
+    document.querySelectorAll('[data-pm-tab]').forEach(btn => {
+      btn.classList.toggle('active', btn.dataset.pmTab === tabName);
+    });
+    document.getElementById('pmPaneOpen')?.classList.toggle('hidden', tabName !== 'open');
+    document.getElementById('pmPaneCreate')?.classList.toggle('hidden', tabName !== 'create');
+    document.getElementById('pmPaneSaveAs')?.classList.toggle('hidden', tabName !== 'saveas');
+  }
+
+  async function openProjectManagerModal(initialTab = 'open') {
+    const modal = document.getElementById('projectManagerModal');
+    if (!modal) return;
+    switchProjectManagerTab(initialTab);
+
+    if (project) {
+      const saveEq = document.getElementById('pmSaveAsEquipId');
+      const saveSlug = document.getElementById('pmSaveAsSlug');
+      const saveName = document.getElementById('pmSaveAsName');
+      const saveDomain = document.getElementById('pmSaveAsDomain');
+      if (saveEq) saveEq.value = `${project.equipment.id}_Copy`;
+      if (saveSlug) {
+        delete saveSlug.dataset.manual;
+        saveSlug.value = toSafeProjectSlug(`${project.equipment.id}-copy`);
+      }
+      if (saveName) saveName.value = `${project.equipment.name} (복제본)`;
+      if (saveDomain) saveDomain.value = project.equipment.domain || 'Semiconductor';
+    }
+
+    modal.classList.remove('hidden');
+    await refreshProjectManagerDirectory();
+  }
+
+  function closeProjectManagerModal() {
+    document.getElementById('projectManagerModal')?.classList.add('hidden');
+  }
+
+  async function refreshProjectManagerDirectory() {
+    try {
+      const resp = await fetch('/api/projects');
+      const data = await resp.json();
+      const entries = data.entries || [];
+
+      const activeLbl = document.getElementById('pmCurrentActiveLabel');
+      if (activeLbl) {
+        activeLbl.innerHTML = `현재 활성 경로: <strong class="mono" style="color:#38bdf8">${escapeHtml(data.relativePath || '')}</strong>${isDirty ? ' <span style="color:#fbbf24;">(● 미저장 편집 있음)</span>' : ''}`;
+      }
+      syncActiveProjectPathChip(data.activeSource, data.activeSlug);
+
+      // Populate Starter Mode dropdown for Create tab
+      const starterSel = document.getElementById('pmCreateStarterMode');
+      if (starterSel) {
+        const prevVal = starterSel.value || 'clean';
+        const cloneOpts = entries.map(e =>
+          `<option value="${escapeHtml(e.projectKey)}">${e.source === 'project' ? '📁 내 프로젝트 복제' : '📦 표준 템플릿 복제'}: [${escapeHtml(e.domain)}] ${escapeHtml(e.name)} (${escapeHtml(e.slug)})</option>`
+        ).join('');
+        starterSel.innerHTML = `
+          <option value="clean">✨ 빈 표준 설비 프로젝트 (Clean Starter — 기본 안전 인터락 · 2축 · 1실린더 · MainUnit 포함)</option>
+          <option value="current">📋 현재 화면 편집 버퍼 복제 (${escapeHtml(project?.equipment?.name || 'Current')})</option>
+          ${cloneOpts}
+        `;
+        if ([...starterSel.options].some(o => o.value === prevVal)) {
+          starterSel.value = prevVal;
+        }
+      }
+
+      // Render project & template cards
+      const listEl = document.getElementById('pmProjectListContainer');
+      if (!listEl) return;
+      if (entries.length === 0) {
+        listEl.innerHTML = '<div style="padding:14px;color:#94a3b8;text-align:center;">저장된 프로젝트가 없습니다.</div>';
+        return;
+      }
+
+      listEl.innerHTML = entries.map(e => {
+        const isUser = e.source === 'project';
+        const dtStr = e.lastModifiedUtc ? new Date(e.lastModifiedUtc).toLocaleString('ko-KR') : '-';
+        const kb = ((e.fileSizeBytes || 0) / 1024).toFixed(1);
+        return `
+          <div class="pm-project-item ${e.isActive ? 'active' : ''}">
+            <div style="min-width:0;flex:1;">
+              <div style="display:flex;align-items:center;gap:6px;flex-wrap:wrap;">
+                <span class="pm-src-badge ${isUser ? 'project' : 'template'}">${isUser ? '📁 내 프로젝트' : '📦 표준 템플릿'}</span>
+                <strong style="font-size:13px;color:#f8fafc;">${escapeHtml(e.name)}</strong>
+                <span class="mono" style="font-size:11px;color:#38bdf8;">${escapeHtml(e.equipmentId)}</span>
+                ${e.isActive ? '<span class="badge-ok mono" style="font-size:10px;padding:1px 6px;">현재 열림</span>' : ''}
+              </div>
+              <div class="mono" style="font-size:11px;color:#94a3b8;margin-top:3px;">
+                경로: ${isUser ? 'projects' : 'templates'}/${escapeHtml(e.slug)}/project.json · 도메인: ${escapeHtml(e.domain)} · 유닛 ${e.unitCount} · 축 ${e.axisCount} · I/O ${e.ioCount} · ${kb} KB · 수정 ${escapeHtml(dtStr)}
+              </div>
+            </div>
+            <div style="display:flex;gap:5px;flex-shrink:0;">
+              <button class="btn btn-sm ${e.isActive ? 'btn-reset' : 'btn-start'}" data-pm-open="${escapeHtml(e.projectKey)}">📂 열기</button>
+              <button class="btn btn-sm" data-pm-export="${escapeHtml(e.projectKey)}" title="PC로 JSON 파일 다운로드">⬇️ 내보내기</button>
+              ${isUser ? `<button class="btn btn-sm btn-danger-outline" data-pm-delete="${escapeHtml(e.slug)}" title="서버 워크스페이스에서 삭제">🗑️</button>` : ''}
+            </div>
+          </div>
+        `;
+      }).join('');
+    } catch (err) {
+      console.error('Failed to refresh project list', err);
+    }
+  }
+
+  async function openServerProjectEntry(projectKey) {
+    if (!projectKey) return;
+    if (isDirty && !confirm('현재 프로젝트에 저장하지 않은 변경사항이 있습니다. 저장하지 않고 다른 프로젝트를 여시겠습니까?')) {
+      return;
+    }
+    const res = await postJson('/api/projects/open', { projectKey });
+    if (res.accepted) {
+      closeProjectManagerModal();
+      await reloadFullStudioWorkspaceAfterProjectSwitch(res.message);
+    } else {
+      alert(res.message || '프로젝트 열기 실패');
+    }
+  }
+
+  async function createNewEquipmentProject() {
+    if (isDirty && !confirm('현재 프로젝트에 저장하지 않은 변경사항이 있습니다. 계속해서 새 프로젝트를 생성하시겠습니까?')) {
+      return;
+    }
+    const starterMode = document.getElementById('pmCreateStarterMode')?.value || 'clean';
+    const equipmentId = document.getElementById('pmCreateEquipId')?.value?.trim() || 'NewEquip_Cell01';
+    const slug = document.getElementById('pmCreateSlug')?.value?.trim() || toSafeProjectSlug(equipmentId);
+    const name = document.getElementById('pmCreateName')?.value?.trim() || '신규 자동화 설비 프로젝트';
+    const domain = document.getElementById('pmCreateDomain')?.value || 'Semiconductor';
+    const fastScanCycleMs = parseInt(document.getElementById('pmCreateFastMs')?.value || '2', 10);
+    const sequenceScanCycleMs = parseInt(document.getElementById('pmCreateSeqMs')?.value || '10', 10);
+    const overwrite = !!document.getElementById('pmCreateOverwrite')?.checked;
+
+    const res = await postJson('/api/projects/create', {
+      slug,
+      equipmentId,
+      name,
+      domain,
+      starterMode,
+      fastScanCycleMs,
+      sequenceScanCycleMs,
+      overwrite
+    });
+
+    if (res.accepted) {
+      closeProjectManagerModal();
+      await reloadFullStudioWorkspaceAfterProjectSwitch(res.message);
+    } else {
+      alert(res.message || '새 프로젝트 생성에 실패했습니다.');
+    }
+  }
+
+  async function saveCurrentProjectAs() {
+    if (!project) return;
+    const equipmentId = document.getElementById('pmSaveAsEquipId')?.value?.trim() || project.equipment.id;
+    const slug = document.getElementById('pmSaveAsSlug')?.value?.trim() || toSafeProjectSlug(equipmentId);
+    const name = document.getElementById('pmSaveAsName')?.value?.trim() || project.equipment.name;
+    const domain = document.getElementById('pmSaveAsDomain')?.value || project.equipment.domain;
+    const overwrite = !!document.getElementById('pmSaveAsOverwrite')?.checked;
+
+    const res = await postJson('/api/projects/save-as', {
+      slug,
+      equipmentId,
+      name,
+      domain,
+      overwrite,
+      project
+    });
+
+    if (res.accepted) {
+      closeProjectManagerModal();
+      await reloadFullStudioWorkspaceAfterProjectSwitch(res.message);
+    } else {
+      alert(res.message || '다른 이름으로 저장 실패');
+    }
+  }
+
+  function downloadCurrentProjectJson() {
+    if (!project) return;
+    const json = JSON.stringify(project, null, 2);
+    const blob = new Blob([json], { type: 'application/json;charset=utf-8' });
+    const url = URL.createObjectURL(blob);
+    const safeId = (project.equipment?.id || 'EquipmentProject').replace(/[^a-zA-Z0-9_-]/g, '_');
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = `${safeId}.fbproj.json`;
+    document.body.appendChild(a);
+    a.click();
+    a.remove();
+    URL.revokeObjectURL(url);
+    showToast(`로컬 PC 파일 다운로드 완료: ${safeId}.fbproj.json`, true);
+  }
+
+  async function importLocalProjectFile(file) {
+    if (!file) return;
+    if (isDirty && !confirm('현재 프로젝트에 저장하지 않은 변경사항이 있습니다. 선택한 로컬 파일을 열어 덮어쓰시겠습니까?')) {
+      return;
+    }
+    try {
+      const text = await file.text();
+      const parsed = JSON.parse(text);
+      if (!parsed || !parsed.equipment || !Array.isArray(parsed.units)) {
+        alert('유효한 FactoryBuilder 설비 프로젝트 JSON 형식이 아닙니다 (equipment 및 units 필드 필요).');
+        return;
+      }
+      const baseSlug = toSafeProjectSlug(file.name.replace(/\.fbproj\.json$/i, '').replace(/\.json$/i, '') || parsed.equipment.id);
+      const res = await postJson('/api/projects/import', {
+        slug: baseSlug,
+        overwrite: false,
+        project: parsed
+      });
+      if (res.accepted) {
+        closeProjectManagerModal();
+        await reloadFullStudioWorkspaceAfterProjectSwitch(res.message);
+      } else {
+        alert(res.message || '로컬 프로젝트 파일 가져오기 실패');
+      }
+    } catch (err) {
+      alert(`JSON 파일 파싱 오류: ${err.message || err}`);
+    }
+  }
+
+  async function deleteServerProjectEntry(slug) {
+    if (!slug) return;
+    if (!confirm(`사용자 프로젝트 'projects/${slug}'를 영구 삭제하시겠습니까?\n(표준 템플릿은 보호되며 삭제되지 않습니다.)`)) {
+      return;
+    }
+    const headers = { 'X-FB-Role': studioRole };
+    if (studioToken) headers['X-FB-Token'] = studioToken;
+    const resp = await fetch(`/api/projects/${encodeURIComponent(slug)}`, { method: 'DELETE', headers });
+    const data = await resp.json();
+    if (resp.ok && data.accepted) {
+      showToast(data.message, true);
+      if (data.project) {
+        await reloadFullStudioWorkspaceAfterProjectSwitch();
+      } else {
+        await loadTemplates();
+      }
+      await refreshProjectManagerDirectory();
+    } else {
+      alert(data.message || '프로젝트 삭제 실패');
     }
   }
 
@@ -652,6 +1022,7 @@
     if (resp.ok && data.accepted) {
       markDirty(false);
       showToast(data.message, true);
+      await loadTemplates();
       await refreshCodegen();
     } else {
       alert(data.message || '정적 검증 오류로 저장이 거부되었습니다.');

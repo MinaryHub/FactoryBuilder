@@ -1450,7 +1450,94 @@ var batteryProject = EquipmentProject.LoadFromFile(batteryPath);
     passed++;
 }
 
-Console.WriteLine($"\nALL {passed}/56 FACTORYBUILDER v1.9 VERIFICATION TESTS PASSED SUCCESSFULLY.");
+// Test 57: ProjectWorkspaceManager Clean Starter Project — Static Validation, C# Codegen & Closed-Loop Cycle Execution
+{
+    var starter = ProjectWorkspaceManager.BuildCleanStarterProject("WaferSorter_01", "고속 웨이퍼 소터 #01", "Semiconductor", 2, 10);
+    var report = ProjectValidatorAndCodegen.ValidateAndGenerate(starter);
+    Assert(report.IsValid && report.Issues.Count == 0 && report.GeneratedFiles.Count >= 3,
+        $"Clean starter project must pass static validation with 0 issues; got {report.Issues.Count} issues.");
+
+    using var bus = NativeRustProcessImageBus.CreatePreferred();
+    using var ctrl = new EquipmentController(starter, bus);
+    Assert(ctrl.SendPackMlCommand(PackMlCommand.Reset).Accepted, "Clean starter RESET must succeed.");
+    Assert(ctrl.SendPackMlCommand(PackMlCommand.Start).Accepted, "Clean starter START must succeed.");
+    for (var step = 0; step < 320 && ctrl.ProductionCount < 1; step++)
+    {
+        ctrl.StepCycle(10.0);
+    }
+    Assert(ctrl.ProductionCount >= 1 && ctrl.Context.Alarms.ActiveAlarms.Count == 0,
+        $"Clean starter project must complete >= 1 production cycle cleanly; count={ctrl.ProductionCount}");
+    Console.WriteLine("[PASS] Test 57: Clean Starter Project Static Validation (0 issues) & Closed-Loop Production Cycle verified.");
+    passed++;
+}
+
+// Test 58: ProjectWorkspaceManager Create, Save, ListAll, Open & Path-Traversal Slug Sanitization
+{
+    var tempWsRoot = Path.Combine(Path.GetTempPath(), $"fb_proj_ws_{Guid.NewGuid():N}");
+    try
+    {
+        var templatesDir = Path.Combine(repoRoot, "templates");
+        var ws = new ProjectWorkspaceManager(tempWsRoot, templatesDir);
+
+        Assert(ProjectWorkspaceManager.SanitizeSlug("../../etc/passwd") == "etc-passwd",
+            "SanitizeSlug must strip path traversal tokens.");
+        Assert(ProjectWorkspaceManager.SanitizeEquipmentId("99-Bad Name!") == "EQ_99_Bad_Name",
+            "SanitizeEquipmentId must produce valid C# identifier.");
+
+        var created = ProjectWorkspaceManager.BuildCleanStarterProject("Cell_Alpha", "알파 공정 설비", "Display");
+        var savePath = ws.GetUserProjectFilePath("cell-alpha");
+        created.SaveToFile(savePath);
+
+        var all = ws.ListAll("project:cell-alpha");
+        Assert(all.Any(e => e.ProjectKey == "project:cell-alpha" && e.IsActive && e.Domain == "Display")
+               && all.Any(e => e.ProjectKey == "template:semi-pick-and-place"),
+            "ListAll must enumerate both user projects and built-in reference templates.");
+
+        Assert(ws.TryResolvePath("project:cell-alpha", out var src, out var slug, out var resolvedPath)
+               && src == "project" && slug == "cell-alpha" && File.Exists(resolvedPath),
+            "TryResolvePath must resolve saved user project.");
+        var reopened = EquipmentProject.LoadFromFile(resolvedPath);
+        Assert(reopened.Equipment.Id == "Cell_Alpha" && reopened.Units.Count == 1,
+            "Reopened project must match saved metadata and units.");
+
+        Console.WriteLine("[PASS] Test 58: ProjectWorkspaceManager Create, Save, ListAll, Open & Slug Security verified.");
+        passed++;
+    }
+    finally
+    {
+        if (Directory.Exists(tempWsRoot)) Directory.Delete(tempWsRoot, recursive: true);
+    }
+}
+
+// Test 59: ProjectWorkspaceManager Save-As (CloneProject), Hot-Reload & DeleteUserProject Lifecycle
+{
+    var tempWsRoot = Path.Combine(Path.GetTempPath(), $"fb_proj_clone_{Guid.NewGuid():N}");
+    try
+    {
+        var ws = new ProjectWorkspaceManager(tempWsRoot, Path.Combine(repoRoot, "templates"));
+        var cloned = ProjectWorkspaceManager.CloneProject(project, "DieBonder_Cell02", "다이본더 2호기 파생 프로젝트", "Semiconductor");
+        var clonePath = ws.GetUserProjectFilePath("diebonder-cell02");
+        cloned.SaveToFile(clonePath);
+
+        using var bus = NativeRustProcessImageBus.CreatePreferred();
+        using var ctrl = new EquipmentController(project, bus);
+        var loadedClone = EquipmentProject.LoadFromFile(clonePath);
+        ctrl.ReloadProject(loadedClone);
+        Assert(ctrl.Context.Project.Equipment.Id == "DieBonder_Cell02" && ctrl.Units.Count == project.Units.Count,
+            "EquipmentController.ReloadProject must hot-reload cloned Save-As project.");
+
+        Assert(ws.DeleteUserProject("diebonder-cell02", out _) && !ws.UserProjectExists("diebonder-cell02"),
+            "DeleteUserProject must remove user project directory cleanly.");
+        Console.WriteLine("[PASS] Test 59: Project Save-As Clone, Runtime Hot-Reload & Safe Deletion verified.");
+        passed++;
+    }
+    finally
+    {
+        if (Directory.Exists(tempWsRoot)) Directory.Delete(tempWsRoot, recursive: true);
+    }
+}
+
+Console.WriteLine($"\nALL {passed}/59 FACTORYBUILDER v1.9 VERIFICATION TESTS PASSED SUCCESSFULLY.");
 
 static string? FindRepoRoot(string startDir)
 {

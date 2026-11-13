@@ -27,6 +27,8 @@ TestResults/
 src/bangdb/bin/
 src/bangdb/dist/
 data/
+projects/*
+!projects/.gitkeep
 
 # OS
 .DS_Store

@@ -98,9 +98,65 @@
       selector: '#globalSaveBtn',
       key: 'save-reload',
       badge: '설계 반영 (Ctrl+S)',
-      title: '💾 정적 검증 저장 & 핫리로드',
-      desc: '수정한 순서도·모터 위치·안전 규칙에 오타나 위험한 오류가 없는지 먼저 자동 검사한 뒤, 설비를 끄지 않고 즉시 적용합니다.',
-      tip: '단축키 Ctrl + S 를 눌러도 동일하게 작동합니다.'
+      title: '💾 현재 프로젝트 저장 & 런타임 핫리로드',
+      desc: '수정한 순서도·유닛 간 핸드셰이크·모터 티칭·래더 안전 규칙에 오류가 없는지 정적 검증한 뒤, 현재 활성 파일(projects/ 또는 templates/)에 저장하고 설비를 끄지 않고 즉시 적용합니다.',
+      tip: '단축키 Ctrl + S 를 눌러도 언제든 즉시 저장됩니다.'
+    },
+    {
+      selector: '#btnProjectNew',
+      key: 'proj-new',
+      badge: '프로젝트 생성 (Alt+N)',
+      title: '📄 새 설비 프로젝트 생성',
+      desc: '빈 표준 설비 프로젝트(안전 인터락·기본 2축·실린더·기본 시퀀스 자동 구성)로 새로 시작하거나, 기존 장비 템플릿을 복제하여 독립된 새 프로젝트(projects/<폴더명>/project.json)를 만듭니다.',
+      tip: '원본 템플릿을 훼손하지 않고 나만의 신규 장비 제어 로직을 설계할 때 가장 먼저 클릭하세요! (단축키 Alt + N)'
+    },
+    {
+      selector: '#btnProjectOpen',
+      key: 'proj-open',
+      badge: '프로젝트 열기 (Ctrl+O)',
+      title: '📂 프로젝트 열기 · 로컬 파일 가져오기',
+      desc: '서버 워크스페이스(projects/)에 저장해 둔 내 프로젝트나 표준 템플릿을 목록에서 골라 열거나, 내 PC에 백업해 둔 .fbproj.json 파일을 드래그 앤 드롭으로 불러옵니다.',
+      tip: '단축키 Ctrl + O 로 언제든 프로젝트 매니저 창을 열 수 있습니다.'
+    },
+    {
+      selector: '#btnProjectSaveAs',
+      key: 'proj-saveas',
+      badge: '복제 저장 (Ctrl+Shift+S)',
+      title: '📑 다른 이름으로 저장 · PC 파일 내보내기',
+      desc: '현재 화면에서 편집 중인 설비 모델 전체를 새로운 설비 ID와 폴더명으로 복제 저장하거나, 내 PC 다운로드 폴더에 .fbproj.json 파일로 내보냅니다.',
+      tip: '1호기 설정을 바탕으로 2호기·3호기 파생 프로젝트를 만들거나 USB로 백업할 때 매우 편리합니다.'
+    },
+    {
+      selector: '#activeProjectPathChip',
+      key: 'active-proj-chip',
+      badge: '현재 열린 파일 경로',
+      title: '📍 현재 편집 중인 프로젝트 저장소 위치',
+      desc: '보라색(projects/...)은 사용자가 직접 생성·저장한 독립 프로젝트이고, 하늘색(templates/...)은 기본 제공 레퍼런스 템플릿입니다.',
+      tip: 'Ctrl + S 를 누르면 여기에 적힌 경로의 project.json 파일이 즉시 업데이트됩니다.'
+    },
+    {
+      selector: '#pmLocalDropzone',
+      key: 'pm-dropzone',
+      badge: 'PC 파일 불러오기',
+      title: '💻 로컬 PC 프로젝트 파일(.fbproj.json) 가져오기',
+      desc: '다른 PC에서 작업했거나 백업해 둔 프로젝트 JSON 파일을 이 점선 영역에 마우스로 끌어다 놓으면 자동으로 문법·인터락 검증 후 설비에 로드됩니다.',
+      tip: '우측 [내 PC 파일 선택...] 버튼을 클릭해 탐색기에서 파일을 골라도 됩니다.'
+    },
+    {
+      selector: '#btnDownloadCurrentProject, [data-pm-export]',
+      key: 'pm-export-btn',
+      badge: '외부 백업용 파일',
+      title: '⬇️ 설비 프로젝트 JSON 파일 PC 다운로드',
+      desc: '설비의 모든 축 좌표, I/O 배선, 유닛 순서도, C# 스크립트, 레시피를 단일 .fbproj.json 파일로 내 PC에 저장합니다.',
+      tip: 'Git 버전 관리에 넣거나 현장 다른 장비 제어 PC로 그대로 옮겨 열 수 있습니다.'
+    },
+    {
+      selector: '#projectManagerModal .pm-modal-card',
+      key: 'pm-modal',
+      badge: '프로젝트 통합 관리',
+      title: '🗂️ 설비 프로젝트 파일 매니저',
+      desc: '신규 설비 프로젝트 생성, 서버 저장 프로젝트 열기/삭제, 다른 이름으로 파생 저장, 로컬 PC JSON 파일 내보내기/가져오기를 한곳에서 수행합니다.',
+      tip: '상단 탭을 눌러 [열기], [새 프로젝트 생성], [다른 이름으로 저장] 화면을 전환하세요.'
     },
     {
       selector: '#studioRoleSelect, #hmiRoleBtn, #hmiRoleBadge',

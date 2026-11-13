@@ -11,7 +11,10 @@
     <div class="brand-block">
       <div class="brand-logo">FB</div>
       <div>
-        <div class="brand-title">FactoryBuilder Studio <span class="version-tag">v1.4.0 Fab Mass-Prod</span></div>
+        <div class="brand-title">
+          FactoryBuilder Studio <span class="version-tag">v1.9.0</span>
+          <span class="active-project-chip mono" id="activeProjectPathChip">templates/semi-pick-and-place</span>
+        </div>
         <div class="brand-sub" id="equipTitle">Loading Equipment Project...</div>
       </div>
     </div>
@@ -36,7 +39,13 @@
     </div>
 
     <div class="packml-controls">
-      <select id="templateSelect" class="recipe-select" title="설비 도메인 템플릿 전환"></select>
+      <div class="project-file-bar" id="projectFileBar">
+        <button class="btn btn-sm btn-project-new" id="btnProjectNew" title="새 설비 프로젝트 생성 (Alt+N)">📄 새 프로젝트</button>
+        <button class="btn btn-sm btn-project-open" id="btnProjectOpen" title="저장된 프로젝트 또는 로컬 JSON 파일 열기 (Ctrl+O)">📂 열기</button>
+        <button class="btn btn-sm btn-save" id="globalSaveBtn" title="정적 검증 후 현재 프로젝트 저장 및 핫리로드 (Ctrl+S)">💾 저장</button>
+        <button class="btn btn-sm btn-project-saveas" id="btnProjectSaveAs" title="다른 이름으로 저장 또는 PC 파일(.fbproj.json) 내보내기 (Ctrl+Shift+S)">📑 다른 이름 저장</button>
+      </div>
+      <select id="templateSelect" class="recipe-select" title="활성 프로젝트 / 설비 도메인 템플릿 빠른 전환"></select>
       <select id="recipeSelect" class="recipe-select" title="Active Process Recipe"></select>
       <button class="btn btn-reset" data-packml="Reset">RESET</button>
       <button class="btn btn-start" data-packml="Start">START</button>
@@ -45,7 +54,6 @@
       <button class="btn btn-stop" data-packml="Stop">STOP</button>
       <button class="btn btn-abort" data-packml="Abort">EMO</button>
       <button class="btn btn-clear" data-packml="Clear">CLEAR</button>
-      <button class="btn btn-save" id="globalSaveBtn" title="정적 검증 후 project.json 저장 및 핫리로드 (Ctrl+S)">저장 &amp; 핫리로드</button>
       <select id="studioRoleSelect" class="recipe-select" title="활성 보안 권한 등급 (RBAC)">
         <option value="Engineer" selected>🔓 Engineer</option>
         <option value="Operator">🔒 Operator (잠금)</option>
@@ -1073,6 +1081,157 @@
       <div class="fb-modal-foot">
         <button class="btn" id="btnCloseInterUnitModal">취소</button>
         <button class="btn btn-save" id="btnConfirmInterUnitLink">⚡ 핸드셰이크 연결 생성</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- Project Lifecycle Manager Modal: Create / Open / Import / Save As / Export -->
+  <div id="projectManagerModal" class="fb-modal-backdrop hidden">
+    <div class="fb-modal-card pm-modal-card" role="dialog" aria-modal="true" aria-labelledby="pmModalTitle">
+      <div class="fb-modal-head">
+        <div>
+          <strong id="pmModalTitle">🗂️ 설비 프로젝트 파일 매니저 (생성 · 열기 · 다른 이름 저장 · PC 내보내기)</strong>
+          <div class="subtext" id="pmCurrentActiveLabel">현재 활성 프로젝트: 로딩 중...</div>
+        </div>
+        <button class="btn btn-sm" id="btnCloseProjectModal">✕ 닫기</button>
+      </div>
+
+      <div class="pm-tabs-bar">
+        <button class="pm-tab-btn active" data-pm-tab="open">📂 프로젝트 열기 · 로컬 파일 가져오기</button>
+        <button class="pm-tab-btn" data-pm-tab="create">📄 새 프로젝트 생성</button>
+        <button class="pm-tab-btn" data-pm-tab="saveas">📑 다른 이름으로 저장 · PC 내보내기</button>
+      </div>
+
+      <div class="fb-modal-body">
+        <!-- Pane 1: Open Server Project / Template OR Import Local JSON -->
+        <div id="pmPaneOpen" class="pm-pane">
+          <div class="pm-local-dropzone" id="pmLocalDropzone">
+            <div style="display:flex;justify-content:space-between;align-items:center;gap:10px;flex-wrap:wrap;">
+              <div>
+                <strong style="color:#bae6fd;font-size:12.5px;">💻 내 PC의 프로젝트 파일 열기 (<code>.fbproj.json</code> / <code>.json</code>)</strong>
+                <div style="font-size:11px;color:#94a3b8;margin-top:2px;">여기로 프로젝트 JSON 파일을 드래그 앤 드롭하거나 우측 [파일 선택] 버튼으로 불러오면 정적 검증 후 즉시 실행됩니다.</div>
+              </div>
+              <label class="btn btn-sm btn-reset" style="cursor:pointer;margin:0;">
+                📁 내 PC 파일 선택...
+                <input type="file" id="pmLocalFileInput" accept=".json,.fbproj.json,application/json" style="display:none;" />
+              </label>
+            </div>
+          </div>
+
+          <div style="display:flex;justify-content:space-between;align-items:center;margin-top:4px;">
+            <span class="iu-field-lbl" style="margin:0;">서버 워크스페이스 프로젝트 (<code>projects/</code>) 및 표준 레퍼런스 템플릿 (<code>templates/</code>)</span>
+            <button class="btn btn-xs" id="btnRefreshProjectList">🔄 목록 새로고침</button>
+          </div>
+
+          <div id="pmProjectListContainer" class="pm-project-list"></div>
+        </div>
+
+        <!-- Pane 2: Create New Equipment Project -->
+        <div id="pmPaneCreate" class="pm-pane hidden">
+          <div class="iu-signal-config">
+            <label class="iu-field-lbl">초기 스캐폴딩(기반 구성) 선택</label>
+            <select id="pmCreateStarterMode" class="inline-input mono" style="margin-bottom:8px;"></select>
+
+            <div style="display:grid;grid-template-columns:1fr 1fr;gap:10px;">
+              <div>
+                <label class="iu-field-lbl">설비 고유 ID (C# 클래스/네임스페이스 식별자)</label>
+                <input id="pmCreateEquipId" type="text" class="inline-input mono" value="WaferHandler_Cell01" placeholder="예: WaferHandler_Cell01" />
+              </div>
+              <div>
+                <label class="iu-field-lbl">저장 폴더 슬러그 (<code>projects/&lt;폴더명&gt;/project.json</code>)</label>
+                <input id="pmCreateSlug" type="text" class="inline-input mono" value="waferhandler-cell01" placeholder="예: waferhandler-cell01" />
+              </div>
+            </div>
+
+            <div style="display:grid;grid-template-columns:1.4fr 1fr;gap:10px;margin-top:8px;">
+              <div>
+                <label class="iu-field-lbl">설비 프로젝트 표시 명칭</label>
+                <input id="pmCreateName" type="text" class="inline-input" value="신규 자동화 설비 프로젝트 #01" placeholder="예: 300mm 웨이퍼 고속 소터 #01" />
+              </div>
+              <div>
+                <label class="iu-field-lbl">산업 도메인</label>
+                <select id="pmCreateDomain" class="inline-input mono">
+                  <option value="Semiconductor" selected>Semiconductor (반도체)</option>
+                  <option value="SecondaryBattery">SecondaryBattery (2차전지)</option>
+                  <option value="Display">Display (디스플레이)</option>
+                  <option value="Automotive">Automotive (전장·모빌리티)</option>
+                  <option value="GeneralAutomation">GeneralAutomation (일반 산업자동화)</option>
+                </select>
+              </div>
+            </div>
+
+            <div style="display:grid;grid-template-columns:1fr 1fr 1fr;gap:10px;margin-top:8px;align-items:end;">
+              <div>
+                <label class="iu-field-lbl">L1 고속 모션·인터락 스캔 주기 (ms)</label>
+                <input id="pmCreateFastMs" type="number" min="1" max="50" value="2" class="inline-input mono" />
+              </div>
+              <div>
+                <label class="iu-field-lbl">L2 시퀀스 FSM 스캔 주기 (ms)</label>
+                <input id="pmCreateSeqMs" type="number" min="2" max="200" value="10" class="inline-input mono" />
+              </div>
+              <label style="display:flex;align-items:center;gap:6px;font-size:12px;color:#cbd5e1;padding-bottom:6px;cursor:pointer;">
+                <input id="pmCreateOverwrite" type="checkbox" />
+                <span>동일 폴더 존재 시 덮어쓰기</span>
+              </label>
+            </div>
+          </div>
+
+          <div style="display:flex;justify-content:flex-end;gap:8px;margin-top:4px;">
+            <button class="btn btn-save" id="btnConfirmProjectCreate">✨ 새 프로젝트 생성 및 즉시 열기</button>
+          </div>
+        </div>
+
+        <!-- Pane 3: Save As & Local Export -->
+        <div id="pmPaneSaveAs" class="pm-pane hidden">
+          <div class="iu-signal-config">
+            <div style="font-size:12px;color:#cbd5e1;margin-bottom:8px;">
+              현재 Studio 화면에서 편집 중인 모든 상태 노드·유닛 간 핸드셰이크·I/O·서보 티칭·래더 인터락을 <strong>새로운 독립 프로젝트 폴더</strong>로 복제 저장합니다.
+            </div>
+            <div style="display:grid;grid-template-columns:1fr 1fr;gap:10px;">
+              <div>
+                <label class="iu-field-lbl">새 설비 고유 ID</label>
+                <input id="pmSaveAsEquipId" type="text" class="inline-input mono" placeholder="예: DieBonder_Cell02" />
+              </div>
+              <div>
+                <label class="iu-field-lbl">새 저장 폴더 슬러그 (<code>projects/&lt;폴더명&gt;/project.json</code>)</label>
+                <input id="pmSaveAsSlug" type="text" class="inline-input mono" placeholder="예: diebonder-cell02" />
+              </div>
+            </div>
+
+            <div style="display:grid;grid-template-columns:1.4fr 1fr;gap:10px;margin-top:8px;">
+              <div>
+                <label class="iu-field-lbl">새 프로젝트 표시 명칭</label>
+                <input id="pmSaveAsName" type="text" class="inline-input" placeholder="예: 다이본더 2호기 양산 커스텀" />
+              </div>
+              <div>
+                <label class="iu-field-lbl">산업 도메인</label>
+                <select id="pmSaveAsDomain" class="inline-input mono">
+                  <option value="Semiconductor">Semiconductor (반도체)</option>
+                  <option value="SecondaryBattery">SecondaryBattery (2차전지)</option>
+                  <option value="Display">Display (디스플레이)</option>
+                  <option value="Automotive">Automotive (전장·모빌리티)</option>
+                  <option value="GeneralAutomation">GeneralAutomation (일반 산업자동화)</option>
+                </select>
+              </div>
+            </div>
+
+            <div style="display:flex;justify-content:space-between;align-items:center;margin-top:10px;flex-wrap:wrap;gap:8px;">
+              <label style="display:flex;align-items:center;gap:6px;font-size:12px;color:#cbd5e1;cursor:pointer;">
+                <input id="pmSaveAsOverwrite" type="checkbox" />
+                <span>동일 폴더 존재 시 덮어쓰기</span>
+              </label>
+              <button class="btn btn-save" id="btnConfirmProjectSaveAs">📑 서버 워크스페이스에 다른 이름으로 저장</button>
+            </div>
+          </div>
+
+          <div class="pm-export-box">
+            <div>
+              <strong style="color:#86efac;font-size:12.5px;">⬇️ 내 PC 로컬 파일로 내보내기 (<code>.fbproj.json</code>)</strong>
+              <div style="font-size:11px;color:#94a3b8;margin-top:2px;">현재 편집 중인 설비 프로젝트 전체 JSON 모델을 내 PC 다운로드 폴더로 즉시 저장하여 백업하거나 다른 장비 PC로 전달할 수 있습니다.</div>
+            </div>
+            <button class="btn btn-start" id="btnDownloadCurrentProject">⬇️ PC 파일(.fbproj.json) 다운로드</button>
+          </div>
+        </div>
       </div>
     </div>
   </div>

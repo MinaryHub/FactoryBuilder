@@ -30,7 +30,11 @@ app.UseWebSockets();
 
 var repoRoot = FindRepoRoot(AppContext.BaseDirectory) ?? Directory.GetCurrentDirectory();
 var templatesRoot = Path.Combine(repoRoot, "templates");
+var projectsRoot = Path.Combine(repoRoot, "projects");
+var projectWorkspace = new ProjectWorkspaceManager(projectsRoot, templatesRoot);
 var activeTemplateId = "semi-pick-and-place";
+var activeProjectSource = "template";
+var activeProjectKey = $"template:{activeTemplateId}";
 var currentProjectPath = Path.Combine(templatesRoot, activeTemplateId, "project.json");
 var auditDataDir = Path.Combine(repoRoot, "data");
 var studioStaticDir = Path.Combine(repoRoot, "src", "studio-app", "public");
@@ -96,6 +100,8 @@ object BuildTelemetrySnapshot()
     {
         timestampUtc = DateTime.UtcNow,
         activeTemplateId,
+        activeProjectKey,
+        activeProjectSource,
         halBackend = ctx.Bus.BackendName,
         scanCount = ctx.Bus.ScanCount,
         estopLatched = ctx.Bus.IsEStopLatched,
@@ -190,34 +196,27 @@ object BuildTelemetrySnapshot()
 
 app.MapGet("/api/templates", () =>
 {
-    var list = new List<object>();
-    if (Directory.Exists(templatesRoot))
+    var entries = projectWorkspace.ListAll(activeProjectKey);
+    var list = entries.Select(e => new
     {
-        foreach (var dir in Directory.GetDirectories(templatesRoot).OrderBy(d => d))
-        {
-            var candidate = Path.Combine(dir, "project.json");
-            if (!File.Exists(candidate)) continue;
-            try
-            {
-                var p = EquipmentProject.LoadFromFile(candidate);
-                var tplId = Path.GetFileName(dir);
-                list.Add(new
-                {
-                    templateId = tplId,
-                    equipmentId = p.Equipment.Id,
-                    name = p.Equipment.Name,
-                    domain = p.Equipment.Domain,
-                    unitCount = p.Units.Count,
-                    isActive = string.Equals(tplId, activeTemplateId, StringComparison.OrdinalIgnoreCase)
-                });
-            }
-            catch
-            {
-                // Ignore malformed custom template folders
-            }
-        }
-    }
-    return Results.Json(new { activeTemplateId, templates = list }, EquipmentProject.JsonOptions);
+        templateId = e.Source == "template" ? e.Slug : e.ProjectKey,
+        projectKey = e.ProjectKey,
+        slug = e.Slug,
+        source = e.Source,
+        equipmentId = e.EquipmentId,
+        name = e.Name,
+        domain = e.Domain,
+        unitCount = e.UnitCount,
+        isActive = e.IsActive
+    }).ToList();
+
+    return Results.Json(new
+    {
+        activeTemplateId = activeProjectSource == "template" ? activeTemplateId : activeProjectKey,
+        activeProjectKey,
+        activeProjectSource,
+        templates = list
+    }, EquipmentProject.JsonOptions);
 });
 
 app.MapPost("/api/auth/login", (AuthLoginDto dto) =>
@@ -240,6 +239,28 @@ app.MapPost("/api/auth/login", (AuthLoginDto dto) =>
     return Results.Json(new { accepted = false, message = msg }, EquipmentProject.JsonOptions, statusCode: 401);
 });
 
+IResult ActivateAndReloadProject(EquipmentProject loaded, string source, string slug, string targetPath, string auditAction, string successMessage)
+{
+    activeProjectSource = source;
+    activeTemplateId = slug;
+    activeProjectKey = $"{source}:{slug}";
+    currentProjectPath = targetPath;
+    latestFatReport = null;
+    EnsureBaselineSnapshot(loaded);
+    controller.ReloadProject(loaded);
+    controller.AuditStore.Append(auditAction, loaded.Equipment.Id, $"{successMessage} ({activeProjectKey})");
+    return Results.Json(new
+    {
+        accepted = true,
+        templateId = activeTemplateId,
+        projectKey = activeProjectKey,
+        source = activeProjectSource,
+        slug = activeTemplateId,
+        message = successMessage,
+        project = loaded
+    }, EquipmentProject.JsonOptions);
+}
+
 app.MapPost("/api/templates/load", (HttpRequest req, TemplateLoadDto dto) =>
 {
     if (CheckRoleGuard(req, UserRole.Engineer, "TemplateLoad") is { } denied) return denied;
@@ -247,33 +268,214 @@ app.MapPost("/api/templates/load", (HttpRequest req, TemplateLoadDto dto) =>
     {
         return Results.BadRequest(new { accepted = false, message = "TemplateId is required." });
     }
-    var safeName = Path.GetFileName(dto.TemplateId.Trim());
-    var targetPath = Path.Combine(templatesRoot, safeName, "project.json");
-    if (!File.Exists(targetPath))
+    if (!projectWorkspace.TryResolvePath(dto.TemplateId, out var source, out var slug, out var targetPath))
     {
-        return Results.NotFound(new { accepted = false, message = $"Template '{safeName}' not found." });
+        return Results.NotFound(new { accepted = false, message = $"프로젝트 또는 템플릿 '{dto.TemplateId}'을(를) 찾을 수 없습니다." });
     }
 
     var loaded = EquipmentProject.LoadFromFile(targetPath);
     var validation = ProjectValidatorAndCodegen.ValidateAndGenerate(loaded);
     if (!validation.IsValid)
     {
-        return Results.BadRequest(new { accepted = false, message = "Selected template failed static validation.", report = validation });
+        return Results.BadRequest(new { accepted = false, message = "선택한 프로젝트가 정적 검증에 실패했습니다.", report = validation });
     }
 
-    activeTemplateId = safeName;
-    currentProjectPath = targetPath;
-    latestFatReport = null;
-    EnsureBaselineSnapshot(loaded);
-    controller.ReloadProject(loaded);
-    controller.AuditStore.Append("TemplateLoaded", loaded.Equipment.Id, $"Switched active domain template to '{safeName}' ({loaded.Equipment.Domain}).");
+    var label = source == "project" ? "사용자 프로젝트 열기 완료" : "도메인 템플릿 전환 완료";
+    return ActivateAndReloadProject(loaded, source, slug, targetPath, "ProjectOpened", $"{label}: {loaded.Equipment.Name}");
+});
+
+app.MapGet("/api/projects", () =>
+{
+    var entries = projectWorkspace.ListAll(activeProjectKey);
     return Results.Json(new
     {
-        accepted = true,
-        templateId = activeTemplateId,
-        message = $"도메인 템플릿 전환 완료: {loaded.Equipment.Name}",
-        project = loaded
+        activeKey = activeProjectKey,
+        activeSource = activeProjectSource,
+        activeSlug = activeTemplateId,
+        relativePath = $"{(activeProjectSource == "project" ? "projects" : "templates")}/{activeTemplateId}/project.json",
+        entries
     }, EquipmentProject.JsonOptions);
+});
+
+app.MapPost("/api/projects/open", (HttpRequest req, ProjectOpenDto dto) =>
+{
+    if (CheckRoleGuard(req, UserRole.Engineer, "OpenProject") is { } denied) return denied;
+    if (string.IsNullOrWhiteSpace(dto.ProjectKey))
+    {
+        return Results.BadRequest(new { accepted = false, message = "열어볼 프로젝트를 선택하십시오." });
+    }
+    if (!projectWorkspace.TryResolvePath(dto.ProjectKey, out var source, out var slug, out var targetPath))
+    {
+        return Results.NotFound(new { accepted = false, message = $"지정한 프로젝트('{dto.ProjectKey}') 파일을 찾을 수 없습니다." });
+    }
+
+    var loaded = EquipmentProject.LoadFromFile(targetPath);
+    var report = ProjectValidatorAndCodegen.ValidateAndGenerate(loaded);
+    if (!report.IsValid)
+    {
+        var errMsg = string.Join(" | ", report.Issues.Where(i => i.Severity == "Error").Select(i => i.Message));
+        return Results.BadRequest(new { accepted = false, message = $"정적 검증 실패: {errMsg}", report });
+    }
+
+    return ActivateAndReloadProject(loaded, source, slug, targetPath, "ProjectOpened", $"프로젝트 열기 및 핫리로드 완료: {loaded.Equipment.Name}");
+});
+
+app.MapPost("/api/projects/create", (HttpRequest req, ProjectCreateDto dto) =>
+{
+    if (CheckRoleGuard(req, UserRole.Engineer, "CreateProject") is { } denied) return denied;
+
+    var eqId = ProjectWorkspaceManager.SanitizeEquipmentId(dto.EquipmentId, "NewEquip_Cell01");
+    var slug = ProjectWorkspaceManager.SanitizeSlug(string.IsNullOrWhiteSpace(dto.Slug) ? eqId : dto.Slug, "new-equip-cell01");
+    if (!dto.Overwrite && projectWorkspace.UserProjectExists(slug))
+    {
+        return Results.Conflict(new
+        {
+            accepted = false,
+            message = $"이미 동일한 폴더명('projects/{slug}')의 프로젝트가 존재합니다. 다른 폴더명을 입력하거나 덮어쓰기를 선택하십시오."
+        });
+    }
+
+    EquipmentProject created;
+    var starter = string.IsNullOrWhiteSpace(dto.StarterMode) ? "clean" : dto.StarterMode.Trim();
+    if (starter.Equals("clean", StringComparison.OrdinalIgnoreCase))
+    {
+        created = ProjectWorkspaceManager.BuildCleanStarterProject(
+            eqId,
+            dto.Name ?? "신규 자동화 설비 프로젝트",
+            dto.Domain ?? "Semiconductor",
+            dto.FastScanCycleMs ?? 2,
+            dto.SequenceScanCycleMs ?? 10);
+    }
+    else if (starter.Equals("current", StringComparison.OrdinalIgnoreCase))
+    {
+        created = ProjectWorkspaceManager.CloneProject(controller.Context.Project, eqId, dto.Name, dto.Domain);
+    }
+    else if (projectWorkspace.TryResolvePath(starter, out _, out _, out var basePath))
+    {
+        var baseProj = EquipmentProject.LoadFromFile(basePath);
+        created = ProjectWorkspaceManager.CloneProject(baseProj, eqId, dto.Name, dto.Domain);
+    }
+    else
+    {
+        return Results.BadRequest(new { accepted = false, message = $"기반 템플릿('{starter}')을 찾을 수 없습니다." });
+    }
+
+    if (dto.FastScanCycleMs.HasValue) created.Equipment.FastScanCycleMs = Math.Clamp(dto.FastScanCycleMs.Value, 1, 50);
+    if (dto.SequenceScanCycleMs.HasValue) created.Equipment.SequenceScanCycleMs = Math.Clamp(dto.SequenceScanCycleMs.Value, 2, 200);
+
+    var report = ProjectValidatorAndCodegen.ValidateAndGenerate(created);
+    if (!report.IsValid)
+    {
+        var errMsg = string.Join(" | ", report.Issues.Where(i => i.Severity == "Error").Select(i => i.Message));
+        return Results.BadRequest(new { accepted = false, message = $"신규 프로젝트 정적 검증 실패: {errMsg}", report });
+    }
+
+    var targetPath = projectWorkspace.GetUserProjectFilePath(slug);
+    created.SaveToFile(targetPath);
+    return ActivateAndReloadProject(created, "project", slug, targetPath, "ProjectCreated", $"새 프로젝트 생성 및 로드 완료: projects/{slug}/project.json");
+});
+
+app.MapPost("/api/projects/save-as", (HttpRequest req, ProjectSaveAsDto dto) =>
+{
+    if (CheckRoleGuard(req, UserRole.Engineer, "SaveProjectAs") is { } denied) return denied;
+
+    var baseProj = dto.Project ?? controller.Context.Project;
+    var eqId = ProjectWorkspaceManager.SanitizeEquipmentId(
+        string.IsNullOrWhiteSpace(dto.EquipmentId) ? baseProj.Equipment.Id : dto.EquipmentId,
+        baseProj.Equipment.Id);
+    var slug = ProjectWorkspaceManager.SanitizeSlug(string.IsNullOrWhiteSpace(dto.Slug) ? eqId : dto.Slug, "saved-project-01");
+
+    if (!dto.Overwrite && projectWorkspace.UserProjectExists(slug) &&
+        !(activeProjectSource == "project" && string.Equals(activeTemplateId, slug, StringComparison.OrdinalIgnoreCase)))
+    {
+        return Results.Conflict(new
+        {
+            accepted = false,
+            message = $"이미 'projects/{slug}' 프로젝트가 존재합니다. 덮어쓰기 옵션을 체크하거나 다른 파일 ID를 지정하십시오."
+        });
+    }
+
+    var cloned = ProjectWorkspaceManager.CloneProject(baseProj, eqId, dto.Name, dto.Domain);
+    var report = ProjectValidatorAndCodegen.ValidateAndGenerate(cloned);
+    if (!report.IsValid)
+    {
+        var errMsg = string.Join(" | ", report.Issues.Where(i => i.Severity == "Error").Select(i => i.Message));
+        return Results.BadRequest(new { accepted = false, message = $"정적 검증 실패: {errMsg}", report });
+    }
+
+    var targetPath = projectWorkspace.GetUserProjectFilePath(slug);
+    cloned.SaveToFile(targetPath);
+    return ActivateAndReloadProject(cloned, "project", slug, targetPath, "ProjectSavedAs", $"다른 이름으로 저장 및 활성화 완료: projects/{slug}/project.json");
+});
+
+app.MapPost("/api/projects/import", (HttpRequest req, ProjectImportDto dto) =>
+{
+    if (CheckRoleGuard(req, UserRole.Engineer, "ImportProject") is { } denied) return denied;
+    if (dto.Project is null)
+    {
+        return Results.BadRequest(new { accepted = false, message = "가져올 프로젝트 JSON 데이터가 비어 있습니다." });
+    }
+
+    dto.Project.Equipment.Id = ProjectWorkspaceManager.SanitizeEquipmentId(dto.Project.Equipment.Id, "ImportedEquip_01");
+    var slug = ProjectWorkspaceManager.SanitizeSlug(
+        string.IsNullOrWhiteSpace(dto.Slug) ? dto.Project.Equipment.Id : dto.Slug,
+        "imported-project-01");
+
+    if (!dto.Overwrite && projectWorkspace.UserProjectExists(slug))
+    {
+        slug = $"{slug}-{DateTime.UtcNow:HHmmss}";
+    }
+
+    var report = ProjectValidatorAndCodegen.ValidateAndGenerate(dto.Project);
+    if (!report.IsValid)
+    {
+        var errMsg = string.Join(" | ", report.Issues.Where(i => i.Severity == "Error").Select(i => i.Message));
+        return Results.BadRequest(new { accepted = false, message = $"가져온 파일 정적 검증 실패: {errMsg}", report });
+    }
+
+    var targetPath = projectWorkspace.GetUserProjectFilePath(slug);
+    dto.Project.SaveToFile(targetPath);
+    return ActivateAndReloadProject(dto.Project, "project", slug, targetPath, "ProjectImported", $"로컬 프로젝트 파일 가져오기 및 로드 완료: projects/{slug}/project.json");
+});
+
+app.MapGet("/api/projects/export", (string? projectKey) =>
+{
+    EquipmentProject targetProj;
+    if (!string.IsNullOrWhiteSpace(projectKey) && projectWorkspace.TryResolvePath(projectKey, out _, out _, out var pPath))
+    {
+        targetProj = EquipmentProject.LoadFromFile(pPath);
+    }
+    else
+    {
+        targetProj = controller.Context.Project;
+    }
+
+    var json = JsonSerializer.Serialize(targetProj, EquipmentProject.JsonOptions);
+    var fileName = $"{ProjectWorkspaceManager.SanitizeEquipmentId(targetProj.Equipment.Id, "EquipmentProject")}.fbproj.json";
+    return Results.File(Encoding.UTF8.GetBytes(json), "application/json; charset=utf-8", fileName);
+});
+
+app.MapDelete("/api/projects/{slug}", (HttpRequest req, string slug) =>
+{
+    if (CheckRoleGuard(req, UserRole.Engineer, "DeleteProject") is { } denied) return denied;
+    var safeSlug = ProjectWorkspaceManager.SanitizeSlug(slug, "");
+    var deletingActive = activeProjectSource == "project" &&
+                         string.Equals(activeTemplateId, safeSlug, StringComparison.OrdinalIgnoreCase);
+
+    if (!projectWorkspace.DeleteUserProject(safeSlug, out var msg))
+    {
+        return Results.NotFound(new { accepted = false, message = msg });
+    }
+
+    controller.AuditStore.Append("ProjectDeleted", safeSlug, msg);
+
+    if (deletingActive && projectWorkspace.TryResolvePath("template:semi-pick-and-place", out var fbSource, out var fbSlug, out var fbPath))
+    {
+        var fallbackProj = EquipmentProject.LoadFromFile(fbPath);
+        return ActivateAndReloadProject(fallbackProj, fbSource, fbSlug, fbPath, "ProjectFallback", $"{msg} (기본 템플릿으로 자동 전환됨)");
+    }
+
+    return Results.Json(new { accepted = true, message = msg, activeKey = activeProjectKey }, EquipmentProject.JsonOptions);
 });
 
 app.MapGet("/api/project", () => Results.Json(controller.Context.Project, EquipmentProject.JsonOptions));
@@ -293,7 +495,15 @@ app.MapPut("/api/project", async (HttpRequest req) =>
 
     updated.SaveToFile(currentProjectPath);
     controller.ReloadProject(updated);
-    return Results.Json(new { accepted = true, message = "프로젝트 정적 검증 완료, 파일 저장 및 런타임 핫리로드 성공!", report }, EquipmentProject.JsonOptions);
+    var relPath = $"{(activeProjectSource == "project" ? "projects" : "templates")}/{activeTemplateId}/project.json";
+    return Results.Json(new
+    {
+        accepted = true,
+        projectKey = activeProjectKey,
+        relativePath = relPath,
+        message = $"저장 및 핫리로드 완료 ({relPath})",
+        report
+    }, EquipmentProject.JsonOptions);
 });
 
 app.MapGet("/api/snapshots", () =>
@@ -1194,3 +1404,24 @@ public sealed record RtWatchdogConfigDto(
     bool? InjectJitterSpike = null,
     double? GuardbandLimitUs = null,
     bool? ResetStats = null);
+public sealed record ProjectOpenDto(string ProjectKey);
+public sealed record ProjectCreateDto(
+    string? Slug = null,
+    string? EquipmentId = null,
+    string? Name = null,
+    string? Domain = null,
+    string? StarterMode = "clean",
+    int? FastScanCycleMs = 2,
+    int? SequenceScanCycleMs = 10,
+    bool Overwrite = false);
+public sealed record ProjectSaveAsDto(
+    string? Slug = null,
+    string? EquipmentId = null,
+    string? Name = null,
+    string? Domain = null,
+    bool Overwrite = false,
+    EquipmentProject? Project = null);
+public sealed record ProjectImportDto(
+    string? Slug = null,
+    bool Overwrite = false,
+    EquipmentProject? Project = null);
