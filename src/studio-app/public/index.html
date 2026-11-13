@@ -44,6 +44,9 @@
         <button class="btn btn-sm btn-project-open" id="btnProjectOpen" title="저장된 프로젝트 또는 로컬 JSON 파일 열기 (Ctrl+O)">📂 열기</button>
         <button class="btn btn-sm btn-save" id="globalSaveBtn" title="정적 검증 후 현재 프로젝트 저장 및 핫리로드 (Ctrl+S)">💾 저장</button>
         <button class="btn btn-sm btn-project-saveas" id="btnProjectSaveAs" title="다른 이름으로 저장 또는 PC 파일(.fbproj.json) 내보내기 (Ctrl+Shift+S)">📑 다른 이름 저장</button>
+        <span class="file-bar-sep"></span>
+        <button class="btn btn-sm btn-undo-redo" id="globalUndoBtn" disabled title="실행 취소할 편집 내역이 없습니다 (Ctrl+Z)">↩️ 취소</button>
+        <button class="btn btn-sm btn-undo-redo" id="globalRedoBtn" disabled title="다시 실행할 편집 내역이 없습니다 (Ctrl+Y)">↪️ 재실행</button>
       </div>
       <select id="templateSelect" class="recipe-select" title="활성 프로젝트 / 설비 도메인 템플릿 빠른 전환"></select>
       <select id="recipeSelect" class="recipe-select" title="Active Process Recipe"></select>
@@ -110,6 +113,9 @@
           <!-- Authoring & Step Debugger Toolbar -->
           <div class="canvas-toolbar">
             <div class="toolbar-group">
+              <button class="btn btn-sm btn-undo-redo" id="canvasUndoBtn" disabled title="실행 취소할 편집 내역이 없습니다 (Ctrl+Z)">↩️ 실행 취소</button>
+              <button class="btn btn-sm btn-undo-redo" id="canvasRedoBtn" disabled title="다시 실행할 편집 내역이 없습니다 (Ctrl+Y)">↪️ 다시 실행</button>
+              <span class="file-bar-sep"></span>
               <button class="btn btn-sm" id="addStateBtn">+ 상태 노드 추가</button>
               <button class="btn btn-sm" id="connectEdgeBtn">전이선 연결 모드: OFF</button>
               <button class="btn btn-sm" id="toggleBpBtn">● 브레이크포인트 토글</button>

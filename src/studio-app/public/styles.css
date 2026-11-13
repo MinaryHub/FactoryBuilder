@@ -1166,6 +1166,34 @@ body {
 }
 .btn-project-saveas:hover { background: #581c87; }
 
+.file-bar-sep {
+  display: inline-block;
+  width: 1px;
+  height: 18px;
+  background: #334155;
+  margin: 0 2px;
+  align-self: center;
+}
+.btn-undo-redo {
+  background: #131c2e;
+  border-color: #38bdf8;
+  color: #e0f2fe;
+  font-weight: 700;
+  transition: opacity 0.14s, background 0.14s, border-color 0.14s;
+}
+.btn-undo-redo:hover:not(:disabled) {
+  background: #0369a1;
+  border-color: #7dd3fc;
+  color: #ffffff;
+}
+.btn-undo-redo:disabled {
+  opacity: 0.36;
+  border-color: #334155;
+  color: #64748b;
+  background: #0f172a;
+  cursor: not-allowed;
+}
+
 .pm-modal-card {
   width: min(840px, 95vw);
   max-height: 88vh;

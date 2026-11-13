@@ -109,6 +109,22 @@
       tip: '단축키 Ctrl + S 를 눌러도 언제든 즉시 저장됩니다.'
     },
     {
+      selector: '#globalUndoBtn, #canvasUndoBtn',
+      key: 'proj-undo',
+      badge: '실행 취소 (Ctrl+Z)',
+      title: '↩️ 편집 실행 취소 (Undo)',
+      desc: '노드 이동·추가·삭제, 전이선 및 핸드셰이크 연결, 티칭값·인터락·드라이버 수정 등 직전 프로젝트 편집 상태를 단계별로 되돌립니다 (최대 80단계).',
+      tip: '단축키 Ctrl + Z 로 언제든 이전 상태로 되돌릴 수 있습니다.'
+    },
+    {
+      selector: '#globalRedoBtn, #canvasRedoBtn',
+      key: 'proj-redo',
+      badge: '다시 실행 (Ctrl+Y)',
+      title: '↪️ 편집 다시 실행 (Redo)',
+      desc: '실행 취소(Undo)로 되돌렸던 편집 단계를 다시 앞으로 복원합니다.',
+      tip: '단축키 Ctrl + Y 또는 Ctrl + Shift + Z 를 사용할 수 있습니다.'
+    },
+    {
       selector: '#btnProjectNew',
       key: 'proj-new',
       badge: '프로젝트 생성 (Alt+N)',

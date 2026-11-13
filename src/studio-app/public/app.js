@@ -30,6 +30,13 @@
   let lastOeeSig = '';
   let hostRecipeSeq = 1;
 
+  // Undo / Redo History Timeline (captures discrete edits, drags & coalesced typing bursts)
+  const MAX_HISTORY_STEPS = 80;
+  let historyTimeline = []; // [{ projectJson, selectedUnitIndex, selectedStateId, label, coalesceKey, ts }]
+  let historyCursor = -1;
+  let savedProjectJson = '';
+  let isApplyingHistory = false;
+
   const NODE_W = 215;
   const NODE_H = 74;
 
@@ -57,9 +64,265 @@
     setInterval(pollRtMotionIfActive, 900);
   }
 
-  function markDirty(flag = true) {
-    isDirty = flag;
-    document.getElementById('dirtyIndicator').classList.toggle('hidden', !isDirty);
+  function syncDirtyIndicator() {
+    const curJson = historyTimeline[historyCursor]?.projectJson ?? (project ? JSON.stringify(project) : '');
+    isDirty = !!savedProjectJson && curJson !== savedProjectJson;
+    document.getElementById('dirtyIndicator')?.classList.toggle('hidden', !isDirty);
+  }
+
+  function syncUndoRedoButtons() {
+    const undoCount = Math.max(0, historyCursor);
+    const redoCount = Math.max(0, historyTimeline.length - 1 - historyCursor);
+    const undoLbl = undoCount > 0 ? historyTimeline[historyCursor]?.label || '이전 편집' : '';
+    const redoLbl = redoCount > 0 ? historyTimeline[historyCursor + 1]?.label || '다음 편집' : '';
+
+    const gUndo = document.getElementById('globalUndoBtn');
+    const cUndo = document.getElementById('canvasUndoBtn');
+    const gRedo = document.getElementById('globalRedoBtn');
+    const cRedo = document.getElementById('canvasRedoBtn');
+
+    const undoTitle = undoCount > 0
+      ? `실행 취소: ${undoLbl} (Ctrl+Z · ${undoCount}단계 가능)`
+      : '실행 취소할 편집 내역이 없습니다 (Ctrl+Z)';
+    const redoTitle = redoCount > 0
+      ? `다시 실행: ${redoLbl} (Ctrl+Y / Ctrl+Shift+Z · ${redoCount}단계 가능)`
+      : '다시 실행할 편집 내역이 없습니다 (Ctrl+Y)';
+
+    if (gUndo) {
+      gUndo.disabled = undoCount === 0;
+      gUndo.textContent = undoCount > 0 ? `↩️ 취소 (${undoCount})` : '↩️ 취소';
+      gUndo.title = undoTitle;
+    }
+    if (cUndo) {
+      cUndo.disabled = undoCount === 0;
+      cUndo.textContent = undoCount > 0 ? `↩️ 실행 취소 (${undoCount})` : '↩️ 실행 취소';
+      cUndo.title = undoTitle;
+    }
+    if (gRedo) {
+      gRedo.disabled = redoCount === 0;
+      gRedo.textContent = redoCount > 0 ? `↪️ 재실행 (${redoCount})` : '↪️ 재실행';
+      gRedo.title = redoTitle;
+    }
+    if (cRedo) {
+      cRedo.disabled = redoCount === 0;
+      cRedo.textContent = redoCount > 0 ? `↪️ 다시 실행 (${redoCount})` : '↪️ 다시 실행';
+      cRedo.title = redoTitle;
+    }
+  }
+
+  function resetHistoryBaseline(label = '프로젝트 초기 로드') {
+    if (!project) {
+      historyTimeline = [];
+      historyCursor = -1;
+      savedProjectJson = '';
+      isDirty = false;
+      document.getElementById('dirtyIndicator')?.classList.add('hidden');
+      syncUndoRedoButtons();
+      return;
+    }
+    const snapJson = JSON.stringify(project);
+    savedProjectJson = snapJson;
+    historyTimeline = [{
+      projectJson: snapJson,
+      selectedUnitIndex,
+      selectedStateId,
+      label,
+      coalesceKey: null,
+      ts: Date.now()
+    }];
+    historyCursor = 0;
+    syncDirtyIndicator();
+    syncUndoRedoButtons();
+  }
+
+  function markSavedBaseline() {
+    savedProjectJson = project ? JSON.stringify(project) : '';
+    if (historyTimeline[historyCursor]) {
+      historyTimeline[historyCursor].coalesceKey = null;
+    }
+    syncDirtyIndicator();
+    syncUndoRedoButtons();
+  }
+
+  function markDirty(flag = true, actionLabel = '프로젝트 편집', coalesceKey = null) {
+    if (isApplyingHistory) return;
+    if (!flag) {
+      isDirty = false;
+      document.getElementById('dirtyIndicator')?.classList.add('hidden');
+      return;
+    }
+    if (!project) return;
+
+    const nextJson = JSON.stringify(project);
+    const now = Date.now();
+
+    if (historyCursor < 0 || !historyTimeline.length) {
+      historyTimeline = [{
+        projectJson: nextJson,
+        selectedUnitIndex,
+        selectedStateId,
+        label: actionLabel,
+        coalesceKey: coalesceKey || null,
+        ts: now
+      }];
+      historyCursor = 0;
+    } else {
+      const currentEntry = historyTimeline[historyCursor];
+      if (nextJson === currentEntry.projectJson) {
+        syncDirtyIndicator();
+        syncUndoRedoButtons();
+        return;
+      }
+
+      if (historyCursor < historyTimeline.length - 1) {
+        historyTimeline.splice(historyCursor + 1);
+      }
+
+      if (
+        coalesceKey &&
+        historyCursor > 0 &&
+        currentEntry.coalesceKey === coalesceKey &&
+        (now - currentEntry.ts) < 1100
+      ) {
+        const prevEntry = historyTimeline[historyCursor - 1];
+        if (nextJson === prevEntry.projectJson) {
+          historyTimeline.pop();
+          historyCursor--;
+        } else {
+          currentEntry.projectJson = nextJson;
+          currentEntry.selectedUnitIndex = selectedUnitIndex;
+          currentEntry.selectedStateId = selectedStateId;
+          currentEntry.label = actionLabel;
+          currentEntry.ts = now;
+        }
+      } else {
+        historyTimeline.push({
+          projectJson: nextJson,
+          selectedUnitIndex,
+          selectedStateId,
+          label: actionLabel,
+          coalesceKey: coalesceKey || null,
+          ts: now
+        });
+        if (historyTimeline.length > MAX_HISTORY_STEPS) {
+          historyTimeline.shift();
+        } else {
+          historyCursor++;
+        }
+      }
+    }
+
+    syncDirtyIndicator();
+    syncUndoRedoButtons();
+  }
+
+  function captureInspectorFocusDescriptor() {
+    const el = document.activeElement;
+    if (!el || !el.closest('#nodeInspector')) return null;
+    if (el.id) return { kind: 'id', key: el.id };
+    if (el.hasAttribute('data-tr-cond')) return { kind: 'attr', attr: 'data-tr-cond', val: el.getAttribute('data-tr-cond') };
+    if (el.hasAttribute('data-tr-lbl')) return { kind: 'attr', attr: 'data-tr-lbl', val: el.getAttribute('data-tr-lbl') };
+    return null;
+  }
+
+  function restoreInspectorFocusDescriptor(desc) {
+    if (!desc) return;
+    let target = null;
+    if (desc.kind === 'id') {
+      target = document.getElementById(desc.key);
+    } else if (desc.kind === 'attr') {
+      target = document.querySelector(`#nodeInspector [${desc.attr}="${CSS.escape(desc.val)}"]`);
+    }
+    if (target && (target.tagName === 'INPUT' || target.tagName === 'TEXTAREA')) {
+      target.focus({ preventScroll: true });
+      try {
+        const len = target.value.length;
+        target.setSelectionRange(len, len);
+      } catch {
+        // Number inputs do not support setSelectionRange
+      }
+    }
+  }
+
+  function applyHistoryStep(targetCursor, isUndo) {
+    if (targetCursor < 0 || targetCursor >= historyTimeline.length || targetCursor === historyCursor) {
+      return false;
+    }
+    const actionLbl = isUndo
+      ? (historyTimeline[historyCursor]?.label || '편집')
+      : (historyTimeline[targetCursor]?.label || '편집');
+    const focusDesc = captureInspectorFocusDescriptor();
+
+    isApplyingHistory = true;
+    try {
+      historyCursor = targetCursor;
+      const entry = historyTimeline[historyCursor];
+      entry.coalesceKey = null;
+
+      project = JSON.parse(entry.projectJson);
+      project.handshakeSignals = project.handshakeSignals || [];
+
+      const maxUnitIdx = Math.max(0, (project.units?.length || 1) - 1);
+      selectedUnitIndex = Math.min(Math.max(0, entry.selectedUnitIndex ?? 0), maxUnitIdx);
+      const u = currentUnit();
+      const hasSavedState = u?.states?.some(s => s.id === entry.selectedStateId);
+      selectedStateId = hasSavedState ? entry.selectedStateId : (u?.states?.[0]?.id || null);
+
+      connectEdgeMode = false;
+      edgeSourceStateId = null;
+      wireDragCtx = null;
+      dragCtx = null;
+      updateConnectEdgeButton();
+
+      const eqTitleEl = document.getElementById('equipTitle');
+      if (eqTitleEl && project.equipment) {
+        eqTitleEl.textContent = `${project.equipment.id} — ${project.equipment.name} [${project.equipment.domain}]`;
+      }
+      const rcpSel = document.getElementById('recipeSelect');
+      if (rcpSel && Array.isArray(project.recipes)) {
+        const prevRcp = rcpSel.value;
+        rcpSel.innerHTML = project.recipes
+          .map(r => `<option value="${escapeHtml(r.id)}">${escapeHtml(r.id)} (${escapeHtml(r.name)})</option>`)
+          .join('');
+        if (project.recipes.some(r => r.id === prevRcp)) {
+          rcpSel.value = prevRcp;
+        }
+      }
+
+      renderUnitStrip();
+      renderFsmGraph();
+      renderNodeInspector();
+      renderHalConfiguration();
+      renderRecipeEditor();
+      renderInterlockTable();
+      renderFieldDriversConfig();
+      renderDigitalTwin();
+      restoreInspectorFocusDescriptor(focusDesc);
+    } finally {
+      isApplyingHistory = false;
+    }
+
+    syncDirtyIndicator();
+    syncUndoRedoButtons();
+
+    const remUndo = Math.max(0, historyCursor);
+    const remRedo = Math.max(0, historyTimeline.length - 1 - historyCursor);
+    if (isUndo) {
+      showToast(`↩️ 실행 취소: ${actionLbl} (남은 취소 ${remUndo}단계)`, true);
+    } else {
+      showToast(`↪️ 다시 실행: ${actionLbl} (남은 재실행 ${remRedo}단계)`, true);
+    }
+    return true;
+  }
+
+  function undoProjectEdit() {
+    if (historyCursor <= 0) return false;
+    return applyHistoryStep(historyCursor - 1, true);
+  }
+
+  function redoProjectEdit() {
+    if (historyCursor < 0 || historyCursor >= historyTimeline.length - 1) return false;
+    return applyHistoryStep(historyCursor + 1, false);
   }
 
   function currentUnit() {
@@ -456,6 +719,10 @@
     });
 
     document.getElementById('globalSaveBtn').addEventListener('click', saveAndHotReloadProject);
+    document.getElementById('globalUndoBtn')?.addEventListener('click', undoProjectEdit);
+    document.getElementById('globalRedoBtn')?.addEventListener('click', redoProjectEdit);
+    document.getElementById('canvasUndoBtn')?.addEventListener('click', undoProjectEdit);
+    document.getElementById('canvasRedoBtn')?.addEventListener('click', redoProjectEdit);
     document.getElementById('btnProjectNew')?.addEventListener('click', () => openProjectManagerModal('create'));
     document.getElementById('btnProjectOpen')?.addEventListener('click', () => openProjectManagerModal('open'));
     document.getElementById('btnProjectSaveAs')?.addEventListener('click', () => openProjectManagerModal('saveas'));
@@ -534,13 +801,42 @@
 
     window.addEventListener('keydown', e => {
       const key = e.key.toLowerCase();
-      if ((e.ctrlKey || e.metaKey) && e.shiftKey && key === 's') {
+      const mod = e.ctrlKey || e.metaKey;
+
+      if (mod && !e.altKey && (key === 'z' || key === 'y')) {
+        const activeEl = document.activeElement;
+        const inModalOrExternalInput = activeEl && (
+          activeEl.closest('#projectManagerModal') ||
+          activeEl.closest('#interUnitLinkModal') ||
+          activeEl.closest('#calPointsTable') ||
+          activeEl.id === 'genealogySearchInput'
+        );
+        const isUncommittedDeferredInput = activeEl &&
+          (activeEl.tagName === 'INPUT' || activeEl.tagName === 'TEXTAREA') &&
+          !activeEl.dataset.liveHistory &&
+          activeEl.value !== activeEl.defaultValue;
+
+        if (!inModalOrExternalInput && !isUncommittedDeferredInput) {
+          if (key === 'z' && !e.shiftKey) {
+            e.preventDefault();
+            undoProjectEdit();
+            return;
+          }
+          if (key === 'y' || (key === 'z' && e.shiftKey)) {
+            e.preventDefault();
+            redoProjectEdit();
+            return;
+          }
+        }
+      }
+
+      if (mod && e.shiftKey && key === 's') {
         e.preventDefault();
         openProjectManagerModal('saveas');
-      } else if ((e.ctrlKey || e.metaKey) && key === 's') {
+      } else if (mod && key === 's') {
         e.preventDefault();
         saveAndHotReloadProject();
-      } else if ((e.ctrlKey || e.metaKey) && key === 'o') {
+      } else if (mod && key === 'o') {
         e.preventDefault();
         openProjectManagerModal('open');
       } else if (e.altKey && key === 'n') {
@@ -548,6 +844,7 @@
         openProjectManagerModal('create');
       } else if (e.key === 'Escape') {
         closeProjectManagerModal();
+        closeInterUnitLinkModal();
       }
     });
 
@@ -1020,7 +1317,7 @@
     });
     const data = await resp.json();
     if (resp.ok && data.accepted) {
-      markDirty(false);
+      markSavedBaseline();
       showToast(data.message, true);
       await loadTemplates();
       await refreshCodegen();
@@ -1054,7 +1351,7 @@
     renderRecipeEditor();
     renderInterlockTable();
     renderFieldDriversConfig();
-    markDirty(false);
+    resetHistoryBaseline('프로젝트 초기 로드');
   }
 
   // =========================================================================
@@ -1296,7 +1593,7 @@
     });
     selectedUnitIndex = project.units.length - 1;
     selectedStateId = initId;
-    markDirty();
+    markDirty(true, `유닛 추가 (${unitId.trim()})`);
     fitFsmCanvas();
     renderUnitStrip();
     renderFsmGraph();
@@ -1335,7 +1632,7 @@
     });
     selectedStateId = newId;
     setInspectorDrawerOpen(true);
-    markDirty();
+    markDirty(true, `상태 노드 추가 (${newId})`);
     fitFsmCanvas();
     renderFsmGraph();
     renderNodeInspector();
@@ -1348,12 +1645,13 @@
       alert('초기 상태(Initial State) 노드는 삭제할 수 없습니다.');
       return;
     }
+    const deletedId = selectedStateId;
     unit.states = unit.states.filter(s => s.id !== selectedStateId);
     unit.states.forEach(s => {
       s.transitions = s.transitions.filter(t => t.toStateId !== selectedStateId);
     });
     selectedStateId = unit.states[0]?.id || null;
-    markDirty();
+    markDirty(true, `상태 노드 삭제 (${deletedId})`);
     renderFsmGraph();
     renderNodeInspector();
   }
@@ -1763,7 +2061,7 @@
           const src = unit.states.find(s => s.id === edgeSourceStateId);
           if (src && !src.transitions.some(t => t.toStateId === stateId)) {
             src.transitions.push({ toStateId: stateId, condition: 'true', label: '조건 입력' });
-            markDirty();
+            markDirty(true, `전이선 연결 (${src.id} → ${stateId})`);
           }
           selectedStateId = edgeSourceStateId;
         } else if (unitIdx !== selectedUnitIndex) {
@@ -1895,7 +2193,7 @@
           if (srcSt) {
             if (!srcSt.transitions.some(t => t.toStateId === target.stateId)) {
               srcSt.transitions.push({ toStateId: target.stateId, condition: 'true', label: '조건 입력' });
-              markDirty();
+              markDirty(true, `전이선 연결 (${srcSt.id} → ${target.stateId})`);
               showToast(`전이선 연결 완료: ${srcSt.id} → ${target.stateId}`, true);
             }
             selectedUnitIndex = finishCtx.srcUnitIdx;
@@ -1914,7 +2212,7 @@
     }
 
     if (dragCtx?.moved) {
-      markDirty();
+      markDirty(true, `노드 위치 이동 (${dragCtx.state.id})`);
     }
     dragCtx = null;
     panCtx = null;
@@ -2112,7 +2410,7 @@
     selectedUnitIndex = srcUnitIdx;
     selectedStateId = finalProducerStateId;
     setInspectorDrawerOpen(true);
-    markDirty();
+    markDirty(true, `유닛 간 핸드셰이크 연결 (${sigId})`);
     fitFsmCanvas();
     renderUnitStrip();
     renderFsmGraph();
@@ -2132,7 +2430,7 @@
         .replace(new RegExp(`^\\s*!?\\b${escapedSig}\\b\\s*(==\\s*(0|1|true|false))?\\s*$`), 'true')
         .trim();
       tr.condition = cleaned || 'true';
-      markDirty();
+      markDirty(true, `유닛 간 핸드셰이크 해제 (${signalId})`);
       renderFsmGraph();
       renderNodeInspector();
       showToast(`유닛 간 핸드셰이크 조건(${signalId})이 ${dstUnit.id}.${dstStateId}에서 해제되었습니다.`, true);
@@ -2233,11 +2531,11 @@
         </div>
         <div>
           <label class="iu-field-lbl">전이 조건식 (Guard Expression)</label>
-          <input type="text" data-tr-cond="${idx}" class="inline-input mono" placeholder="예: Axis_Z.InPos(Pos_SafeUp) && HS_PartReady == 1" value="${escapeHtml(tr.condition)}" />
+          <input type="text" data-live-history="1" data-tr-cond="${idx}" class="inline-input mono" placeholder="예: Axis_Z.InPos(Pos_SafeUp) && HS_PartReady == 1" value="${escapeHtml(tr.condition)}" />
         </div>
         <div>
           <label class="iu-field-lbl">화살표 표시 라벨</label>
-          <input type="text" data-tr-lbl="${idx}" class="inline-input" placeholder="화살표 설명 라벨" value="${escapeHtml(tr.label || '')}" />
+          <input type="text" data-live-history="1" data-tr-lbl="${idx}" class="inline-input" placeholder="화살표 설명 라벨" value="${escapeHtml(tr.label || '')}" />
         </div>
       </div>
     `).join('');
@@ -2271,7 +2569,7 @@
           <div class="insp-section-title"><span>① 기본 속성 &amp; 타임아웃</span></div>
           <div class="inspector-field">
             <label>상태 이름 (화면 표시명)</label>
-            <input id="inspName" type="text" value="${escapeHtml(st.name)}" />
+            <input id="inspName" data-live-history="1" type="text" value="${escapeHtml(st.name)}" />
           </div>
           <div class="insp-form-row">
             <div class="inspector-field">
@@ -2301,14 +2599,14 @@
           </div>
           <div class="inspector-field">
             <label>대상 디바이스 / 신호 / 훅 (Target)</label>
-            <input id="inspTarget" list="inspTargetDatalist" type="text" class="mono" value="${escapeHtml(st.action.target || '')}" placeholder="클릭 시 자동완성 목록 표시" />
+            <input id="inspTarget" data-live-history="1" list="inspTargetDatalist" type="text" class="mono" value="${escapeHtml(st.action.target || '')}" placeholder="클릭 시 자동완성 목록 표시" />
             <datalist id="inspTargetDatalist">
               ${targetOpts.map(o => `<option value="${escapeHtml(o)}"></option>`).join('')}
             </datalist>
           </div>
           <div class="inspector-field">
             <label>액션 인자 (Argument: 포지션명, Fwd/Bwd, true/false)</label>
-            <input id="inspArg" list="inspArgDatalist" type="text" class="mono" value="${escapeHtml(st.action.argument || '')}" placeholder="클릭 시 인자 후보 표시" />
+            <input id="inspArg" data-live-history="1" list="inspArgDatalist" type="text" class="mono" value="${escapeHtml(st.action.argument || '')}" placeholder="클릭 시 인자 후보 표시" />
             <datalist id="inspArgDatalist">
               ${argOpts.map(o => `<option value="${escapeHtml(o)}"></option>`).join('')}
             </datalist>
@@ -2340,7 +2638,7 @@
               <strong style="color:#a5f3fc;font-size:11px;">⑤ ⚡ Roslyn C# 스크립트</strong>
               <button class="btn btn-sm btn-start" id="compileScriptBtn">⚡ 컴파일 검증</button>
             </div>
-            <textarea id="inspScriptCode" class="roslyn-textarea" spellcheck="false">${escapeHtml(st.action.scriptPreview || '// return ScriptResult.Ok();')}</textarea>
+            <textarea id="inspScriptCode" data-live-history="1" class="roslyn-textarea" spellcheck="false">${escapeHtml(st.action.scriptPreview || '// return ScriptResult.Ok();')}</textarea>
             <div id="roslynDiagBox" class="roslyn-diag hidden"></div>
           </div>
         ` : ''}
@@ -2386,35 +2684,53 @@
       });
     });
 
+    const nodeKeyPrefix = `${selectedUnitIndex}:${st.id}`;
     document.getElementById('inspName').addEventListener('input', e => {
-      st.name = e.target.value; markDirty(); renderFsmGraph();
+      st.name = e.target.value;
+      markDirty(true, `노드 이름 변경 (${st.id})`, `inspName:${nodeKeyPrefix}`);
+      renderFsmGraph();
     });
     document.getElementById('inspType').addEventListener('change', e => {
-      st.nodeType = e.target.value; markDirty(); renderFsmGraph(); renderNodeInspector();
+      st.nodeType = e.target.value;
+      markDirty(true, `노드 유형 변경 (${st.id})`);
+      renderFsmGraph();
+      renderNodeInspector();
     });
     document.getElementById('inspCmd').addEventListener('change', e => {
-      st.action.command = e.target.value; markDirty(); renderFsmGraph(); renderNodeInspector();
+      st.action.command = e.target.value;
+      markDirty(true, `진입 액션 명령 변경 (${st.id})`);
+      renderFsmGraph();
+      renderNodeInspector();
     });
     document.getElementById('inspTarget').addEventListener('change', e => {
-      st.action.target = e.target.value; markDirty(); renderFsmGraph(); renderNodeInspector();
+      st.action.target = e.target.value;
+      markDirty(true, `액션 대상 변경 (${st.id})`, `inspTarget:${nodeKeyPrefix}`);
+      renderFsmGraph();
+      renderNodeInspector();
     });
     document.getElementById('inspTarget').addEventListener('input', e => {
-      st.action.target = e.target.value; markDirty(); renderFsmGraph();
+      st.action.target = e.target.value;
+      markDirty(true, `액션 대상 변경 (${st.id})`, `inspTarget:${nodeKeyPrefix}`);
+      renderFsmGraph();
     });
     document.getElementById('inspArg').addEventListener('input', e => {
-      st.action.argument = e.target.value; markDirty(); renderFsmGraph();
+      st.action.argument = e.target.value;
+      markDirty(true, `액션 인자 변경 (${st.id})`, `inspArg:${nodeKeyPrefix}`);
+      renderFsmGraph();
     });
     document.getElementById('inspTimeout').addEventListener('change', e => {
-      st.timeoutMs = parseInt(e.target.value, 10) || 0; markDirty();
+      st.timeoutMs = parseInt(e.target.value, 10) || 0;
+      markDirty(true, `타임아웃 변경 (${st.id})`);
     });
     document.getElementById('inspAlarm').addEventListener('change', e => {
-      st.timeoutAlarmCode = parseInt(e.target.value, 10) || 0; markDirty();
+      st.timeoutAlarmCode = parseInt(e.target.value, 10) || 0;
+      markDirty(true, `알람코드 변경 (${st.id})`);
     });
 
     const scriptArea = document.getElementById('inspScriptCode');
     scriptArea?.addEventListener('input', () => {
       st.action.scriptPreview = scriptArea.value;
-      markDirty();
+      markDirty(true, `C# 스크립트 편집 (${st.id})`, `inspScript:${nodeKeyPrefix}`);
     });
 
     document.getElementById('compileScriptBtn')?.addEventListener('click', async () => {
@@ -2436,7 +2752,7 @@
     document.getElementById('addTrRowBtn').addEventListener('click', () => {
       const fallbackTarget = unit.states[0]?.id || st.id;
       st.transitions.push({ toStateId: fallbackTarget, condition: 'true', label: '전이' });
-      markDirty();
+      markDirty(true, `전이 조건 추가 (${st.id})`);
       renderFsmGraph();
       renderNodeInspector();
     });
@@ -2444,25 +2760,32 @@
     box.querySelectorAll('[data-tr-to]').forEach(sel => {
       sel.addEventListener('change', () => {
         st.transitions[parseInt(sel.dataset.trTo, 10)].toStateId = sel.value;
-        markDirty(); renderFsmGraph();
+        markDirty(true, `전이 도착 노드 변경 (${st.id} → ${sel.value})`);
+        renderFsmGraph();
       });
     });
     box.querySelectorAll('[data-tr-cond]').forEach(inp => {
       inp.addEventListener('input', () => {
-        st.transitions[parseInt(inp.dataset.trCond, 10)].condition = inp.value;
-        markDirty(); renderFsmGraph();
+        const idx = parseInt(inp.dataset.trCond, 10);
+        st.transitions[idx].condition = inp.value;
+        markDirty(true, `전이 조건식 편집 (${st.id})`, `trCond:${nodeKeyPrefix}:${idx}`);
+        renderFsmGraph();
       });
     });
     box.querySelectorAll('[data-tr-lbl]').forEach(inp => {
       inp.addEventListener('input', () => {
-        st.transitions[parseInt(inp.dataset.trLbl, 10)].label = inp.value;
-        markDirty(); renderFsmGraph();
+        const idx = parseInt(inp.dataset.trLbl, 10);
+        st.transitions[idx].label = inp.value;
+        markDirty(true, `전이 라벨 편집 (${st.id})`, `trLbl:${nodeKeyPrefix}:${idx}`);
+        renderFsmGraph();
       });
     });
     box.querySelectorAll('[data-tr-del]').forEach(btn => {
       btn.addEventListener('click', () => {
         st.transitions.splice(parseInt(btn.dataset.trDel, 10), 1);
-        markDirty(); renderFsmGraph(); renderNodeInspector();
+        markDirty(true, `전이 조건 삭제 (${st.id})`);
+        renderFsmGraph();
+        renderNodeInspector();
       });
     });
   }
@@ -2590,20 +2913,21 @@
         const pos = ax.positions[parseInt(inp.dataset.p, 10)];
         const f = inp.dataset.posField;
         pos[f] = (f === 'target' || f === 'velocity') ? parseFloat(inp.value) || 0 : inp.value;
-        markDirty();
+        markDirty(true, `서보 티칭 변경 (${ax.id}.${pos.id})`);
       });
     });
 
     axContainer.querySelectorAll('[data-add-pos]').forEach(btn => {
       btn.addEventListener('click', () => {
         const ax = project.axes[parseInt(btn.dataset.addPos, 10)];
+        const newPosId = `Pos_Custom${ax.positions.length + 1}`;
         ax.positions.push({
-          id: `Pos_Custom${ax.positions.length + 1}`,
+          id: newPosId,
           target: 10.0,
           velocity: 200.0,
           description: '신규 티칭 위치'
         });
-        markDirty();
+        markDirty(true, `티칭 포지션 추가 (${ax.id}.${newPosId})`);
         renderHalConfiguration();
       });
     });
@@ -2615,7 +2939,7 @@
         const liveAx = telemetry?.axes?.find(a => a.id === ax.id);
         if (liveAx) {
           pos.target = liveAx.actualPos;
-          markDirty();
+          markDirty(true, `엔코더 위치 티칭 (${ax.id}.${pos.id})`);
           renderHalConfiguration();
           showToast(`${ax.id}.${pos.id} 티칭값이 현재 위치(${liveAx.actualPos}${ax.unit})로 갱신되었습니다. [저장 & 핫리로드]를 눌러 적용하세요.`, true);
         }
@@ -2687,7 +3011,7 @@
     box.querySelectorAll('[data-rcp-key]').forEach(inp => {
       inp.addEventListener('change', () => {
         rcp.parameters[inp.dataset.rcpKey] = parseFloat(inp.value) || 0;
-        markDirty();
+        markDirty(true, `레시피 파라미터 변경 (${inp.dataset.rcpKey})`);
       });
     });
 
@@ -2695,7 +3019,7 @@
       const k = prompt('새 레시피 파라미터 키 (영문):', 'CustomDwellMs');
       if (!k) return;
       rcp.parameters[k.trim()] = 100;
-      markDirty();
+      markDirty(true, `레시피 파라미터 추가 (${k.trim()})`);
       renderRecipeEditor();
     });
   }
@@ -2717,7 +3041,7 @@
       description: desc,
       defaultSimValue: 0
     });
-    markDirty();
+    markDirty(true, `I/O 접점 추가 (${id.trim()})`);
     showToast(`${id} (${direction}${nextCh}) 접점이 추가되었습니다. [저장 & 핫리로드] 시 반영됩니다.`, true);
   }
 
@@ -2748,29 +3072,33 @@
         const rule = project.interlocks[parseInt(el.dataset.idx, 10)];
         const f = el.dataset.ilk;
         rule[f] = f === 'alarmCode' ? parseInt(el.value, 10) || 1000 : el.value;
-        markDirty();
+        markDirty(true, `안전 인터락 변경 (${rule.id})`);
       });
     });
 
     tbody.querySelectorAll('[data-ilk-bool]').forEach(chk => {
       chk.addEventListener('change', () => {
-        project.interlocks[parseInt(chk.dataset.idx, 10)].emergencyAbort = chk.checked;
-        markDirty();
+        const rule = project.interlocks[parseInt(chk.dataset.idx, 10)];
+        rule.emergencyAbort = chk.checked;
+        markDirty(true, `안전 인터락 비상차단 변경 (${rule.id})`);
       });
     });
 
     tbody.querySelectorAll('[data-ilk-del]').forEach(btn => {
       btn.addEventListener('click', () => {
-        project.interlocks.splice(parseInt(btn.dataset.ilkDel, 10), 1);
-        markDirty();
+        const idx = parseInt(btn.dataset.ilkDel, 10);
+        const delId = project.interlocks[idx]?.id || '';
+        project.interlocks.splice(idx, 1);
+        markDirty(true, `안전 인터락 삭제 (${delId})`);
         renderInterlockTable();
       });
     });
   }
 
   function addNewInterlockRow() {
+    const newId = `INTLK_CUSTOM_${project.interlocks.length + 1}`;
     project.interlocks.push({
-      id: `INTLK_CUSTOM_${project.interlocks.length + 1}`,
+      id: newId,
       name: '신규 사용자 정의 안전 인터락',
       targetDeviceOrAxis: 'Axis_X',
       blockedOperation: 'MoveAny',
@@ -2778,7 +3106,7 @@
       alarmCode: 1010,
       emergencyAbort: false
     });
-    markDirty();
+    markDirty(true, `안전 인터락 추가 (${newId})`);
     renderInterlockTable();
   }
 
@@ -2824,20 +3152,24 @@
 
     container.querySelectorAll('[data-drv]').forEach(el => {
       el.addEventListener('change', () => {
-        project.fieldDrivers[parseInt(el.dataset.idx, 10)][el.dataset.drv] = el.value;
-        markDirty();
+        const drv = project.fieldDrivers[parseInt(el.dataset.idx, 10)];
+        drv[el.dataset.drv] = el.value;
+        markDirty(true, `통신 드라이버 변경 (${drv.id})`);
       });
     });
     container.querySelectorAll('[data-drv-bool]').forEach(chk => {
       chk.addEventListener('change', () => {
-        project.fieldDrivers[parseInt(chk.dataset.idx, 10)][chk.dataset.drvBool] = chk.checked;
-        markDirty();
+        const drv = project.fieldDrivers[parseInt(chk.dataset.idx, 10)];
+        drv[chk.dataset.drvBool] = chk.checked;
+        markDirty(true, `통신 드라이버 옵션 변경 (${drv.id})`);
       });
     });
     container.querySelectorAll('[data-drv-del]').forEach(btn => {
       btn.addEventListener('click', () => {
-        project.fieldDrivers.splice(parseInt(btn.dataset.drvDel, 10), 1);
-        markDirty();
+        const idx = parseInt(btn.dataset.drvDel, 10);
+        const delId = project.fieldDrivers[idx]?.id || '';
+        project.fieldDrivers.splice(idx, 1);
+        markDirty(true, `통신 드라이버 삭제 (${delId})`);
         renderFieldDriversConfig();
       });
     });
@@ -2845,8 +3177,9 @@
 
   function addNewFieldDriver() {
     project.fieldDrivers = project.fieldDrivers || [];
+    const newId = `DRV_PLC_${project.fieldDrivers.length + 1}`;
     project.fieldDrivers.push({
-      id: `DRV_PLC_${project.fieldDrivers.length + 1}`,
+      id: newId,
       name: '신규 외부 설비 통신 드라이버',
       protocol: 'ModbusTcp',
       endpoint: '192.168.10.50:502',
@@ -2854,7 +3187,7 @@
       useLoopbackSimulation: true,
       pollIntervalMs: 50
     });
-    markDirty();
+    markDirty(true, `통신 드라이버 추가 (${newId})`);
     renderFieldDriversConfig();
   }
 
