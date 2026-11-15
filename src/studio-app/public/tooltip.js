@@ -1364,7 +1364,7 @@
 
   function injectHelpToggleButton() {
     // Studio topbar
-    const studioBar = document.querySelector('.packml-controls');
+    const studioBar = document.querySelector('.studio-tools');
     if (studioBar && !document.getElementById('helpToggleBtn')) {
       const btn = document.createElement('button');
       btn.id = 'helpToggleBtn';

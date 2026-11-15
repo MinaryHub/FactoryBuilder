@@ -1446,3 +1446,24 @@ body.fb-resizing .node-inspector-drawer {
   box-shadow: none;
   transform: none;
 }
+
+
+/* ==================== Studio 헤더 정리: 편집 도구 / 설비 운전 바 분리 ==================== */
+.studio-tools { display: flex; align-items: center; gap: 5px; flex-wrap: wrap; }
+.run-bar {
+  display: flex; align-items: center; gap: 8px; flex-wrap: wrap;
+  padding: 6px 16px; background: #0a1220;
+  border-bottom: 1px solid var(--border);
+  border-left: 3px solid #f59e0b;
+}
+.run-bar-title { font-size: 11px; font-weight: 800; color: #fbbf24; letter-spacing: 0.04em; }
+.run-bar-status { display: flex; align-items: center; gap: 6px; }
+.run-chip {
+  font-size: 11px; color: var(--text-muted);
+  background: var(--bg-panel); border: 1px solid var(--border);
+  border-radius: 5px; padding: 2px 8px;
+}
+.run-chip strong { font-size: 11.5px; margin-left: 3px; }
+.run-bar-cmds { display: flex; align-items: center; gap: 4px; flex-wrap: wrap; }
+.run-bar-hal { margin-left: auto; font-size: 10.5px; color: var(--text-muted); max-width: 260px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.run-bar-emo { font-weight: 800; padding: 6px 16px; }

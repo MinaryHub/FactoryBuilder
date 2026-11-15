@@ -63,6 +63,8 @@
       // Selection
       this.selected = null; // { type: 'node' | 'sensor', id: string }
       this.multiSelectedNodeIds = new Set();
+      this.hovered = null; // { type, id } — 라벨은 선택/호버/충돌 부품에만 표시
+      this.mouseScreen = null; // { x, y } 캔버스 좌표 — 티칭점 라벨 근접 표시용
 
       // Ghost Placement Preview
       this.ghostSpec = null;
@@ -1551,12 +1553,21 @@
         }
 
         if (!this.dragMode) {
-          if (mx >= 0 && my >= 0 && mx <= rect.width && my <= rect.height) {
+          const inside = mx >= 0 && my >= 0 && mx <= rect.width && my <= rect.height;
+          let hov = null;
+          if (inside) {
             const pane = this.getPaneAt(mx, my);
             const g = pane ? this.pickGizmoHandle(mx, my, pane.id) : null;
             this.canvas.classList.toggle('scale-cursor', g?.kind === 'scale');
             this.canvas.classList.toggle('move-cursor', g?.kind === 'planar' || g?.kind === 'axis');
+            hov = pane ? this.findHitObject(mx, my, pane) : null;
           }
+          const prevMouse = this.mouseScreen;
+          this.mouseScreen = inside ? { x: mx, y: my } : null;
+          const hovChanged = (hov?.type !== this.hovered?.type) || (hov?.id !== this.hovered?.id);
+          this.hovered = hov;
+          // 호버 대상이 바뀌거나, 티칭점 근접 라벨 갱신을 위해 캔버스 안/밖 전환 시 다시 그림
+          if (hovChanged || (!!prevMouse !== !!this.mouseScreen) || (inside && this.showTeaching)) this.render();
           return;
         }
 
@@ -2119,8 +2130,13 @@
       if (this.frame?.nodes) {
         ctx.font = '600 10.5px "Segoe UI", sans-serif';
         ctx.textAlign = 'center';
+        const isSel = id => (this.selected?.type === 'node' && this.selected.id === id) || this.multiSelectedNodeIds.has(id);
+        const isHov = id => this.hovered?.type === 'node' && this.hovered.id === id;
         for (const n of this.frame.nodes) {
-          if (n.kind === 'Station' || n.kind === 'VisionCamera' || n.kind === 'RotaryAxis') {
+          // 라벨 겹침 방지: 선택·호버·충돌 중인 부품만 이름을 표시한다
+          if (!(isSel(n.id) || isHov(n.id) || n.isColliding)) continue;
+          if (n.kind === 'BaseFrame' && !isSel(n.id)) continue;
+          {
             const pt = this.projectInPane(n.worldCenterMm.x, n.worldCenterMm.y + n.sizeMm.y * 0.5 + 9, n.worldCenterMm.z, pane, vp);
             if (!pt.behind) {
               ctx.fillStyle = 'rgba(7, 11, 20, 0.72)';
@@ -2157,6 +2173,9 @@
         ctx.arc(p.sx, p.sy, 4.5, 0, Math.PI * 2);
         ctx.stroke();
 
+        // 티칭점 이름은 마우스가 가까이 있거나 부품을 드래그 중일 때만 표시
+        const near = this.mouseScreen && Math.hypot(this.mouseScreen.x - p.sx, this.mouseScreen.y - p.sy) < 36;
+        if (!near && !this.dragMode) continue;
         ctx.fillStyle = '#fde047';
         ctx.font = '10px Consolas, monospace';
         ctx.textAlign = 'left';

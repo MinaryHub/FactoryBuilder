@@ -4,7 +4,7 @@
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <title>FactoryBuilder Studio v1.9 — Multi-Unit FSM, Ladder, Vision, SECS/GEM &amp; HIL Runtime</title>
-  <link rel="stylesheet" href="/styles.css?v=3" />
+  <link rel="stylesheet" href="/styles.css?v=4" />
 </head>
 <body>
   <header class="topbar">
@@ -19,26 +19,8 @@
       </div>
     </div>
 
-    <div class="kernel-telemetry">
-      <div class="metric-chip">
-        <span class="metric-label">HAL KERNEL</span>
-        <span class="metric-val" id="halBackendBadge">Connecting...</span>
-      </div>
-      <div class="metric-chip">
-        <span class="metric-label">LOT COUNT</span>
-        <span class="metric-val mono" id="lotCountVal">0 / 0 pcs</span>
-      </div>
-      <div class="metric-chip">
-        <span class="metric-label">E-STOP</span>
-        <span class="metric-val badge-ok" id="estopBadge">NORMAL</span>
-      </div>
-      <div class="metric-chip">
-        <span class="metric-label">PACKML STATE</span>
-        <span class="packml-pill state-stopped" id="packMlBadge">STOPPED</span>
-      </div>
-    </div>
-
-    <div class="packml-controls">
+    <!-- 프로젝트 편집 영역: 파일 · 프로젝트/레시피 · 권한 · 다른 화면 열기 (설비 운전 버튼은 아래 운전 바로 분리) -->
+    <div class="studio-tools">
       <div class="project-file-bar" id="projectFileBar">
         <button class="btn btn-sm btn-project-new" id="btnProjectNew" title="새 설비 프로젝트 생성 (Alt+N)">📄 새 프로젝트</button>
         <button class="btn btn-sm btn-project-open" id="btnProjectOpen" title="저장된 프로젝트 또는 로컬 JSON 파일 열기 (Ctrl+O)">📂 열기</button>
@@ -49,23 +31,36 @@
         <button class="btn btn-sm btn-undo-redo" id="globalRedoBtn" disabled title="다시 실행할 편집 내역이 없습니다 (Ctrl+Y)">↪️ 재실행</button>
       </div>
       <select id="templateSelect" class="recipe-select" title="활성 프로젝트 / 설비 도메인 템플릿 빠른 전환"></select>
-      <select id="recipeSelect" class="recipe-select" title="Active Process Recipe"></select>
-      <button class="btn btn-reset" data-packml="Reset">RESET</button>
-      <button class="btn btn-start" data-packml="Start">START</button>
-      <button class="btn btn-hold" data-packml="Hold">HOLD</button>
-      <button class="btn btn-unhold" data-packml="Unhold">UNHOLD</button>
-      <button class="btn btn-stop" data-packml="Stop">STOP</button>
-      <button class="btn btn-abort" data-packml="Abort">EMO</button>
-      <button class="btn btn-clear" data-packml="Clear">CLEAR</button>
       <select id="studioRoleSelect" class="recipe-select" title="활성 보안 권한 등급 (RBAC)">
         <option value="Engineer" selected>🔓 Engineer</option>
         <option value="Operator">🔒 Operator (잠금)</option>
         <option value="Admin">🛡️ Admin</option>
       </select>
       <a class="btn btn-sm" href="http://127.0.0.1:5190" target="_blank" rel="noopener" style="text-decoration:none;border-color:#38bdf8;color:#7dd3fc;" title="가상 장비 3D 레이아웃 빌더 &amp; HIL 검증기(:5190) 열기">🏗️ 3D 설비 빌더</a>
-      <a class="btn btn-unhold" href="/hmi.html" target="_blank" style="text-decoration:none;" title="현장 오퍼레이터용 전용 터치 패널 열기">🖥️ 터치 HMI</a>
+      <a class="btn btn-sm" href="/hmi.html" target="_blank" style="text-decoration:none;" title="현장 오퍼레이터용 전용 터치 패널 열기">🖥️ 터치 HMI</a>
     </div>
   </header>
+
+  <!-- 설비 운전 바: 실제 설비를 움직이는 명령과 상태는 이 한 줄에만 모은다 -->
+  <div class="run-bar" role="toolbar" aria-label="설비 운전">
+    <span class="run-bar-title">설비 운전</span>
+    <div class="run-bar-status">
+      <span class="packml-pill state-stopped" id="packMlBadge">STOPPED</span>
+      <span class="run-chip">E-STOP <strong class="badge-ok" id="estopBadge">NORMAL</strong></span>
+      <span class="run-chip">LOT <strong class="mono" id="lotCountVal">0 / 0 pcs</strong></span>
+    </div>
+    <select id="recipeSelect" class="recipe-select" title="Active Process Recipe"></select>
+    <div class="run-bar-cmds">
+      <button class="btn btn-reset" data-packml="Reset">RESET</button>
+      <button class="btn btn-start" data-packml="Start">START</button>
+      <button class="btn btn-hold" data-packml="Hold">HOLD</button>
+      <button class="btn btn-unhold" data-packml="Unhold">UNHOLD</button>
+      <button class="btn btn-stop" data-packml="Stop">STOP</button>
+      <button class="btn btn-clear" data-packml="Clear">CLEAR</button>
+    </div>
+    <span class="run-bar-hal" title="HAL 커널 백엔드">HAL: <span id="halBackendBadge">Connecting...</span></span>
+    <button class="btn btn-abort run-bar-emo" data-packml="Abort">🛑 EMO 비상정지</button>
+  </div>
 
   <div id="alarmBanner" class="alarm-banner hidden">
     <div class="alarm-banner-text" id="alarmBannerText"></div>
@@ -1244,6 +1239,6 @@
   <script src="/packml-guard.js?v=1"></script>
   <script src="/app.js?v=4"></script>
   <script src="/resizer.js?v=2"></script>
-  <script src="/tooltip.js?v=3"></script>
+  <script src="/tooltip.js?v=4"></script>
 </body>
 </html>

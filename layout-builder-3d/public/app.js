@@ -132,6 +132,35 @@
     if (!renderer) return;
     renderer.selected = selected;
     renderer.multiSelectedNodeIds = new Set(multiSelectedNodeIds);
+    updateSelectionToolState();
+  }
+
+  // 선택 도구는 실제 편집 가능한 부품이 선택됐을 때만, 정렬 도구는 2개 이상 선택됐을 때만 활성화
+  function updateSelectionToolState() {
+    const selNode = selected?.type === 'node' ? layout?.nodes?.find(n => n.id === selected.id) : null;
+    const hasSel = (selNode && selNode.kind !== 'BaseFrame') || selected?.type === 'sensor';
+    const multiCount = new Set([...multiSelectedNodeIds, ...(selected?.type === 'node' ? [selected.id] : [])]).size;
+    document.querySelectorAll('[data-needs-sel]').forEach(b => { b.disabled = !hasSel; });
+    document.querySelectorAll('[data-needs-multi]').forEach(b => { b.disabled = multiCount < 2; });
+  }
+
+  // ▾ 드롭다운 메뉴: 바깥 클릭 / Esc 로 닫고, 한 번에 하나만 열린다
+  function bindToolbarMenus() {
+    const menus = [...document.querySelectorAll('details.tb-menu')];
+    menus.forEach(m => m.addEventListener('toggle', () => {
+      if (m.open) menus.forEach(o => { if (o !== m) o.open = false; });
+    }));
+    document.addEventListener('click', e => {
+      menus.forEach(m => { if (m.open && !m.contains(e.target)) m.open = false; });
+    });
+    window.addEventListener('keydown', e => {
+      const typing = ['INPUT', 'SELECT', 'TEXTAREA'].includes(document.activeElement?.tagName);
+      if (e.key === 'Escape') menus.forEach(m => { m.open = false; });
+      if (e.key === '?' && !typing) {
+        const sc = document.getElementById('shortcutMenuBtn')?.parentElement;
+        if (sc) sc.open = !sc.open;
+      }
+    });
   }
 
   // ==================== Client-Side Zero-Latency Kinematic Pose Helper ====================
@@ -1549,6 +1578,8 @@
   }
 
   // ==================== Property Inspector ====================
+  const inspectorOpenSections = new Set();
+
   function renderInspector() {
     const box = document.getElementById('inspectorContainer');
     if (!layout || !selected) return;
@@ -1671,136 +1702,142 @@
     ];
     const uniqueSyms = [...new Set(allSyms)];
 
+    const kindLabels = {
+      BaseFrame: '베이스 프레임', GantryFrame: '갠트리 프레임', Station: '공정 스테이션', Conveyor: '컨베이어',
+      LinearAxis: '직교 서보축', RotaryAxis: '회전축/턴테이블', PneumaticCylinder: '공압 실린더',
+      VacuumTool: '진공 그리퍼', VisionCamera: '비전 카메라'
+    };
+    const colRoleLabels = { None: '충돌 판정 안 함', StaticFixture: '고정 구조물', MovingAssembly: '이동 기구', ClampJaw: '클램프 조', EndEffector: '툴 끝단(노즐 등)' };
+    const stRoleLabels = { None: '없음', PickLoader: '자재 공급(픽업)', VisionAlign: '비전 정렬', ProcessStage: '공정 스테이지', UnloadBuffer: '배출 버퍼' };
+    const bindLabels = { None: '연동 안 함', ServoAxis: '서보축 위치', CylinderStroke: '실린더 스트로크', VacuumState: '진공 상태', DigitalOutput: '디지털 출력(DO)', HandshakeSignal: '핸드셰이크 신호' };
+    const opt = (list, labels, cur) => list.map(v => `<option value="${v}" ${v === cur ? 'selected' : ''}>${labels[v] || v}</option>`).join('');
+    const hasBinding = n.motion.bindingType && n.motion.bindingType !== 'None';
+
     box.innerHTML = `
       <div class="section-title">
-        <span>🔩 기구 노드 속성 (${escapeHtml(n.id)})</span>
+        <span>🔩 ${escapeHtml(n.name)} <span style="color:#94a3b8;font-weight:400;font-size:11px;">${escapeHtml(kindLabels[n.kind] || n.kind)}</span></span>
         <button id="btnDeleteSelected" class="btn btn-xs btn-danger">삭제</button>
       </div>
       <div style="font-size:10.5px;color:#7dd3fc;margin-bottom:6px;" class="mono">
         월드 중심: [${wp.x.toFixed(1)}, ${wp.y.toFixed(1)}, ${wp.z.toFixed(1)} mm] · 월드 회전: ${wp.yawDeg.toFixed(0)}°
       </div>
       <div style="display:flex;flex-direction:column;gap:7px;">
-        <div class="form-grid-2">
-          <div>
-            <label class="field-lbl">부품 명칭</label>
-            <input id="nName" type="text" value="${escapeHtml(n.name)}" />
-          </div>
-          <div>
-            <label class="field-lbl">부품 종류 (Kind)</label>
-            <select id="nKind">
-              ${kinds.map(k => `<option value="${k}" ${k === n.kind ? 'selected' : ''}>${k}</option>`).join('')}
-            </select>
-          </div>
+        <div>
+          <label class="field-lbl">이름</label>
+          <input id="nName" type="text" value="${escapeHtml(n.name)}" />
         </div>
 
         <div>
-          <label class="field-lbl">기구학 부모 노드 (변경 시 월드 좌표 자동 보존)</label>
-          <select id="nParent">${parentOpts}</select>
-        </div>
-
-        <div>
-          <label class="field-lbl">로컬 기준 좌표 [X, Y(높이), Z(전후)] (mm)</label>
+          <label class="field-lbl">위치 [X 좌우, Y 높이, Z 전후] (mm)${n.parentId ? ' — 부모 기준' : ''}</label>
           <div class="form-grid-3">
-            <input id="nPx" type="number" step="1" value="${n.localPosMm.x}" />
-            <input id="nPy" type="number" step="1" value="${n.localPosMm.y}" />
-            <input id="nPz" type="number" step="1" value="${n.localPosMm.z}" />
+            <input id="nPx" type="number" step="1" value="${n.localPosMm.x}" title="X (좌우)" />
+            <input id="nPy" type="number" step="1" value="${n.localPosMm.y}" title="Y (높이)" />
+            <input id="nPz" type="number" step="1" value="${n.localPosMm.z}" title="Z (전후)" />
           </div>
         </div>
 
-        <div class="form-grid-2">
-          <div>
-            <label class="field-lbl">수평 회전각 LocalYaw (°)</label>
+        <div>
+          <label class="field-lbl">회전 (°)</label>
+          <div style="display:grid;grid-template-columns:1.4fr repeat(4,1fr);gap:3px;">
             <input id="nYaw" type="number" step="15" value="${n.localYawDeg || 0}" />
-          </div>
-          <div>
-            <label class="field-lbl">빠른 각도 지정</label>
-            <div style="display:grid;grid-template-columns:repeat(4,1fr);gap:3px;">
-              <button class="btn btn-xs" data-qyaw="0">0°</button>
-              <button class="btn btn-xs" data-qyaw="90">90°</button>
-              <button class="btn btn-xs" data-qyaw="180">180°</button>
-              <button class="btn btn-xs" data-qyaw="270">270°</button>
-            </div>
+            <button class="btn btn-xs" data-qyaw="0">0°</button>
+            <button class="btn btn-xs" data-qyaw="90">90°</button>
+            <button class="btn btn-xs" data-qyaw="180">180°</button>
+            <button class="btn btn-xs" data-qyaw="270">270°</button>
           </div>
         </div>
 
         <div>
-          <label class="field-lbl">외형 치수 [가로 W, 높이 H, 깊이 D] (mm)</label>
+          <label class="field-lbl">크기 [가로 W, 높이 H, 깊이 D] (mm)</label>
           <div class="form-grid-3">
-            <input id="nSx" type="number" step="1" value="${n.sizeMm.x}" />
-            <input id="nSy" type="number" step="1" value="${n.sizeMm.y}" />
-            <input id="nSz" type="number" step="1" value="${n.sizeMm.z}" />
+            <input id="nSx" type="number" step="1" value="${n.sizeMm.x}" title="가로 W" />
+            <input id="nSy" type="number" step="1" value="${n.sizeMm.y}" title="높이 H" />
+            <input id="nSz" type="number" step="1" value="${n.sizeMm.z}" title="깊이 D" />
           </div>
         </div>
 
-        <div class="form-grid-2">
-          <div>
-            <label class="field-lbl">충돌 판정 역할 (Collision)</label>
-            <select id="nColRole">
-              ${colRoles.map(r => `<option value="${r}" ${r === n.collisionRole ? 'selected' : ''}>${r}</option>`).join('')}
-            </select>
-          </div>
-          <div>
-            <label class="field-lbl">공정 스테이션 역할 (티칭 매핑)</label>
-            <select id="nStRole">
-              ${stRoles.map(r => `<option value="${r}" ${r === n.stationRole ? 'selected' : ''}>${r}</option>`).join('')}
-            </select>
-          </div>
-        </div>
-
-        <div class="form-grid-2">
-          <div>
-            <label class="field-lbl">연동 티칭 포지션 ID</label>
-            <input id="nTeachId" class="mono" type="text" placeholder="예: Pos_PickTray" value="${escapeHtml(n.linkedTeachingPosId || '')}" />
-          </div>
-          <div>
-            <label class="field-lbl">표시 색상 (Hex)</label>
-            <input id="nColor" class="mono" type="text" value="${escapeHtml(n.colorHex || '#334155')}" />
-          </div>
-        </div>
-
-        <hr style="border:none;border-top:1px solid #26354d;margin:2px 0;" />
-
-        <div class="form-grid-2">
-          <div>
-            <label class="field-lbl">FB 구동 바인딩 타입</label>
-            <select id="nBindType">
-              ${bindTypes.map(b => `<option value="${b}" ${b === n.motion.bindingType ? 'selected' : ''}>${b}</option>`).join('')}
-            </select>
-          </div>
-          <div>
-            <label class="field-lbl">FB 대상 심볼 ID (축/실린더/진공)</label>
-            <input id="nBindTarget" list="fbSymbolDatalist" class="mono" type="text" value="${escapeHtml(n.motion.targetId || '')}" />
-            <datalist id="fbSymbolDatalist">
-              ${uniqueSyms.map(s => `<option value="${escapeHtml(s)}"></option>`).join('')}
-            </datalist>
-          </div>
-        </div>
-
-        <div>
-          <label class="field-lbl">구동 방향 벡터 [Vx, Vy, Vz] &amp; 배율(Scale)</label>
-          <div style="display:grid;grid-template-columns:1fr 1fr 1fr 1fr;gap:4px;">
-            <input id="nVx" type="number" step="0.1" value="${n.motion.axisVector.x}" title="Vx" />
-            <input id="nVy" type="number" step="0.1" value="${n.motion.axisVector.y}" title="Vy" />
-            <input id="nVz" type="number" step="0.1" value="${n.motion.axisVector.z}" title="Vz" />
-            <input id="nScale" type="number" step="0.1" value="${n.motion.scale}" title="Scale" />
-          </div>
-        </div>
-
-        <div class="form-grid-2">
-          <div>
-            <label class="field-lbl">기구 하드리미트 [Neg ~ Pos]</label>
+        <details class="insp-advanced" data-insp-section="fb" ${inspectorOpenSections.has('fb') || hasBinding ? 'open' : ''}>
+          <summary>🔗 FactoryBuilder 연동 ${hasBinding ? `· ${escapeHtml(bindLabels[n.motion.bindingType] || n.motion.bindingType)}` : ''}${n.linkedTeachingPosId ? ` · 🎯${escapeHtml(n.linkedTeachingPosId)}` : ''}</summary>
+          <div style="display:flex;flex-direction:column;gap:7px;">
             <div class="form-grid-2">
-              <input id="nLimNeg" type="number" value="${n.motion.hardLimitNeg}" />
-              <input id="nLimPos" type="number" value="${n.motion.hardLimitPos}" />
+              <div>
+                <label class="field-lbl">움직임 연동</label>
+                <select id="nBindType">${opt(bindTypes, bindLabels, n.motion.bindingType)}</select>
+              </div>
+              <div>
+                <label class="field-lbl">대상 심볼 (축/실린더/진공)</label>
+                <input id="nBindTarget" list="fbSymbolDatalist" class="mono" type="text" value="${escapeHtml(n.motion.targetId || '')}" />
+                <datalist id="fbSymbolDatalist">
+                  ${uniqueSyms.map(s => `<option value="${escapeHtml(s)}"></option>`).join('')}
+                </datalist>
+              </div>
+            </div>
+            <div class="form-grid-2">
+              <div>
+                <label class="field-lbl">스테이션 역할</label>
+                <select id="nStRole">${opt(stRoles, stRoleLabels, n.stationRole)}</select>
+              </div>
+              <div>
+                <label class="field-lbl">연결된 티칭 포지션</label>
+                <input id="nTeachId" class="mono" type="text" placeholder="예: Pos_PickTray" value="${escapeHtml(n.linkedTeachingPosId || '')}" />
+              </div>
             </div>
           </div>
-          <div>
-            <label class="field-lbl">양방향 클램프 반폭(mm)</label>
-            <input id="nJawSpan" type="number" step="1" value="${n.motion.symmetricJawHalfSpanMm || 0}" />
+        </details>
+
+        <details class="insp-advanced" data-insp-section="adv" ${inspectorOpenSections.has('adv') ? 'open' : ''}>
+          <summary>⚙ 고급 설정</summary>
+          <div style="display:flex;flex-direction:column;gap:7px;">
+            <div class="form-grid-2">
+              <div>
+                <label class="field-lbl">부품 종류</label>
+                <select id="nKind">${opt(kinds, kindLabels, n.kind)}</select>
+              </div>
+              <div>
+                <label class="field-lbl">충돌 판정</label>
+                <select id="nColRole">${opt(colRoles, colRoleLabels, n.collisionRole)}</select>
+              </div>
+            </div>
+            <div>
+              <label class="field-lbl">부모 부품 (변경해도 현재 위치는 유지)</label>
+              <select id="nParent">${parentOpts}</select>
+            </div>
+            <div>
+              <label class="field-lbl">구동 방향 벡터 [Vx, Vy, Vz] · 배율</label>
+              <div style="display:grid;grid-template-columns:1fr 1fr 1fr 1fr;gap:4px;">
+                <input id="nVx" type="number" step="0.1" value="${n.motion.axisVector.x}" title="Vx" />
+                <input id="nVy" type="number" step="0.1" value="${n.motion.axisVector.y}" title="Vy" />
+                <input id="nVz" type="number" step="0.1" value="${n.motion.axisVector.z}" title="Vz" />
+                <input id="nScale" type="number" step="0.1" value="${n.motion.scale}" title="Scale" />
+              </div>
+            </div>
+            <div class="form-grid-2">
+              <div>
+                <label class="field-lbl">이동 한계 [− ~ +]</label>
+                <div class="form-grid-2">
+                  <input id="nLimNeg" type="number" value="${n.motion.hardLimitNeg}" />
+                  <input id="nLimPos" type="number" value="${n.motion.hardLimitPos}" />
+                </div>
+              </div>
+              <div>
+                <label class="field-lbl">클램프 반폭 (mm)</label>
+                <input id="nJawSpan" type="number" step="1" value="${n.motion.symmetricJawHalfSpanMm || 0}" />
+              </div>
+            </div>
+            <div>
+              <label class="field-lbl">표시 색상</label>
+              <input id="nColor" class="mono" type="text" value="${escapeHtml(n.colorHex || '#334155')}" />
+            </div>
           </div>
-        </div>
+        </details>
       </div>
     `;
+
+    // 접기 상태는 다른 부품을 선택해도 유지
+    box.querySelectorAll('details[data-insp-section]').forEach(d => d.addEventListener('toggle', () => {
+      if (d.open) inspectorOpenSections.add(d.dataset.inspSection);
+      else inspectorOpenSections.delete(d.dataset.inspSection);
+    }));
 
     document.getElementById('nParent').addEventListener('change', e => {
       reparentEntityPreserveWorld({ type: 'node', id: n.id }, e.target.value || null);
@@ -2024,6 +2061,7 @@
 
   // ==================== UI Control Bindings ====================
   function bindUiControls() {
+    bindToolbarMenus();
     // Bridge Controls
     document.getElementById('btnConnectFb').addEventListener('click', async () => {
       const url = document.getElementById('fbUrlInput').value.trim();
@@ -2261,7 +2299,6 @@
     document.getElementById('btnDuplicate').addEventListener('click', duplicateSelected);
     document.getElementById('btnRotate90').addEventListener('click', () => rotateSelected90(1));
     document.getElementById('btnDropFloor').addEventListener('click', dropSelectedToSurface);
-    document.getElementById('btnFocusSel').addEventListener('click', () => renderer?.focusOnSelection());
     document.getElementById('btnAlignZ').addEventListener('click', () => alignSelectedAxis('z'));
     document.getElementById('btnAlignX').addEventListener('click', () => alignSelectedAxis('x'));
     document.getElementById('btnDistributeX').addEventListener('click', distributeSelectedAlongX);
