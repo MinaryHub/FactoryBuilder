@@ -309,7 +309,7 @@
       lastKnownLayoutSignature = `${layout.layoutId}:${layout.name}`;
       pendingLayoutSyncCount++;
       try {
-        await apiJson('/api/layout', 'PUT', layout);
+        await apiJson('api/layout', 'PUT', layout);
       } finally {
         pendingLayoutSyncCount = Math.max(0, pendingLayoutSyncCount - 1);
         optimisticFreezeUntilMs = performance.now() + 180;
@@ -322,7 +322,7 @@
     if (!chk?.checked || !layout || !telemetry?.connected) return;
     clearTimeout(liveTeachTimer);
     liveTeachTimer = setTimeout(async () => {
-      const res = await apiJson('/api/bridge/sync-to-fb', 'POST', {
+      const res = await apiJson('api/bridge/sync-to-fb', 'POST', {
         deployAsNewProject: false,
         rebuildSequence: false,
         layout
@@ -371,7 +371,7 @@
     bindKeyboardShortcuts();
     initColumnSplitters();
 
-    const state = await apiJson('/api/state');
+    const state = await apiJson('api/state');
     applyFullState(state);
     connectLiveWebSocket();
   }
@@ -1334,8 +1334,11 @@
   }
 
   function connectLiveWebSocket() {
-    const proto = location.protocol === 'https:' ? 'wss:' : 'ws:';
-    const ws = new WebSocket(`${proto}//${location.host}/ws/live`);
+    // 상대 경로로 계산해서 단독 실행(/)과 FactoryBuilder 내장(/layout3d/) 모두에서 동작
+    const wsUrl = new URL('ws/live', location.href);
+    wsUrl.protocol = location.protocol === 'https:' ? 'wss:' : 'ws:';
+    wsUrl.search = '';
+    const ws = new WebSocket(wsUrl);
     ws.onmessage = async ev => {
       try {
         const msg = JSON.parse(ev.data);
@@ -1372,7 +1375,7 @@
         const sig = `${msg.layoutId}:${msg.layoutName}`;
         if (lastKnownLayoutSignature && sig !== lastKnownLayoutSignature && !holdOptimistic) {
           lastKnownLayoutSignature = sig;
-          layout = await apiJson('/api/layout');
+          layout = await apiJson('api/layout');
           document.getElementById('layoutNameInput').value = layout.name || '';
           validateSelectionExists();
           renderSceneTree();
@@ -1922,7 +1925,7 @@
         const val = parseFloat(rng.value) || 0;
         const lbl = document.getElementById(`prevVal_${rng.dataset.prevSym}`);
         if (lbl) lbl.textContent = val.toFixed(1);
-        apiJson('/api/verification/preview-override', 'POST', { symbolId: rng.dataset.prevSym, value: val });
+        apiJson('api/verification/preview-override', 'POST', { symbolId: rng.dataset.prevSym, value: val });
       });
     });
   }
@@ -1970,7 +1973,7 @@
 
     box.querySelectorAll('[data-jog-ax]').forEach(btn => {
       btn.addEventListener('click', async () => {
-        const res = await apiJson('/api/bridge/command/manual', 'POST', {
+        const res = await apiJson('api/bridge/command/manual', 'POST', {
           kind: 'AxisMoveNamed',
           target: btn.dataset.jogAx,
           argument: btn.dataset.jogPos
@@ -1981,7 +1984,7 @@
 
     box.querySelectorAll('[data-cmd-kind]').forEach(btn => {
       btn.addEventListener('click', async () => {
-        const res = await apiJson('/api/bridge/command/manual', 'POST', {
+        const res = await apiJson('api/bridge/command/manual', 'POST', {
           kind: btn.dataset.cmdKind,
           target: btn.dataset.cmdT,
           argument: btn.dataset.cmdA
@@ -2065,7 +2068,7 @@
     // Bridge Controls
     document.getElementById('btnConnectFb').addEventListener('click', async () => {
       const url = document.getElementById('fbUrlInput').value.trim();
-      const res = await apiJson('/api/bridge/settings', 'POST', {
+      const res = await apiJson('api/bridge/settings', 'POST', {
         factoryBuilderBaseUrl: url,
         autoAdaptOnProjectChange: document.getElementById('chkAutoAdapt').checked,
         closedLoopSensorFeedback: document.getElementById('chkClosedLoopSensor').checked,
@@ -2076,7 +2079,7 @@
     });
 
     const pushHilFlags = async () => {
-      const res = await apiJson('/api/bridge/settings', 'POST', {
+      const res = await apiJson('api/bridge/settings', 'POST', {
         factoryBuilderBaseUrl: document.getElementById('fbUrlInput').value.trim(),
         autoAdaptOnProjectChange: document.getElementById('chkAutoAdapt').checked,
         closedLoopSensorFeedback: document.getElementById('chkClosedLoopSensor').checked,
@@ -2090,7 +2093,7 @@
 
     document.getElementById('btnPullFromFb').addEventListener('click', async () => {
       pushUndoSnapshot();
-      const res = await apiJson('/api/bridge/pull-project', 'POST', { forceSynthesize: true });
+      const res = await apiJson('api/bridge/pull-project', 'POST', { forceSynthesize: true });
       if (res.accepted && res.layout) {
         layout = res.layout;
         lastKnownLayoutSignature = `${layout.layoutId}:${layout.name}`;
@@ -2106,7 +2109,7 @@
     });
 
     document.getElementById('btnSyncToFb').addEventListener('click', async () => {
-      const res = await apiJson('/api/bridge/sync-to-fb', 'POST', {
+      const res = await apiJson('api/bridge/sync-to-fb', 'POST', {
         deployAsNewProject: false,
         rebuildSequence: false,
         layout
@@ -2122,7 +2125,7 @@
       const eqName = prompt('새 설비 프로젝트 이름:', layout?.name || '3D 레이아웃 검증 설비');
       if (!eqName) return;
 
-      const res = await apiJson('/api/bridge/sync-to-fb', 'POST', {
+      const res = await apiJson('api/bridge/sync-to-fb', 'POST', {
         deployAsNewProject: true,
         rebuildSequence: true,
         newSlug: eqId.toLowerCase(),
@@ -2138,7 +2141,7 @@
     document.getElementById('btnLoadPreset').addEventListener('click', async () => {
       pushUndoSnapshot();
       const presetId = document.getElementById('presetSelect').value;
-      const res = await apiJson('/api/layouts/preset', 'POST', { presetId });
+      const res = await apiJson('api/layouts/preset', 'POST', { presetId });
       if (res.accepted && res.layout) {
         layout = res.layout;
         lastKnownLayoutSignature = `${layout.layoutId}:${layout.name}`;
@@ -2161,7 +2164,7 @@
       layout.name = document.getElementById('layoutNameInput').value.trim() || layout.name;
       const fileId = prompt('저장할 3D 레이아웃 파일 ID:', layout.layoutId || 'custom-layout-01');
       if (!fileId) return;
-      const res = await apiJson('/api/layouts/save', 'POST', { fileId, layout });
+      const res = await apiJson('api/layouts/save', 'POST', { fileId, layout });
       if (res.savedLayouts) populateSavedLayouts(res.savedLayouts);
       showToast(res.message, res.accepted);
     });
@@ -2170,7 +2173,7 @@
       const fileId = document.getElementById('savedLayoutSelect').value;
       if (!fileId) return;
       pushUndoSnapshot();
-      const res = await apiJson('/api/layouts/open', 'POST', { fileId });
+      const res = await apiJson('api/layouts/open', 'POST', { fileId });
       if (res.accepted && res.layout) {
         layout = res.layout;
         lastKnownLayoutSignature = `${layout.layoutId}:${layout.name}`;
@@ -2323,24 +2326,24 @@
     });
 
     document.getElementById('btnRespawnWp').addEventListener('click', async () => {
-      const res = await apiJson('/api/verification/respawn', 'POST');
+      const res = await apiJson('api/verification/respawn', 'POST');
       showToast(res.message, true);
     });
 
     document.getElementById('btnResetVerify').addEventListener('click', async () => {
-      const res = await apiJson('/api/verification/reset', 'POST');
+      const res = await apiJson('api/verification/reset', 'POST');
       showToast(res.message, true);
     });
 
     document.getElementById('btnClearPreview').addEventListener('click', async () => {
-      const res = await apiJson('/api/verification/preview-override', 'POST', { clearAll: true });
+      const res = await apiJson('api/verification/preview-override', 'POST', { clearAll: true });
       showToast(res.message, true);
     });
 
     // PackML buttons
     document.querySelectorAll('[data-packml]').forEach(btn => {
       btn.addEventListener('click', async () => {
-        const res = await apiJson('/api/bridge/command/packml', 'POST', { command: btn.dataset.packml });
+        const res = await apiJson('api/bridge/command/packml', 'POST', { command: btn.dataset.packml });
         showToast(`PackML [${btn.dataset.packml}]: ${res.message}`, res.accepted);
       });
     });
@@ -2365,27 +2368,27 @@
       if (s && !s.parentId) s.centerMm.x = 145;
       syncLocalFramePreview();
       updateUndoRedoButtons();
-      await apiJson('/api/layout', 'PUT', layout);
-      await apiJson('/api/verification/respawn', 'POST');
+      await apiJson('api/layout', 'PUT', layout);
+      await apiJson('api/verification/respawn', 'POST');
       renderInspector();
       showToast('3D 공급 로더를 X=145mm로 이동했습니다 (종속 센서 자동 추종). 이제 [▶ Start] 운전 시 Air-Pick이 검출됩니다!', true);
     });
 
     document.getElementById('btnTestTeachFix').addEventListener('click', async () => {
-      const res = await apiJson('/api/bridge/sync-to-fb', 'POST', {
+      const res = await apiJson('api/bridge/sync-to-fb', 'POST', {
         deployAsNewProject: false,
         rebuildSequence: false,
         layout
       });
-      await apiJson('/api/verification/respawn', 'POST');
+      await apiJson('api/verification/respawn', 'POST');
       showToast(`3D 스테이션 좌표로 FB 티칭 보정 완료: ${res.message}`, res.accepted);
     });
 
     document.getElementById('btnTestInterlock').addEventListener('click', async () => {
-      await apiJson('/api/bridge/command/packml', 'POST', { command: 'Reset' });
-      await apiJson('/api/bridge/command/manual', 'POST', { kind: 'AxisMoveAbs', target: 'Axis_Z', argument: '45' });
+      await apiJson('api/bridge/command/packml', 'POST', { command: 'Reset' });
+      await apiJson('api/bridge/command/manual', 'POST', { kind: 'AxisMoveAbs', target: 'Axis_Z', argument: '45' });
       setTimeout(async () => {
-        const res = await apiJson('/api/bridge/command/manual', 'POST', { kind: 'AxisMoveAbs', target: 'Axis_X', argument: '210' });
+        const res = await apiJson('api/bridge/command/manual', 'POST', { kind: 'AxisMoveAbs', target: 'Axis_X', argument: '210' });
         showToast(`[Safe-Z 인터락 검증 결과] ${res.message}`, !res.accepted);
       }, 650);
     });
