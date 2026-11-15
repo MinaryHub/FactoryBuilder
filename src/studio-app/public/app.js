@@ -320,9 +320,33 @@
     return project.units[selectedUnitIndex];
   }
 
+  // 2단 내비게이션: 모드 선택 시 해당 모드의 세부 탭만 보이고, 모드별 마지막 탭을 기억한다
+  const lastTabByMode = {};
+  function storageGet(k) { try { return localStorage.getItem(k); } catch { return null; } }
+  function storageSet(k, v) { try { localStorage.setItem(k, v); } catch { /* 저장 불가 환경 무시 */ } }
+
+  function activateMode(mode) {
+    document.querySelectorAll('.mode-btn').forEach(b => b.classList.toggle('active', b.dataset.mode === mode));
+    const tabs = [...document.querySelectorAll('.tab-btn')];
+    tabs.forEach(b => b.classList.toggle('hidden', b.dataset.mode !== mode));
+    const target = tabs.find(b => b.dataset.tab === lastTabByMode[mode] && b.dataset.mode === mode)
+      || tabs.find(b => b.dataset.mode === mode);
+    target?.click();
+  }
+
+  function bindModeNavigation() {
+    document.querySelectorAll('.mode-btn').forEach(btn => btn.addEventListener('click', () => activateMode(btn.dataset.mode)));
+    const savedTab = storageGet('fb.studio.lastTab');
+    const savedBtn = savedTab && document.querySelector(`.tab-btn[data-tab="${CSS.escape(savedTab)}"]`);
+    if (savedBtn) lastTabByMode[savedBtn.dataset.mode] = savedTab;
+    activateMode(savedBtn?.dataset.mode || 'design');
+  }
+
   function bindGlobalControls() {
     document.querySelectorAll('.tab-btn').forEach(btn => {
       btn.addEventListener('click', () => {
+        lastTabByMode[btn.dataset.mode] = btn.dataset.tab;
+        storageSet('fb.studio.lastTab', btn.dataset.tab);
         document.querySelectorAll('.tab-btn').forEach(b => b.classList.remove('active'));
         document.querySelectorAll('.tab-panel').forEach(p => p.classList.remove('active'));
         btn.classList.add('active');
@@ -334,6 +358,7 @@
         if (btn.dataset.tab === 'tab-rt-scurve') pollRtMotionIfActive(true);
       });
     });
+    bindModeNavigation();
 
     document.querySelectorAll('[data-packml]').forEach(btn => {
       btn.addEventListener('click', async () => {

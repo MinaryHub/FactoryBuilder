@@ -4,7 +4,7 @@
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <title>FactoryBuilder Studio v1.9 — Multi-Unit FSM, Ladder, Vision, SECS/GEM &amp; HIL Runtime</title>
-  <link rel="stylesheet" href="/styles.css?v=4" />
+  <link rel="stylesheet" href="/styles.css?v=5" />
 </head>
 <body>
   <header class="topbar">
@@ -71,25 +71,35 @@
   </div>
   <div id="manualFeedbackToast" class="toast hidden" style="margin:6px 16px 0 16px;"></div>
 
+  <!-- 2단 내비게이션: 작업 단계(모드) → 세부 화면. 전문 진단 화면은 "고급"에 둔다 -->
   <nav class="tabbar">
-    <button class="tab-btn active" data-tab="tab-twin">1. 다중 유닛 FSM &amp; 운전 관제</button>
-    <button class="tab-btn" data-tab="tab-hal">2. 하드웨어 · Force · 래더(LD)</button>
-    <button class="tab-btn" data-tab="tab-codegen">3. 코드생성 &amp; Diff</button>
-    <button class="tab-btn" data-tab="tab-drivers">4. SDK · EtherCAT · 양방향 GEM</button>
-    <button class="tab-btn" data-tab="tab-logs">5. 감사(Audit) 이력</button>
-    <button class="tab-btn" data-tab="tab-fat">6. FAT 검증</button>
-    <button class="tab-btn" data-tab="tab-scope">7. 오실로스코프</button>
-    <button class="tab-btn" data-tab="tab-vision">8. 비전 &amp; 캘리브레이션</button>
-    <button class="tab-btn" data-tab="tab-spc">9. BangDB · SPC/FDC</button>
-    <button class="tab-btn" data-tab="tab-wafer-oee">10. 웨이퍼 맵 &amp; OEE 분석</button>
-    <button class="tab-btn" data-tab="tab-logistics">11. E84 물류 &amp; 라인 관제</button>
-    <button class="tab-btn" data-tab="tab-trace-apc">12. 자재추적 · R2R · 블랙박스</button>
-    <button class="tab-btn" data-tab="tab-rt-scurve">13. S-Curve 모션 · Ubuntu RT</button>
-    <div class="tabbar-right">
-      <button class="btn btn-sm" id="resetPaneLayoutBtn" title="마우스로 조절한 모든 내부 창 가로·세로 크기를 기본 비율로 초기화">📐 창 초기화</button>
-      <span id="dirtyIndicator" class="dirty-badge hidden">● 미저장 변경사항 있음</span>
-      <span id="wsStatusDot" class="ws-dot offline"></span>
-      <span id="wsStatusText" class="ws-text">Disconnected</span>
+    <div class="mode-bar" role="tablist" aria-label="작업 단계">
+      <button class="mode-btn active" data-mode="design" title="설비 동작 순서(시퀀스)를 설계하고 제어 코드를 생성합니다">✏️ 설계</button>
+      <button class="mode-btn" data-mode="connect" title="I/O·필드버스·CNC·비전 등 실제 하드웨어와 연결합니다">🔌 연결</button>
+      <button class="mode-btn" data-mode="verify" title="출하 전 FAT 검증과 신호 파형으로 동작을 확인합니다">🧪 검증</button>
+      <button class="mode-btn" data-mode="analyze" title="생산 실적·품질·물류·추적 데이터를 확인합니다">📊 생산·분석</button>
+      <button class="mode-btn mode-btn-adv" data-mode="advanced" title="모션 궤적·실시간 커널 진단과 감사 이력 (전문가용)">⚙ 고급</button>
+      <div class="tabbar-right">
+        <button class="btn btn-sm" id="resetPaneLayoutBtn" title="마우스로 조절한 모든 내부 창 가로·세로 크기를 기본 비율로 초기화">📐 창 초기화</button>
+        <span id="dirtyIndicator" class="dirty-badge hidden">● 미저장 변경사항 있음</span>
+        <span id="wsStatusDot" class="ws-dot offline"></span>
+        <span id="wsStatusText" class="ws-text">Disconnected</span>
+      </div>
+    </div>
+    <div class="subtab-bar">
+      <button class="tab-btn active" data-mode="design" data-tab="tab-twin">시퀀스 (FSM) · 운전 관제</button>
+      <button class="tab-btn" data-mode="design" data-tab="tab-codegen">코드 생성 · 변경 비교</button>
+      <button class="tab-btn" data-mode="connect" data-tab="tab-hal">I/O · 래더</button>
+      <button class="tab-btn" data-mode="connect" data-tab="tab-drivers">통신 드라이버 · GEM</button>
+      <button class="tab-btn" data-mode="connect" data-tab="tab-vision">비전 · 캘리브레이션</button>
+      <button class="tab-btn" data-mode="verify" data-tab="tab-fat">FAT 검증</button>
+      <button class="tab-btn" data-mode="verify" data-tab="tab-scope">오실로스코프</button>
+      <button class="tab-btn" data-mode="analyze" data-tab="tab-wafer-oee">OEE · 웨이퍼 맵</button>
+      <button class="tab-btn" data-mode="analyze" data-tab="tab-spc">품질 SPC · 예지보전</button>
+      <button class="tab-btn" data-mode="analyze" data-tab="tab-logistics">물류 · 라인 관제</button>
+      <button class="tab-btn" data-mode="analyze" data-tab="tab-trace-apc">자재 추적 · 보정 · 블랙박스</button>
+      <button class="tab-btn" data-mode="advanced" data-tab="tab-rt-scurve">모션 궤적 · 실시간(RT) 진단</button>
+      <button class="tab-btn" data-mode="advanced" data-tab="tab-logs">감사 이력</button>
     </div>
   </nav>
 
@@ -1237,8 +1247,8 @@
   </div>
 
   <script src="/packml-guard.js?v=1"></script>
-  <script src="/app.js?v=4"></script>
+  <script src="/app.js?v=5"></script>
   <script src="/resizer.js?v=2"></script>
-  <script src="/tooltip.js?v=4"></script>
+  <script src="/tooltip.js?v=5"></script>
 </body>
 </html>

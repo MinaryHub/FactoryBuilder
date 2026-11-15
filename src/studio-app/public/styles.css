@@ -1467,3 +1467,19 @@ body.fb-resizing .node-inspector-drawer {
 .run-bar-cmds { display: flex; align-items: center; gap: 4px; flex-wrap: wrap; }
 .run-bar-hal { margin-left: auto; font-size: 10.5px; color: var(--text-muted); max-width: 260px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .run-bar-emo { font-weight: 800; padding: 6px 16px; }
+
+
+/* ==================== 2단 내비게이션 (작업 단계 → 세부 화면) ==================== */
+.tabbar { flex-direction: column; align-items: stretch; padding: 0; gap: 0; }
+.mode-bar { display: flex; align-items: center; gap: 2px; padding: 4px 16px 0; }
+.mode-btn {
+  background: transparent; color: var(--text-muted); border: 1px solid transparent; border-bottom: none;
+  border-radius: 8px 8px 0 0; padding: 8px 18px; font-size: 13.5px; font-weight: 700; cursor: pointer;
+}
+.mode-btn:hover { color: var(--text-main); }
+.mode-btn.active { color: var(--text-main); background: var(--bg-elevated); border-color: var(--border); }
+.mode-btn-adv { margin-left: 10px; font-size: 12px; font-weight: 600; opacity: 0.8; }
+.subtab-bar {
+  display: flex; align-items: center; gap: 4px; flex-wrap: wrap;
+  padding: 0 16px; background: var(--bg-elevated); border-top: 1px solid var(--border);
+}
