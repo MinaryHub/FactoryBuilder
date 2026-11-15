@@ -10,5 +10,7 @@
     <ProjectReference Include="..\FactoryBuilder.Drivers\FactoryBuilder.Drivers.csproj" />
     <ProjectReference Include="..\FactoryBuilder.Sequencer\FactoryBuilder.Sequencer.csproj" />
     <ProjectReference Include="..\FactoryBuilder.Codegen\FactoryBuilder.Codegen.csproj" />
+    <!-- 3D 레이아웃 빌더 웹 모듈 (/layout3d). 외부 NuGet 의존성 없음 -->
+    <ProjectReference Include="..\..\..\layout-builder-3d\src\FactoryLayoutBuilder.Web\FactoryLayoutBuilder.Web.csproj" />
   </ItemGroup>
 </Project>

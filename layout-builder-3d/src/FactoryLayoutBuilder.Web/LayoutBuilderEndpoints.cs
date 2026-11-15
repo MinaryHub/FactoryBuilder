@@ -58,8 +58,18 @@ public static class LayoutBuilderEndpoints
 
         if (prefix.Length > 0)
         {
-            // 프런트엔드는 상대 경로를 쓰므로 반드시 '/layout3d/' 처럼 끝에 슬래시가 있어야 한다
-            app.MapGet(prefix, (HttpContext ctx) => Results.Redirect($"{prefix}/{ctx.Request.QueryString}"));
+            // 프런트엔드는 상대 경로를 쓰므로 반드시 '/layout3d/' 처럼 끝에 슬래시가 있어야 한다.
+            // 엔드포인트로 매핑하면 라우팅이 끝 슬래시를 무시해 '/layout3d/'까지 잡히고 정적 파일 처리가 건너뛰어지므로,
+            // 경로가 정확히 일치할 때만 미들웨어에서 리다이렉트한다.
+            app.Use(async (ctx, next) =>
+            {
+                if (string.Equals(ctx.Request.Path.Value, prefix, StringComparison.OrdinalIgnoreCase))
+                {
+                    ctx.Response.Redirect($"{prefix}/{ctx.Request.QueryString}");
+                    return;
+                }
+                await next();
+            });
         }
 
         if (Directory.Exists(options.PublicDir))

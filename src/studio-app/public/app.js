@@ -341,26 +341,47 @@
     activateMode(btn.dataset.mode);
   }
 
-  // ===== 설계 › 3D 레이아웃: FactoryLayoutBuilder(:5190)를 Studio 안에 내장 (처음 열 때 로드) =====
-  const layout3dBaseUrl = `${location.protocol}//${location.hostname}:5190/`;
+  // ===== 설계 › 3D 레이아웃: 3D 레이아웃 빌더를 Studio 안에 내장 (처음 열 때 로드) =====
+  // 서버 설정 FB_LAYOUT3D 에 따라 같은 호스트(/layout3d/), 원격 주소, 또는 비활성으로 동작한다.
   let layout3dLoaded = false;
   async function ensureLayout3dLoaded(force = false) {
     if (layout3dLoaded && !force) return;
     const frame = document.getElementById('layout3dFrame');
     const offline = document.getElementById('layout3dOffline');
-    document.getElementById('layout3dUrlText').textContent = layout3dBaseUrl;
-    document.getElementById('layout3dPopoutLink').href = layout3dBaseUrl;
-    try {
-      await fetch(layout3dBaseUrl, { mode: 'no-cors', cache: 'no-store' });
-      offline.classList.add('hidden');
-      frame.classList.remove('hidden');
-      frame.src = `${layout3dBaseUrl}?embed=1`;
-      layout3dLoaded = true;
-    } catch {
+    const showNotice = (title, detail) => {
+      offline.innerHTML = `<strong>${escapeHtml(title)}</strong><span>${escapeHtml(detail)}</span>`;
       offline.classList.remove('hidden');
       frame.classList.add('hidden');
       layout3dLoaded = false;
+    };
+
+    let cfg;
+    try {
+      cfg = await (await fetch('/api/layout3d/config', { cache: 'no-store' })).json();
+    } catch {
+      showNotice('설비 서버에서 3D 모듈 설정을 읽지 못했습니다.', '서버 연결을 확인한 뒤 ↻ 새로고침을 누르십시오.');
+      return;
     }
+    if (cfg.mode === 'off' || !cfg.url) {
+      showNotice('이 설비에서는 3D 레이아웃 모듈이 꺼져 있습니다.', '설비 서버 설정 FB_LAYOUT3D=off (제어 지터 우선 구성). 엔지니어링 PC에서 사용하십시오.');
+      return;
+    }
+
+    const baseUrl = new URL(cfg.url, location.href).href;
+    document.getElementById('layout3dUrlText').textContent = cfg.mode === 'remote' ? `원격: ${baseUrl}` : '';
+    document.getElementById('layout3dPopoutLink').href = baseUrl;
+    try {
+      await fetch(baseUrl, { mode: 'no-cors', cache: 'no-store' });
+    } catch {
+      showNotice(`3D 레이아웃 빌더(${baseUrl})에 연결할 수 없습니다.`, '원격 3D Host가 실행 중인지 확인한 뒤 ↻ 새로고침을 누르십시오.');
+      return;
+    }
+    offline.classList.add('hidden');
+    frame.classList.remove('hidden');
+    const target = new URL(baseUrl);
+    target.searchParams.set('embed', '1');
+    frame.src = target.href;
+    layout3dLoaded = true;
   }
 
   // ===== 시작 가이드 =====

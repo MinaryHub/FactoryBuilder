@@ -16,6 +16,7 @@ using FactoryBuilder.Core.Vision;
 using FactoryBuilder.Drivers.Protocols;
 using FactoryBuilder.Sequencer;
 using FactoryBuilder.Sequencer.Testing;
+using FactoryLayoutBuilder.Web;
 using Microsoft.Extensions.FileProviders;
 
 var builder = WebApplication.CreateBuilder(args);
@@ -52,6 +53,45 @@ var halBus = NativeRustProcessImageBus.CreatePreferred();
 using var controller = new EquipmentController(initialProject, halBus, auditDataDir, enableHistorianNetworkEndpoints: true);
 var authManager = new UserRoleAuthManager();
 var snapshotStore = new ProjectSnapshotStore(auditDataDir);
+var bindCfg = ServerNetworkBindResolver.Resolve();
+
+// ===== 3D 레이아웃 빌더 모듈 (FB_LAYOUT3D = on | off | remote:<url>) =====
+// on    : 같은 프로세스에서 /layout3d/ 로 제공 (기본)
+// off   : 모듈을 만들지 않음 (무인 양산 IPC 등 제어 지터 우선)
+// remote: 별도 PC의 단독 3D Host를 Studio가 iframe으로 띄움
+var layout3dSetting = (Environment.GetEnvironmentVariable("FB_LAYOUT3D") ?? "on").Trim();
+string layout3dMode;
+string? layout3dUrl;
+if (layout3dSetting.Equals("off", StringComparison.OrdinalIgnoreCase))
+{
+    layout3dMode = "off";
+    layout3dUrl = null;
+}
+else if (layout3dSetting.StartsWith("remote:", StringComparison.OrdinalIgnoreCase))
+{
+    layout3dMode = "remote";
+    layout3dUrl = layout3dSetting["remote:".Length..].Trim();
+}
+else
+{
+    layout3dMode = "on";
+    layout3dUrl = "/layout3d/";
+    // 루프백 주소: 특정 LAN IP에만 바인딩된 경우 그 주소로, 아니면 127.0.0.1
+    var loopHost = bindCfg.BindHost is "0.0.0.0" or "*" or "+" ? "127.0.0.1" : bindCfg.BindHost;
+    var layout3dSession = authManager.CreateServiceSession("3D 레이아웃 빌더 (내장 모듈)", UserRole.Engineer);
+    app.MapLayoutBuilder("/layout3d", new LayoutBuilderOptions
+    {
+        PublicDir = Environment.GetEnvironmentVariable("FB_LAYOUT3D_STATIC_DIR") is { Length: > 0 } layout3dStatic
+            ? layout3dStatic
+            : Path.Combine(repoRoot, "layout-builder-3d", "public"),
+        LayoutsDir = LayoutBuilderOptions.ResolveLayoutsDir(repoRoot),
+        LegacyLayoutsDir = Path.Combine(repoRoot, "layout-builder-3d", "layouts"),
+        FactoryBuilderBaseUrl = $"http://{loopHost}:{bindCfg.Port}",
+        ServiceTokenProvider = () => layout3dSession.Token
+    });
+}
+Console.WriteLine($"[FactoryBuilder] 3D 레이아웃 모듈: {layout3dMode}{(layout3dUrl is null ? "" : $" ({layout3dUrl})")}");
+app.MapGet("/api/layout3d/config", () => Results.Json(new { mode = layout3dMode, url = layout3dUrl }));
 
 void EnsureBaselineSnapshot(EquipmentProject proj)
 {
@@ -1328,7 +1368,6 @@ app.MapPost("/api/rt-motion/watchdog", (RtWatchdogConfigDto dto) =>
     }, EquipmentProject.JsonOptions);
 });
 
-var bindCfg = ServerNetworkBindResolver.Resolve();
 app.Run(bindCfg.KestrelListenUrl);
 
 await loopCts.CancelAsync();
