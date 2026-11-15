@@ -4,7 +4,7 @@
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <title>FactoryBuilder Studio v1.9 — Multi-Unit FSM, Ladder, Vision, SECS/GEM &amp; HIL Runtime</title>
-  <link rel="stylesheet" href="/styles.css?v=5" />
+  <link rel="stylesheet" href="/styles.css?v=6" />
 </head>
 <body>
   <header class="topbar">
@@ -36,7 +36,8 @@
         <option value="Operator">🔒 Operator (잠금)</option>
         <option value="Admin">🛡️ Admin</option>
       </select>
-      <a class="btn btn-sm" href="http://127.0.0.1:5190" target="_blank" rel="noopener" style="text-decoration:none;border-color:#38bdf8;color:#7dd3fc;" title="가상 장비 3D 레이아웃 빌더 &amp; HIL 검증기(:5190) 열기">🏗️ 3D 설비 빌더</a>
+      <button class="btn btn-sm" data-goto-tab="tab-layout3d" style="border-color:#38bdf8;color:#7dd3fc;" title="설계 › 3D 레이아웃 화면으로 이동">🏗️ 3D 레이아웃</button>
+      <button class="btn btn-sm" id="btnStartGuide" title="처음부터 설비를 만드는 순서를 단계별로 안내합니다">🧭 시작 가이드</button>
       <a class="btn btn-sm" href="/hmi.html" target="_blank" style="text-decoration:none;" title="현장 오퍼레이터용 전용 터치 패널 열기">🖥️ 터치 HMI</a>
     </div>
   </header>
@@ -88,6 +89,7 @@
     </div>
     <div class="subtab-bar">
       <button class="tab-btn active" data-mode="design" data-tab="tab-twin">시퀀스 (FSM) · 운전 관제</button>
+      <button class="tab-btn" data-mode="design" data-tab="tab-layout3d">3D 레이아웃 · 가상 시운전</button>
       <button class="tab-btn" data-mode="design" data-tab="tab-codegen">코드 생성 · 변경 비교</button>
       <button class="tab-btn" data-mode="connect" data-tab="tab-hal">I/O · 래더</button>
       <button class="tab-btn" data-mode="connect" data-tab="tab-drivers">통신 드라이버 · GEM</button>
@@ -156,10 +158,10 @@
             <div class="card-header">
               <div>
                 <h2>유닛 간 핸드셰이크 버스 &amp; 실시간 기구 상태</h2>
-                <span class="subtext">신호 클릭 시 수동 토글 · 가상 설비 형상 및 3D 시뮬레이션은 연동된 3D 설비 빌더(:5190)에서 수행</span>
+                <span class="subtext">신호 클릭 시 수동 토글 · 가상 설비 형상 및 3D 시뮬레이션은 설계 › 3D 레이아웃에서 수행</span>
               </div>
               <div style="display:flex;gap:4px;flex-shrink:0;align-items:center;">
-                <a href="http://127.0.0.1:5190" target="_blank" rel="noopener" class="btn btn-sm" style="text-decoration:none;border-color:#38bdf8;color:#7dd3fc;" title="독립 실행형 3D 설비 레이아웃 빌더 &amp; HIL 기능 검증기(포트 5190) 열기">🏗️ 3D 설비 빌더</a>
+                <button class="btn btn-sm" data-goto-tab="tab-layout3d" style="border-color:#38bdf8;color:#7dd3fc;" title="설계 › 3D 레이아웃 화면으로 이동">🏗️ 3D 레이아웃</button>
               </div>
             </div>
             <div class="handshake-bar" id="handshakeBar"></div>
@@ -203,6 +205,23 @@
     </section>
 
     <!-- TAB 2: Full Hardware, I/O Force Commissioning, IEC 61131-3 Ladder & Interlock CRUD Builder -->
+    <section id="tab-layout3d" class="tab-panel">
+      <div class="layout3d-frame-wrap">
+        <div class="layout3d-frame-bar">
+          <span>🏗️ 3D 레이아웃 빌더 <span class="subtext" id="layout3dUrlText"></span></span>
+          <span style="display:flex;gap:6px;">
+            <button class="btn btn-sm" id="btnReloadLayout3d" title="3D 빌더 다시 불러오기">↻ 새로고침</button>
+            <a class="btn btn-sm" id="layout3dPopoutLink" target="_blank" rel="noopener" style="text-decoration:none;" title="3D 빌더를 별도 창(듀얼 모니터용)으로 열기">⧉ 새 창으로 열기</a>
+          </span>
+        </div>
+        <div id="layout3dOffline" class="layout3d-offline hidden">
+          <strong>3D 레이아웃 빌더(포트 5190)에 연결할 수 없습니다.</strong>
+          <span>FactoryLayoutBuilder.Host 가 실행 중인지 확인한 뒤 ↻ 새로고침을 누르십시오.</span>
+        </div>
+        <iframe id="layout3dFrame" title="3D 레이아웃 빌더" class="layout3d-frame"></iframe>
+      </div>
+    </section>
+
     <section id="tab-hal" class="tab-panel">
       <div class="hal-grid">
         <div class="card">
@@ -1246,8 +1265,19 @@
     </div>
   </div>
 
+  <!-- 시작 가이드: 처음 쓰는 사람을 위한 단계별 체크리스트 -->
+  <aside id="startGuide" class="start-guide hidden" aria-label="시작 가이드">
+    <div class="start-guide-head">
+      <strong>🧭 시작 가이드</strong>
+      <span class="start-guide-progress" id="startGuideProgress">0 / 6</span>
+      <button class="btn btn-sm" id="btnCloseStartGuide" title="닫기 (상단 🧭 시작 가이드로 다시 열 수 있습니다)">✕</button>
+    </div>
+    <div class="start-guide-sub">이 순서대로 하면 빈 프로젝트에서 실제 운전까지 갈 수 있습니다.</div>
+    <ol class="start-guide-steps" id="startGuideSteps"></ol>
+  </aside>
+
   <script src="/packml-guard.js?v=1"></script>
-  <script src="/app.js?v=5"></script>
+  <script src="/app.js?v=6"></script>
   <script src="/resizer.js?v=2"></script>
   <script src="/tooltip.js?v=5"></script>
 </body>

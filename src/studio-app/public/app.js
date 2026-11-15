@@ -334,7 +334,90 @@
     target?.click();
   }
 
+  function gotoTab(tabId) {
+    const btn = document.querySelector(`.tab-btn[data-tab="${CSS.escape(tabId)}"]`);
+    if (!btn) return;
+    lastTabByMode[btn.dataset.mode] = tabId;
+    activateMode(btn.dataset.mode);
+  }
+
+  // ===== 설계 › 3D 레이아웃: FactoryLayoutBuilder(:5190)를 Studio 안에 내장 (처음 열 때 로드) =====
+  const layout3dBaseUrl = `${location.protocol}//${location.hostname}:5190/`;
+  let layout3dLoaded = false;
+  async function ensureLayout3dLoaded(force = false) {
+    if (layout3dLoaded && !force) return;
+    const frame = document.getElementById('layout3dFrame');
+    const offline = document.getElementById('layout3dOffline');
+    document.getElementById('layout3dUrlText').textContent = layout3dBaseUrl;
+    document.getElementById('layout3dPopoutLink').href = layout3dBaseUrl;
+    try {
+      await fetch(layout3dBaseUrl, { mode: 'no-cors', cache: 'no-store' });
+      offline.classList.add('hidden');
+      frame.classList.remove('hidden');
+      frame.src = `${layout3dBaseUrl}?embed=1`;
+      layout3dLoaded = true;
+    } catch {
+      offline.classList.remove('hidden');
+      frame.classList.add('hidden');
+      layout3dLoaded = false;
+    }
+  }
+
+  // ===== 시작 가이드 =====
+  const START_GUIDE_STEPS = [
+    { key: 'project', title: '프로젝트 고르기', desc: '템플릿으로 새로 만들거나 기존 프로젝트를 엽니다.', go: () => document.getElementById('btnProjectOpen')?.click(), goLabel: '열기' },
+    { key: 'layout', title: '3D로 설비 배치', desc: '스테이션·축·센서를 실제 치수(mm)로 놓습니다.', go: () => gotoTab('tab-layout3d') },
+    { key: 'sequence', title: '동작 순서 만들기', desc: '유닛별 상태(FSM)와 전이 조건을 연결합니다.', go: () => gotoTab('tab-twin') },
+    { key: 'hardware', title: '하드웨어 연결', desc: 'I/O를 매핑하고 통신 드라이버를 설정합니다.', go: () => gotoTab('tab-hal') },
+    { key: 'verify', title: '검증 (FAT)', desc: '자동 출하 시험으로 인터락·시퀀스를 확인합니다.', go: () => gotoTab('tab-fat') },
+    { key: 'run', title: '운전 화면 열기', desc: '현장 작업자용 터치 HMI에서 운전을 시작합니다.', go: () => window.open('/hmi.html', '_blank'), goLabel: '열기' }
+  ];
+  function loadGuideDone() {
+    try { return new Set(JSON.parse(storageGet('fb.studio.guideDone') || '[]')); } catch { return new Set(); }
+  }
+  function renderStartGuide() {
+    const done = loadGuideDone();
+    const list = document.getElementById('startGuideSteps');
+    list.innerHTML = START_GUIDE_STEPS.map((st, i) => `
+      <li class="start-guide-step ${done.has(st.key) ? 'done' : ''}">
+        <label class="start-guide-check" title="완료 표시">
+          <input type="checkbox" data-guide-key="${st.key}" ${done.has(st.key) ? 'checked' : ''} />
+          <span class="start-guide-num">${done.has(st.key) ? '✓' : i + 1}</span>
+        </label>
+        <div class="start-guide-text">
+          <div class="start-guide-title">${st.title}</div>
+          <div class="start-guide-desc">${st.desc}</div>
+        </div>
+        <button class="btn btn-sm" data-guide-go="${i}">${st.goLabel || '이동'} →</button>
+      </li>`).join('');
+    document.getElementById('startGuideProgress').textContent = `${done.size} / ${START_GUIDE_STEPS.length}`;
+    list.querySelectorAll('[data-guide-key]').forEach(cb => cb.addEventListener('change', () => {
+      const d = loadGuideDone();
+      if (cb.checked) d.add(cb.dataset.guideKey); else d.delete(cb.dataset.guideKey);
+      storageSet('fb.studio.guideDone', JSON.stringify([...d]));
+      renderStartGuide();
+    }));
+    list.querySelectorAll('[data-guide-go]').forEach(b => b.addEventListener('click', () => START_GUIDE_STEPS[+b.dataset.guideGo].go()));
+  }
+  function setStartGuideOpen(open) {
+    document.getElementById('startGuide').classList.toggle('hidden', !open);
+    if (open) renderStartGuide();
+  }
+  function bindStartGuide() {
+    document.getElementById('btnStartGuide')?.addEventListener('click', () =>
+      setStartGuideOpen(document.getElementById('startGuide').classList.contains('hidden')));
+    document.getElementById('btnCloseStartGuide')?.addEventListener('click', () => setStartGuideOpen(false));
+    // 처음 방문하면 자동으로 한 번 연다
+    if (!storageGet('fb.studio.guideSeen')) {
+      storageSet('fb.studio.guideSeen', '1');
+      setStartGuideOpen(true);
+    }
+  }
+
   function bindModeNavigation() {
+    document.querySelectorAll('[data-goto-tab]').forEach(b => b.addEventListener('click', () => gotoTab(b.dataset.gotoTab)));
+    document.getElementById('btnReloadLayout3d')?.addEventListener('click', () => ensureLayout3dLoaded(true));
+    bindStartGuide();
     document.querySelectorAll('.mode-btn').forEach(btn => btn.addEventListener('click', () => activateMode(btn.dataset.mode)));
     const savedTab = storageGet('fb.studio.lastTab');
     const savedBtn = savedTab && document.querySelector(`.tab-btn[data-tab="${CSS.escape(savedTab)}"]`);
@@ -356,6 +439,7 @@
         if (btn.dataset.tab === 'tab-logistics') pollLogisticsIfActive(true);
         if (btn.dataset.tab === 'tab-trace-apc') pollTraceabilityIfActive(true);
         if (btn.dataset.tab === 'tab-rt-scurve') pollRtMotionIfActive(true);
+        if (btn.dataset.tab === 'tab-layout3d') ensureLayout3dLoaded();
       });
     });
     bindModeNavigation();

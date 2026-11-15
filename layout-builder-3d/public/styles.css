@@ -757,3 +757,11 @@ input:focus, select:focus {
   user-select: none;
 }
 .insp-advanced[open] > summary { color: var(--accent); margin-bottom: 6px; }
+
+
+/* ==================== Studio 내장 모드 (?embed=1) ==================== */
+.embedded .topbar .brand,
+.embedded #openStudioLink,
+.embedded .live-control-strip [data-packml] { display: none !important; }
+.embedded .topbar { padding-top: 4px; padding-bottom: 4px; }
+.embedded .bridge-bar { margin-left: auto; }
