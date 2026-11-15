@@ -362,8 +362,7 @@
         showToast('Operator(운전자) 보호 잠금 모드로 전환되었습니다. 설정 저장 및 매뉴얼 조그가 차단됩니다.', true);
         return;
       }
-      const defaultHint = target === 'Admin' ? '9999' : '1234';
-      const pin = prompt(`${target} 보안 PIN을 입력하십시오 (기본값: ${defaultHint}):`, defaultHint);
+      const pin = prompt(`${target} 보안 PIN을 입력하십시오:`, '');
       if (pin === null) {
         e.target.value = studioRole;
         return;
@@ -3809,6 +3808,7 @@
     const pBadge = document.getElementById('packMlBadge');
     pBadge.textContent = telemetry.packMlState;
     pBadge.className = `packml-pill state-${telemetry.packMlState.toLowerCase()}`;
+    window.PackMlGuard?.apply(telemetry.packMlState);
 
     const stepBtn = document.getElementById('toggleStepModeBtn');
     stepBtn.textContent = telemetry.singleStepMode ? '디버그: Single-Step ON' : '디버그: 연속 실행';

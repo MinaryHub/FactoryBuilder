@@ -1385,6 +1385,7 @@
     pBadge.textContent = `PackML: ${telemetry?.packMlState || 'Disconnected'} | 생산: ${telemetry?.productionCount ?? 0}ea`;
     pBadge.style.color = telemetry?.estopLatched || telemetry?.packMlState === 'Aborted' ? '#f87171'
       : telemetry?.packMlState === 'Execute' ? '#4ade80' : '#38bdf8';
+    window.PackMlGuard?.apply(telemetry?.packMlState);
 
     const axBar = document.getElementById('liveAxisBar');
     const axesObj = telemetry?.axes || {};

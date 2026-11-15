@@ -4,7 +4,7 @@
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <title>FactoryBuilder Touch HMI v1.9 — Shop-Floor Operator Panel (OEE · Wafer Map · GEM)</title>
-  <link rel="stylesheet" href="/styles.css?v=2" />
+  <link rel="stylesheet" href="/styles.css?v=3" />
   <style>
     .hmi-topbar {
       display: flex; align-items: center; justify-content: space-between;
@@ -175,7 +175,7 @@
         </div>
         <div id="hmiManualLockedBox" class="manual-lock-overlay">
           🔒 현재 <strong>OPERATOR (운전자)</strong> 보호 모드입니다.<br/>
-          수동 축 이동 및 실린더 강제 구동은 상단 <strong>[권한 잠금해제 (PIN: 1234)]</strong> 후 사용하십시오.
+          수동 축 이동 및 실린더 강제 구동은 상단 <strong>[권한 잠금해제 (PIN)]</strong> 후 사용하십시오.
         </div>
         <div id="hmiManualControlsBox" class="hidden" style="display:flex;flex-direction:column;gap:8px;overflow-y:auto;max-height:220px;"></div>
       </div>
@@ -189,7 +189,7 @@
         <strong style="font-size:15px;">🔐 엔지니어 보안 PIN 입력</strong>
         <button class="btn btn-sm" id="closePinModalBtn">닫기</button>
       </div>
-      <div style="font-size:12px;color:#94a3b8;">기본 엔지니어 PIN: <strong class="mono" style="color:#38bdf8">1234</strong> | 관리자 PIN: <strong class="mono">9999</strong></div>
+      <div style="font-size:12px;color:#94a3b8;">엔지니어 또는 관리자 PIN을 입력하십시오.</div>
       <input id="pinInputDisplay" type="password" class="inline-input mono" style="font-size:22px;text-align:center;letter-spacing:8px;padding:8px;" placeholder="••••" />
       <div class="pin-keypad" id="pinKeypad">
         <button class="btn pin-key" data-digit="1">1</button>
@@ -208,7 +208,8 @@
     </div>
   </div>
 
-  <script src="/hmi.js?v=2"></script>
-  <script src="/tooltip.js?v=2"></script>
+  <script src="/packml-guard.js?v=1"></script>
+  <script src="/hmi.js?v=3"></script>
+  <script src="/tooltip.js?v=3"></script>
 </body>
 </html>

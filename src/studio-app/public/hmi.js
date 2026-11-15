@@ -70,8 +70,9 @@
 
   async function submitPinLogin() {
     const pin = document.getElementById('pinInputDisplay').value.trim();
-    const targetRole = pin === '9999' ? 'Admin' : 'Engineer';
-    const res = await apiPost('/api/auth/login', { role: targetRole, pin });
+    // 관리자 PIN을 먼저 시도하고, 아니면 엔지니어 PIN으로 판정한다 (PIN 값은 서버만 알고 있음).
+    let res = await apiPost('/api/auth/login', { role: 'Admin', pin });
+    if (!res.accepted) res = await apiPost('/api/auth/login', { role: 'Engineer', pin });
     if (res.accepted) {
       currentRole = res.role;
       authToken = res.token;
@@ -185,6 +186,7 @@
     document.getElementById('hmiLotBar').style.width = `${pct}%`;
 
     document.getElementById('hmiPackMlText').textContent = st;
+    window.PackMlGuard?.apply(st);
     document.getElementById('hmiTactText').textContent = `${(telemetry.lastCycleTimeMs || 0).toFixed(1)} ms`;
     document.getElementById('hmiUphText').textContent = `${(telemetry.estimatedUph || 0).toFixed(0)} UPH`;
 

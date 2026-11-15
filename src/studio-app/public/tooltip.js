@@ -193,7 +193,7 @@
       badge: '작업자 오조작 방지',
       title: '🔐 보안 권한 등급 (Operator / Engineer / Admin)',
       desc: '현장 운전자(Operator) 모드에서는 실수로 설정이 바뀌거나 모터가 수동 조작되지 않도록 안전하게 잠깁니다.',
-      tip: '기본 엔지니어 비밀번호(PIN)는 1234, 관리자 비밀번호는 9999 입니다.'
+      tip: 'PIN은 설비 관리자에게 문의하십시오. 서버 환경변수 FB_PIN_ENGINEER / FB_PIN_ADMIN 으로 변경할 수 있습니다.'
     },
     {
       selector: 'a[href="/hmi.html"]',

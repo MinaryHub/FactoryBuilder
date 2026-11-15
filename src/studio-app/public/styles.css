@@ -1436,3 +1436,13 @@ body.fb-resizing .node-inspector-drawer {
 
 
 
+
+/* PackML 가드: 현재 상태에서 허용되지 않는 운전 버튼 */
+[data-packml].packml-unavailable,
+[data-packml]:disabled {
+  opacity: 0.32;
+  filter: grayscale(0.7);
+  cursor: not-allowed;
+  box-shadow: none;
+  transform: none;
+}
