@@ -13,8 +13,9 @@ services:
       FB_HOST: "0.0.0.0"
       FB_PORT: "5180"
       FB_BANGDB_HOST: "0.0.0.0"
-      # 3D 레이아웃 모듈: on | off (무인 양산 IPC, 제어 지터 우선) | remote:<url>
-      FB_LAYOUT3D: "on"
+      # 3D 레이아웃 모듈: on | off | remote:<url>
+      # 현장 기본값 off — 대상 장비에서 scripts/jitter-bench 수락 기준 통과 후 on (docs/PHASE_B_SINGLE_HOST_DESIGN.md 9절)
+      FB_LAYOUT3D: "off"
     cap_add:
       - NET_RAW
       - SYS_NICE

@@ -118,14 +118,25 @@ IResult? CheckRoleGuard(HttpRequest req, UserRole minimumRole, string operationN
 }
 
 using var loopCts = new CancellationTokenSource();
+// 실제 스캔 간격·실행 시간 계측 (가공 없음). /api/diagnostics/scan-timing 으로 조회
+var scanProbe = new ScanTimingProbe(targetPeriodMs: 10.0);
 var runtimeLoop = Task.Run(async () =>
 {
     using var timer = new PeriodicTimer(TimeSpan.FromMilliseconds(10));
     while (await timer.WaitForNextTickAsync(loopCts.Token))
     {
+        var tickStart = System.Diagnostics.Stopwatch.GetTimestamp();
         controller.StepCycle(10.0);
+        scanProbe.Record(tickStart, System.Diagnostics.Stopwatch.GetElapsedTime(tickStart).TotalMilliseconds);
     }
 }, loopCts.Token);
+
+app.MapGet("/api/diagnostics/scan-timing", () => Results.Json(scanProbe.GetReport(), EquipmentProject.JsonOptions));
+app.MapPost("/api/diagnostics/scan-timing/reset", () =>
+{
+    scanProbe.Reset();
+    return Results.Json(new { accepted = true, message = "스캔 타이밍 계측을 초기화했습니다." });
+});
 
 object BuildTelemetrySnapshot()
 {
@@ -1371,7 +1382,14 @@ app.MapPost("/api/rt-motion/watchdog", (RtWatchdogConfigDto dto) =>
 app.Run(bindCfg.KestrelListenUrl);
 
 await loopCts.CancelAsync();
-await runtimeLoop;
+try
+{
+    await runtimeLoop;
+}
+catch (OperationCanceledException)
+{
+    // 정상 종료: 취소된 PeriodicTimer가 던지는 예외. 잡지 않으면 종료 시 프로세스가 비정상 중단(abort)된다.
+}
 
 static string? FindRepoRoot(string startDir)
 {

@@ -1369,7 +1369,7 @@
           }
           syncLocalFramePreview();
         }
-        catalog = msg.catalog;
+        if (msg.catalog) catalog = msg.catalog; // 서버는 카탈로그가 바뀔 때만 보낸다
         settings = msg.settings;
 
         const sig = `${msg.layoutId}:${msg.layoutName}`;

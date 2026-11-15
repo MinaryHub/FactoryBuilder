@@ -60,7 +60,7 @@ public sealed class FactoryBuilderBridgeService : IDisposable
 
     private CancellationTokenSource? _cts;
     private Task? _wsTask;
-    private Task? _simLoopTask;
+    private Thread? _simLoopThread;
 
     private readonly Func<string?>? _serviceTokenProvider;
     private bool _warnedNoPin;
@@ -143,7 +143,16 @@ public sealed class FactoryBuilderBridgeService : IDisposable
     {
         _cts = new CancellationTokenSource();
         _wsTask = Task.Run(() => RunTelemetryReceiverLoopAsync(_cts.Token));
-        _simLoopTask = Task.Run(() => RunVerificationLoopAsync(_cts.Token));
+        // 기구 검증 루프는 ThreadPool이 아닌 전용 저우선 스레드에서 돈다.
+        // FactoryBuilder.Host에 통합되면 같은 프로세스의 10ms 제어 스캔(ThreadPool)과 경쟁하지 않게 하기 위함.
+        var token = _cts.Token;
+        _simLoopThread = new Thread(() => RunVerificationLoop(token))
+        {
+            IsBackground = true,
+            Priority = ThreadPriority.BelowNormal,
+            Name = "LayoutBuilder.VerificationLoop"
+        };
+        _simLoopThread.Start();
     }
 
     private async Task RunTelemetryReceiverLoopAsync(CancellationToken ct)
@@ -212,10 +221,31 @@ public sealed class FactoryBuilderBridgeService : IDisposable
         }
     }
 
-    private async Task RunVerificationLoopAsync(CancellationToken ct)
+    private void RunVerificationLoop(CancellationToken ct)
     {
-        using var timer = new PeriodicTimer(TimeSpan.FromMilliseconds(40));
-        while (await timer.WaitForNextTickAsync(ct))
+        const double periodMs = 40.0;
+        var sw = System.Diagnostics.Stopwatch.StartNew();
+        var nextMs = periodMs;
+        while (!ct.IsCancellationRequested)
+        {
+            var waitMs = nextMs - sw.Elapsed.TotalMilliseconds;
+            if (waitMs > 0) Thread.Sleep(TimeSpan.FromMilliseconds(waitMs));
+            nextMs = Math.Max(nextMs + periodMs, sw.Elapsed.TotalMilliseconds); // 밀리면 따라잡지 않고 건너뜀
+            if (ct.IsCancellationRequested) break;
+            try
+            {
+                VerificationTick();
+            }
+            catch (Exception ex)
+            {
+                // 3D 검증 오류가 호스트(제어 프로세스)를 죽이지 않도록 루프 안에서 흡수
+                Console.WriteLine($"[LayoutBuilder] 검증 루프 오류 (계속 진행): {ex.GetType().Name}: {ex.Message}");
+            }
+        }
+    }
+
+    private void VerificationTick()
+    {
         {
             ExternalControllerTelemetry tel;
             BridgeRuntimeSettings cfg;

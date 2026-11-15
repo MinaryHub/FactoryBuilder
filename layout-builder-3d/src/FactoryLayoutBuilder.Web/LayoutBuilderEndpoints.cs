@@ -43,6 +43,9 @@ public sealed class LayoutBuilderOptions
 
 public static class LayoutBuilderEndpoints
 {
+    // 실시간 스트림은 들여쓰기 없는 JSON으로 보낸다 (REST 응답 형식은 기존과 동일하게 유지)
+    private static readonly JsonSerializerOptions LiveJsonOptions = new(EquipmentLayoutDocument.JsonOptions) { WriteIndented = false };
+
     /// <summary>
     /// 3D 레이아웃 빌더의 정적 파일 · REST API · 실시간 WebSocket을 <paramref name="prefix"/> 아래에 연결하고
     /// 브리지 백그라운드 루프를 시작한다. 단독 실행은 prefix "", FactoryBuilder 통합은 "/layout3d".
@@ -279,20 +282,24 @@ public static class LayoutBuilderEndpoints
 
             using var ws = await ctx.WebSockets.AcceptWebSocketAsync();
             using var timer = new PeriodicTimer(TimeSpan.FromMilliseconds(50));
+            object? lastCatalog = null;
             try
             {
                 while (ws.State == WebSocketState.Open && await timer.WaitForNextTickAsync(ctx.RequestAborted))
                 {
                     var (telemetry, frame, catalog, settings) = bridge.GetLiveBundle();
+                    // 카탈로그(축·티칭·심볼 목록)는 프로젝트가 바뀔 때만 교체되므로 바뀐 경우에만 보낸다
+                    var sendCatalog = !ReferenceEquals(catalog, lastCatalog);
+                    lastCatalog = catalog;
                     var payload = JsonSerializer.SerializeToUtf8Bytes(new
                     {
                         layoutId = bridge.Engine.CurrentLayout.LayoutId,
                         layoutName = bridge.Engine.CurrentLayout.Name,
                         telemetry,
                         frame,
-                        catalog,
+                        catalog = sendCatalog ? catalog : null,
                         settings
-                    }, EquipmentLayoutDocument.JsonOptions);
+                    }, LiveJsonOptions);
 
                     await ws.SendAsync(payload, WebSocketMessageType.Text, endOfMessage: true, ctx.RequestAborted);
                 }

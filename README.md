@@ -25,7 +25,7 @@
 .\scripts\start-studio.ps1
 ```
 - **엔지니어링 Studio IDE (`v1.9.0`, 설계·연결·검증·생산/분석·고급 5개 모드)**: http://127.0.0.1:5180
-- **3D 레이아웃 빌더 & 가상 시운전**: Studio `설계 › 3D 레이아웃` 탭 (직접 접속: http://127.0.0.1:5180/layout3d/). 같은 프로세스에서 제공되며 `FB_LAYOUT3D=on|off|remote:<url>`로 켜고 끕니다. 무인 양산 라인에서는 `off` 권장 ([설계 문서](docs/PHASE_B_SINGLE_HOST_DESIGN.md))
+- **3D 레이아웃 빌더 & 가상 시운전**: Studio `설계 › 3D 레이아웃` 탭 (직접 접속: http://127.0.0.1:5180/layout3d/). 같은 프로세스에서 제공되며 `FB_LAYOUT3D=on|off|remote:<url>`로 켜고 끕니다. 개발 실행은 `on`, 현장 배포물(Docker·systemd·설치 스크립트)은 기본 `off`이며 대상 장비에서 `scripts/jitter-bench` 수락 기준 통과 후 켭니다 ([설계 문서](docs/PHASE_B_SINGLE_HOST_DESIGN.md))
 - **내장 BangDB 웹 콘솔 & BangDB Manager `/v1` API**: http://127.0.0.1:18080 (`bangdb://127.0.0.1:7432`)
 - **현장 오퍼레이터 터치 HMI**: http://127.0.0.1:5180/hmi.html (엔지니어/관리자 PIN은 서버 환경변수 `FB_PIN_ENGINEER` / `FB_PIN_ADMIN`으로 설정 — 현장 설치 시 기본값을 반드시 변경)
 
