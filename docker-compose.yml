@@ -13,6 +13,8 @@ services:
       FB_HOST: "0.0.0.0"
       FB_PORT: "5180"
       FB_BANGDB_HOST: "0.0.0.0"
+      # 3D 레이아웃 모듈: on | off (무인 양산 IPC, 제어 지터 우선) | remote:<url>
+      FB_LAYOUT3D: "on"
     cap_add:
       - NET_RAW
       - SYS_NICE

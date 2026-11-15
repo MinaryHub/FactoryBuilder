@@ -16,6 +16,8 @@ RUN CGO_ENABLED=0 GOOS=linux go build -trimpath -ldflags="-s -w" -o /out/bangdb_
 FROM mcr.microsoft.com/dotnet/sdk:9.0 AS dotnet-builder
 WORKDIR /build
 COPY src/runtime-dotnet/ ./src/runtime-dotnet/
+# 3D 레이아웃 빌더 웹 모듈 (FactoryBuilder.Host가 /layout3d 로 제공)
+COPY layout-builder-3d/src/ ./layout-builder-3d/src/
 RUN dotnet publish src/runtime-dotnet/FactoryBuilder.Host/FactoryBuilder.Host.csproj \
     -c Release \
     -o /out/host
@@ -29,6 +31,7 @@ COPY --from=bangdb-builder /out/bangdb ./bin/bangdb
 COPY schemas/ ./schemas/
 COPY templates/ ./templates/
 COPY src/studio-app/public/ ./src/studio-app/public/
+COPY layout-builder-3d/public/ ./layout-builder-3d/public/
 COPY deploy/ubuntu/ ./deploy/ubuntu/
 
 RUN mkdir -p /opt/factorybuilder/data && chmod +x /opt/factorybuilder/bin/bangdb_historian /opt/factorybuilder/bin/bangdb
@@ -37,7 +40,8 @@ ENV FB_HOST=0.0.0.0 \
     FB_PORT=5180 \
     FB_BANGDB_HOST=0.0.0.0 \
     FB_BANGDB_HTTP_PORT=18080 \
-    FB_BANGDB_WIRE_PORT=7432
+    FB_BANGDB_WIRE_PORT=7432 \
+    FB_LAYOUT3D=on
 
 EXPOSE 5180 18080 7432
 VOLUME ["/opt/factorybuilder/data"]

@@ -17,6 +17,8 @@ Environment="FB_PORT=5180"
 Environment="FB_BANGDB_HOST=0.0.0.0"
 Environment="FB_BANGDB_HTTP_PORT=18080"
 Environment="FB_BANGDB_WIRE_PORT=7432"
+# 3D 레이아웃 모듈 (/layout3d): on | off (무인 양산 라인 권장) | remote:<url>
+Environment="FB_LAYOUT3D=on"
 
 # Grant PROFINET IO (0x8892) / EtherCAT raw socket & SCHED_FIFO RT priority without root
 AmbientCapabilities=CAP_NET_RAW CAP_NET_ADMIN CAP_SYS_NICE

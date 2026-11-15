@@ -2,13 +2,15 @@
 # ==============================================================================
 # FactoryBuilder v1.9.0 — Headless Ubuntu Server (22.04 / 24.04 LTS) Installer
 # Usage:
-#   sudo bash deploy/ubuntu/install-ubuntu-server.sh [--bind 0.0.0.0] [--port 5180] [--with-kiosk]
+#   sudo bash deploy/ubuntu/install-ubuntu-server.sh [--bind 0.0.0.0] [--port 5180] [--layout3d on|off|remote:<url>] [--with-kiosk]
+#   --layout3d off : 무인 양산 라인에서 제어 스캔 지터를 우선할 때 3D 레이아웃 모듈을 끈다
 # ==============================================================================
 set -euo pipefail
 
 BIND_HOST="0.0.0.0"
 PORT="5180"
 WITH_KIOSK="0"
+LAYOUT3D="on"
 INSTALL_DIR="/opt/factorybuilder"
 SERVICE_USER="factorybuilder"
 
@@ -16,6 +18,7 @@ while [[ $# -gt 0 ]]; do
   case "$1" in
     --bind) BIND_HOST="$2"; shift 2 ;;
     --port) PORT="$2"; shift 2 ;;
+    --layout3d) LAYOUT3D="$2"; shift 2 ;;
     --with-kiosk) WITH_KIOSK="1"; shift ;;
     *) echo "[WARN] Unknown option: $1"; shift ;;
   esac
@@ -75,12 +78,17 @@ cp -rf "${BUNDLE_ROOT}/schemas" "${INSTALL_DIR}/"
 cp -rf "${BUNDLE_ROOT}/templates" "${INSTALL_DIR}/"
 mkdir -p "${INSTALL_DIR}/src/studio-app"
 cp -rf "${BUNDLE_ROOT}/src/studio-app/public" "${INSTALL_DIR}/src/studio-app/"
+if [[ -d "${BUNDLE_ROOT}/layout-builder-3d/public" ]]; then
+  mkdir -p "${INSTALL_DIR}/layout-builder-3d"
+  cp -rf "${BUNDLE_ROOT}/layout-builder-3d/public" "${INSTALL_DIR}/layout-builder-3d/"
+fi
 cp -rf "${BUNDLE_ROOT}/deploy/ubuntu/"* "${INSTALL_DIR}/deploy/ubuntu/"
 chown -R "${SERVICE_USER}:${SERVICE_USER}" "${INSTALL_DIR}"
 
 echo "=== [4/6] Registering systemd Service (factorybuilder.service) ==="
 sed -e "s|FB_HOST=0.0.0.0|FB_HOST=${BIND_HOST}|g" \
     -e "s|FB_PORT=5180|FB_PORT=${PORT}|g" \
+    -e "s|FB_LAYOUT3D=on|FB_LAYOUT3D=${LAYOUT3D}|g" \
     "${INSTALL_DIR}/deploy/ubuntu/factorybuilder.service" >/etc/systemd/system/factorybuilder.service
 
 systemctl daemon-reload
@@ -107,5 +115,10 @@ echo " FactoryBuilder Ubuntu Server Daemon Installed & Running!"
 echo " - Service Status : sudo systemctl status factorybuilder"
 echo " - Studio IDE     : http://${SERVER_IP:-127.0.0.1}:${PORT}"
 echo " - Operator HMI   : http://${SERVER_IP:-127.0.0.1}:${PORT}/hmi.html"
+if [[ "${LAYOUT3D}" == "on" ]]; then
+  echo " - 3D Layout      : http://${SERVER_IP:-127.0.0.1}:${PORT}/layout3d/  (Studio 설계 › 3D 레이아웃)"
+else
+  echo " - 3D Layout      : ${LAYOUT3D}"
+fi
 echo " - BangDB Console : http://${SERVER_IP:-127.0.0.1}:18080"
 echo "=============================================================================="

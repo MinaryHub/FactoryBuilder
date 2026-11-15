@@ -24,6 +24,10 @@
 
 ## 빌드 및 실행
 
+**기본 사용법:** 별도 실행이 필요 없습니다. `FactoryBuilder.Host`가 3D 빌더를 같은 프로세스·포트에서 `/layout3d/`로 제공하며, Studio의 `설계 › 3D 레이아웃` 탭에서 바로 열립니다 (`FB_LAYOUT3D=on`, 기본값). 레이아웃 파일은 `data/layouts`(`FB_LAYOUTS_DIR`)에 저장됩니다.
+
+**단독 실행 (개발용 / 3D를 별도 PC에서 돌리는 `FB_LAYOUT3D=remote:<url>` 구성):**
+
 ```powershell
 cd layout-builder-3d
 dotnet build FactoryLayoutBuilder.sln --configfile NuGet.offline.Config
@@ -32,4 +36,5 @@ dotnet run --project src\FactoryLayoutBuilder.Host\FactoryLayoutBuilder.Host.csp
 ```
 
 - 기본 접속 주소: http://127.0.0.1:5190
-- 연동 대상 기본값: http://127.0.0.1:5180 (`FactoryBuilder.Host`)
+- 연동 대상 기본값: http://127.0.0.1:5180 (`FactoryBuilder.Host`, 환경변수 `FLB_FB_URL`로 변경)
+- FactoryBuilder 로그인 PIN은 `FB_PIN_ENGINEER` 환경변수로만 받습니다 (없으면 로그인하지 않음)
