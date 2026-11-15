@@ -1,0 +1,14 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <!-- 3D 레이아웃 빌더 웹 모듈: 단독 Host(:5190)와 FactoryBuilder.Host(/layout3d) 양쪽에서 재사용한다 -->
+  <PropertyGroup>
+    <TargetFramework>net9.0</TargetFramework>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <Nullable>enable</Nullable>
+  </PropertyGroup>
+  <ItemGroup>
+    <FrameworkReference Include="Microsoft.AspNetCore.App" />
+  </ItemGroup>
+  <ItemGroup>
+    <ProjectReference Include="..\FactoryLayoutBuilder.Core\FactoryLayoutBuilder.Core.csproj" />
+  </ItemGroup>
+</Project>

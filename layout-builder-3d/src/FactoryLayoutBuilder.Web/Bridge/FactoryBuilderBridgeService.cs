@@ -7,7 +7,7 @@ using FactoryLayoutBuilder.Core.Presets;
 using FactoryLayoutBuilder.Core.Simulation;
 using FactoryLayoutBuilder.Core.Sync;
 
-namespace FactoryLayoutBuilder.Host.Bridge;
+namespace FactoryLayoutBuilder.Web.Bridge;
 
 public sealed class BridgeRuntimeSettings
 {
@@ -62,10 +62,15 @@ public sealed class FactoryBuilderBridgeService : IDisposable
     private Task? _wsTask;
     private Task? _simLoopTask;
 
-    public FactoryBuilderBridgeService(string layoutsDir)
+    private readonly Func<string?>? _serviceTokenProvider;
+    private bool _warnedNoPin;
+
+    public FactoryBuilderBridgeService(string layoutsDir, string factoryBuilderBaseUrl = "http://127.0.0.1:5180", Func<string?>? serviceTokenProvider = null)
     {
         _layoutsDir = layoutsDir;
         Directory.CreateDirectory(_layoutsDir);
+        _serviceTokenProvider = serviceTokenProvider;
+        _settings.FactoryBuilderBaseUrl = factoryBuilderBaseUrl.Trim().TrimEnd('/');
 
         _http = new HttpClient { Timeout = TimeSpan.FromSeconds(5) };
         var initial = EquipmentLayoutPresets.CreateSemiGantryBonder();
@@ -543,9 +548,28 @@ public sealed class FactoryBuilderBridgeService : IDisposable
     private async Task EnsureAuthenticatedAsync(string baseUrl, CancellationToken ct)
     {
         if (!string.IsNullOrWhiteSpace(_authToken)) return;
+
+        // 통합 모드: FactoryBuilder가 프로세스 안에서 발급한 서비스 토큰을 그대로 쓴다 (PIN 불필요)
+        if (_serviceTokenProvider?.Invoke() is { Length: > 0 } serviceToken)
+        {
+            _authToken = serviceToken;
+            return;
+        }
+
+        // 단독/원격 모드: PIN은 환경변수로만 받는다. 기본 PIN으로 대체하지 않는다.
+        var pin = Environment.GetEnvironmentVariable("FB_PIN_ENGINEER");
+        if (string.IsNullOrWhiteSpace(pin))
+        {
+            if (!_warnedNoPin)
+            {
+                _warnedNoPin = true;
+                Console.WriteLine("[LayoutBuilder] FB_PIN_ENGINEER 환경변수가 없어 FactoryBuilder에 로그인하지 않습니다 (서버 기본 권한으로 동작).");
+            }
+            return;
+        }
+
         try
         {
-            var pin = Environment.GetEnvironmentVariable("FB_PIN_ENGINEER") ?? "1234";
             var payload = JsonSerializer.Serialize(new { role = "Engineer", pin });
             using var content = new StringContent(payload, Encoding.UTF8, "application/json");
             using var resp = await _http.PostAsync($"{baseUrl}/api/auth/login", content, ct);
