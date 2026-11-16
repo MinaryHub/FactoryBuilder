@@ -325,18 +325,45 @@
   function storageGet(k) { try { return localStorage.getItem(k); } catch { return null; } }
   function storageSet(k, v) { try { localStorage.setItem(k, v); } catch { /* 저장 불가 환경 무시 */ } }
 
+  // ===== 보기 수준: 기본(입문자) / 전체(전문가) =====
+  // 기본 보기에서는 data-level="expert" 화면·버튼을 숨긴다. 기능은 그대로이고 [전체 보기]로 언제든 다시 보인다.
+  const hiddenByLevel = el => document.body.classList.contains('view-basic') && el?.closest('[data-level="expert"]');
+
+  function setViewLevel(level, { persist = true } = {}) {
+    const basic = level !== 'full';
+    document.body.classList.toggle('view-basic', basic);
+    if (persist) storageSet('fb.studio.viewLevel', basic ? 'basic' : 'full');
+    const btn = document.getElementById('btnViewLevel');
+    if (btn) {
+      const hiddenCount = document.querySelectorAll('[data-level="expert"]').length;
+      btn.textContent = basic ? '👁 기본 보기' : '👁 전체 보기';
+      btn.title = basic
+        ? `입문자용 기본 보기입니다. 전문가용 화면·버튼 ${hiddenCount}개를 숨겼습니다. 누르면 전체 보기로 바뀝니다.`
+        : '모든 화면과 버튼을 보여 줍니다. 누르면 입문자용 기본 보기로 바뀝니다.';
+      btn.classList.toggle('btn-active-soft', !basic);
+    }
+    // 지금 보던 화면이 숨겨졌으면 같은 단계의 첫 화면(또는 설계)으로 이동
+    const activeMode = document.querySelector('.mode-btn.active')?.dataset.mode || 'design';
+    const activeTab = document.querySelector('.tab-btn.active');
+    if (hiddenByLevel(document.querySelector(`.mode-btn[data-mode="${activeMode}"]`))) activateMode('design');
+    else if (!activeTab || hiddenByLevel(activeTab)) activateMode(activeMode);
+  }
+
   function activateMode(mode) {
+    if (hiddenByLevel(document.querySelector(`.mode-btn[data-mode="${CSS.escape(mode)}"]`))) mode = 'design';
     document.querySelectorAll('.mode-btn').forEach(b => b.classList.toggle('active', b.dataset.mode === mode));
     const tabs = [...document.querySelectorAll('.tab-btn')];
     tabs.forEach(b => b.classList.toggle('hidden', b.dataset.mode !== mode));
-    const target = tabs.find(b => b.dataset.tab === lastTabByMode[mode] && b.dataset.mode === mode)
-      || tabs.find(b => b.dataset.mode === mode);
+    const visible = tabs.filter(b => b.dataset.mode === mode && !hiddenByLevel(b));
+    const target = visible.find(b => b.dataset.tab === lastTabByMode[mode]) || visible[0];
     target?.click();
   }
 
   function gotoTab(tabId) {
     const btn = document.querySelector(`.tab-btn[data-tab="${CSS.escape(tabId)}"]`);
     if (!btn) return;
+    // 숨겨진 전문가 화면으로 가라는 요청이면 전체 보기로 바꿔서 보여 준다
+    if (hiddenByLevel(btn) || hiddenByLevel(document.querySelector(`.mode-btn[data-mode="${btn.dataset.mode}"]`))) setViewLevel('full');
     lastTabByMode[btn.dataset.mode] = tabId;
     activateMode(btn.dataset.mode);
   }
@@ -385,13 +412,23 @@
   }
 
   // ===== 시작 가이드 =====
+  const FAT_PREVIEW_HTML = `<ol class="fat-preview">
+            <li><strong>설계 검사</strong> — 시퀀스·신호 이름이 서로 맞는지, 실행 코드를 만들 수 있는지</li>
+            <li><strong>비상정지</strong> — 비상정지를 누르면 모든 출력이 바로 꺼지는지</li>
+            <li><strong>충돌 방지 인터락</strong> — 위험한 축 이동이 막히는지</li>
+            <li><strong>운전 중 안전문 열림</strong> — 일부러 문을 열었을 때 즉시 멈추는지</li>
+            <li><strong>실린더 센서 고장</strong> — 제한시간 알람 후 [운전 재개]로 복구되는지</li>
+            <li><strong>LOT 완주</strong> — 목표 수량까지 끝까지 생산되는지, 사이클 시간</li>
+          </ol>`;
+
   const START_GUIDE_STEPS = [
-    { key: 'project', title: '프로젝트 고르기', desc: '템플릿으로 새로 만들거나 기존 프로젝트를 엽니다.', go: () => document.getElementById('btnProjectOpen')?.click(), goLabel: '열기' },
-    { key: 'layout', title: '3D로 설비 배치', desc: '스테이션·축·센서를 실제 치수(mm)로 놓습니다.', go: () => gotoTab('tab-layout3d') },
-    { key: 'sequence', title: '동작 순서 만들기', desc: '유닛별 상태(FSM)와 전이 조건을 연결합니다.', go: () => gotoTab('tab-twin') },
-    { key: 'hardware', title: '하드웨어 연결', desc: 'I/O를 매핑하고 통신 드라이버를 설정합니다.', go: () => gotoTab('tab-hal') },
-    { key: 'verify', title: '검증 (FAT)', desc: '자동 출하 시험으로 인터락·시퀀스를 확인합니다.', go: () => gotoTab('tab-fat') },
-    { key: 'run', title: '운전 화면 열기', desc: '현장 작업자용 터치 HMI에서 운전을 시작합니다.', go: () => window.open('/hmi.html', '_blank'), goLabel: '열기' }
+    { key: 'project', title: '프로젝트 고르기', desc: '비슷한 설비 템플릿에서 시작하면 가장 빠릅니다. 위쪽 프로젝트 목록에서 고르거나 [열기]를 누르세요.', go: () => document.getElementById('btnProjectOpen')?.click(), goLabel: '열기' },
+    { key: 'layout', title: '3D로 설비 배치', desc: '스테이션·축·센서를 실제 치수(mm)로 놓습니다. 배치가 곧 가상 설비가 됩니다.', go: () => gotoTab('tab-layout3d') },
+    { key: 'sequence', title: '동작 순서 만들기', desc: '상자(스텝) = 한 가지 동작, 화살표 = 다음으로 넘어가는 조건. PLC 스텝 시퀀스와 같은 방식입니다.', go: () => gotoTab('tab-twin') },
+    { key: 'hardware', title: '티칭 · I/O 확인', desc: '축 위치를 티칭하고, 실린더·센서를 직접 눌러 배선과 동작을 확인합니다.', go: () => gotoTab('tab-hal') },
+    { key: 'dryrun', title: '가상으로 돌려 보기', desc: '위 운전 바에서 [원점 초기화] → [자동 시작]. 실제 장비 없이 3D 화면에서 동작을 확인합니다.', go: () => gotoTab('tab-layout3d') },
+    { key: 'verify', title: '출하 전 자동 점검 (FAT)', desc: '비상정지·인터락·알람 복구가 제대로 되는지 버튼 한 번으로 시험하고 성적서를 받습니다.', go: () => gotoTab('tab-fat') },
+    { key: 'run', title: '현장 운전 화면 (HMI)', desc: '작업자용 터치 화면에서 생산을 시작합니다.', go: () => window.open('/hmi.html', '_blank'), goLabel: '열기' }
   ];
   function loadGuideDone() {
     try { return new Set(JSON.parse(storageGet('fb.studio.guideDone') || '[]')); } catch { return new Set(); }
@@ -439,6 +476,10 @@
     document.querySelectorAll('[data-goto-tab]').forEach(b => b.addEventListener('click', () => gotoTab(b.dataset.gotoTab)));
     document.getElementById('btnReloadLayout3d')?.addEventListener('click', () => ensureLayout3dLoaded(true));
     bindStartGuide();
+    document.getElementById('btnViewLevel')?.addEventListener('click', () =>
+      setViewLevel(document.body.classList.contains('view-basic') ? 'full' : 'basic'));
+    document.getElementById('btnGlossary')?.addEventListener('click', () => window.Glossary?.toggle());
+    setViewLevel(storageGet('fb.studio.viewLevel') === 'full' ? 'full' : 'basic', { persist: false });
     document.querySelectorAll('.mode-btn').forEach(btn => btn.addEventListener('click', () => activateMode(btn.dataset.mode)));
     const savedTab = storageGet('fb.studio.lastTab');
     const savedBtn = savedTab && document.querySelector(`.tab-btn[data-tab="${CSS.escape(savedTab)}"]`);
@@ -986,7 +1027,7 @@
       multiUnitView = !multiUnitView;
       const btn = document.getElementById('toggleMultiUnitViewBtn');
       if (btn) {
-        btn.textContent = multiUnitView ? '🌐 다중 유닛 통합 뷰: ON' : '🔍 단일 유닛 집중 뷰';
+        btn.textContent = multiUnitView ? '🌐 전체 유닛 보기' : '🔍 선택 유닛만 보기';
         btn.classList.toggle('btn-save', multiUnitView);
       }
       fitFsmCanvas();
@@ -1119,7 +1160,7 @@
     const fatBox = document.getElementById('fatSummaryBox');
     if (fatBox && project) {
       fatBox.className = 'validation-box';
-      fatBox.innerHTML = `활성 설비 프로젝트가 <strong>${escapeHtml(project.equipment.name)}</strong> (<span class="mono">${escapeHtml(project.equipment.id)}</span>)로 로드되었습니다. [▶ 전체 FAT 시나리오 일괄 검증 실행]을 클릭하여 품질 인증을 수행하십시오.`;
+      fatBox.innerHTML = `<strong>${escapeHtml(project.equipment.name)}</strong> (<span class="mono">${escapeHtml(project.equipment.id)}</span>)을 점검합니다. 오른쪽 위 <strong>[▶ 자동 점검 시작]</strong>을 누르면 가상 설비로 아래 6가지를 차례로 시험합니다 (실제 장비는 움직이지 않습니다).`+FAT_PREVIEW_HTML;
     }
     if (toastMsg) showToast(toastMsg, true);
   }
@@ -1387,7 +1428,7 @@
     if (!btn || !summary || !tbody) return;
 
     btn.disabled = true;
-    btn.textContent = '⏳ FAT 시나리오 검증 실행 중...';
+    btn.textContent = '⏳ 점검 중…';
     summary.className = 'validation-box';
     summary.textContent = '격리된 SIL 가상 플랜트 샌드박스에서 6대 FAT 시나리오를 고속 실행 중입니다...';
 
@@ -1406,14 +1447,14 @@
         <tr>
           <td class="mono" style="font-weight:700;color:#38bdf8">${escapeHtml(r.scenarioId)}</td>
           <td><strong>${escapeHtml(r.name)}</strong></td>
-          <td><span class="verdict-pill ${r.passed ? 'verdict-pass' : 'verdict-fail'}">${r.passed ? 'PASS' : 'FAIL'}</span></td>
+          <td><span class="verdict-pill ${r.passed ? 'verdict-pass' : 'verdict-fail'}">${r.passed ? '✓ 통과' : '✗ 실패'}</span></td>
           <td class="mono">${r.durationMs.toFixed(2)} ms</td>
           <td class="mono" style="color:#cbd5e1">${escapeHtml(r.detail)}</td>
         </tr>
       `).join('');
     } finally {
       btn.disabled = false;
-      btn.textContent = '▶ 전체 FAT 시나리오 일괄 검증 실행';
+      btn.textContent = '▶ 자동 점검 시작';
     }
   }
 
@@ -1474,7 +1515,7 @@
     const btn = document.getElementById('toggleInspectorDrawerBtn');
     drawer?.classList.toggle('collapsed', !inspectorOpen);
     if (btn) {
-      btn.textContent = inspectorOpen ? '📋 우측 노드 편집창: 열림' : '📋 우측 노드 편집창: 닫힘';
+      btn.textContent = inspectorOpen ? '📋 편집창 닫기' : '📋 편집창 열기';
       btn.classList.toggle('btn-reset', inspectorOpen);
     }
   }
@@ -1714,8 +1755,8 @@
   function updateConnectEdgeButton() {
     const btn = document.getElementById('connectEdgeBtn');
     btn.textContent = connectEdgeMode
-      ? (edgeSourceStateId ? `도착 노드 클릭 (${edgeSourceStateId} -> ?)` : '출발 노드 클릭...')
-      : '전이선 연결 모드: OFF';
+      ? (edgeSourceStateId ? `다음 스텝을 클릭하세요 (${edgeSourceStateId} → ?)` : '먼저 출발 스텝을 클릭하세요…')
+      : '→ 연결선 그리기';
     btn.classList.toggle('btn-active-mode', connectEdgeMode);
   }
 
@@ -2551,34 +2592,151 @@
   // =========================================================================
   // Eye-Level Right Side Drawer Node & Handshake Inspector
   // =========================================================================
+  // 스텝 동작/유형을 현장 용어로 보여 주기 위한 표시 이름 (저장 값은 영문 그대로)
+  const COMMAND_LABELS = {
+    None: '동작 없음 (조건만 기다림)',
+    MoveAxisNamed: '축 이동 (포지션으로)',
+    CylinderActuate: '실린더 전진 / 후진',
+    VacuumActuate: '진공 흡착 / 파기',
+    SetSignal: '신호 켜기 / 끄기 (다른 유닛에 알림)',
+    DwellRecipeParam: '대기 (레시피 시간만큼)',
+    InvokeCustomHook: '사용자 함수 호출 (고급)'
+  };
+  const COMMAND_FIELDS = {
+    MoveAxisNamed: ['어느 축?', '어느 포지션으로?'],
+    CylinderActuate: ['어느 실린더?', '전진(Fwd) / 후진(Bwd)'],
+    VacuumActuate: ['어느 진공 패드?', '흡착(Suction) / 파기(Release)'],
+    SetSignal: ['어느 신호?', '켜기(true) / 끄기(false)'],
+    DwellRecipeParam: ['대상 (Recipe)', '어느 레시피 시간값?'],
+    InvokeCustomHook: ['함수 이름', '인자']
+  };
+  const NODE_TYPE_LABELS = {
+    Initial: '시작 스텝',
+    Action: '동작 스텝',
+    Wait: '대기 스텝',
+    CustomScript: '스크립트 스텝 (고급)',
+    CycleComplete: '사이클 완료'
+  };
+  const ARG_LABELS = { Fwd: '전진', Bwd: '후진', Suction: '흡착', Release: '파기', true: '켜기', false: '끄기' };
+
+  const isCylinder = d => /cylinder/i.test(d.kind || d.type || '');
+  const isVacuum = d => /vacuum/i.test(d.kind || d.type || '');
+  const positionsOf = ax => {
+    const p = ax?.positions;
+    if (Array.isArray(p)) return p.map(x => ({ id: x.id, desc: x.description || '' }));
+    return p ? Object.keys(p).map(id => ({ id, desc: '' })) : [];
+  };
+
+  // 후보는 { value, label } 목록. label은 자동완성 목록에 함께 보인다.
   function buildTargetSuggestions(command) {
     if (!project) return [];
+    const devs = project.devices || [];
     switch (command) {
-      case 'MoveAxisNamed': return (project.axes || []).map(a => a.id);
-      case 'CylinderActuate': return (project.devices || []).filter(d => d.type === 'Cylinder').map(d => d.id);
-      case 'VacuumActuate': return (project.devices || []).filter(d => d.type === 'Vacuum').map(d => d.id);
-      case 'SetSignal': return (project.handshakeSignals || []).map(s => s.id);
-      case 'DwellRecipeParam': return ['Recipe'];
-      case 'InvokeCustomHook': return ['AlignVisionCheck', 'CustomProcessHook'];
+      case 'MoveAxisNamed': return (project.axes || []).map(a => ({ value: a.id, label: a.name || '' }));
+      case 'CylinderActuate': return devs.filter(isCylinder).map(d => ({ value: d.id, label: d.name || '' }));
+      case 'VacuumActuate': return devs.filter(isVacuum).map(d => ({ value: d.id, label: d.name || '' }));
+      case 'SetSignal': return (project.handshakeSignals || []).map(x => ({ value: x.id, label: x.description || '' }));
+      case 'DwellRecipeParam': return [{ value: 'Recipe', label: '레시피' }];
+      case 'InvokeCustomHook': return [{ value: 'AlignVisionCheck', label: '' }, { value: 'CustomProcessHook', label: '' }];
       default: return [];
     }
   }
 
   function buildArgumentSuggestions(command, target) {
     if (!project) return [];
+    const simple = vals => vals.map(v => ({ value: v, label: ARG_LABELS[v] || '' }));
     switch (command) {
-      case 'MoveAxisNamed': {
-        const ax = (project.axes || []).find(a => a.id === target);
-        return ax ? Object.keys(ax.positions || {}) : [];
-      }
-      case 'CylinderActuate': return ['Fwd', 'Bwd'];
-      case 'VacuumActuate': return ['Suction', 'Release'];
-      case 'SetSignal': return ['true', 'false'];
+      case 'MoveAxisNamed':
+        return positionsOf((project.axes || []).find(a => a.id === target)).map(p => ({ value: p.id, label: p.desc }));
+      case 'CylinderActuate': return simple(['Fwd', 'Bwd']);
+      case 'VacuumActuate': return simple(['Suction', 'Release']);
+      case 'SetSignal': return simple(['true', 'false']);
       case 'DwellRecipeParam': {
         const rcp = project.recipes?.[0];
-        return rcp ? Object.keys(rcp.parameters || {}) : [];
+        return rcp ? Object.keys(rcp.parameters || {}).map(k => ({ value: k, label: `${rcp.parameters[k]}` })) : [];
       }
       default: return [];
+    }
+  }
+
+  // ---- 전이 조건식 ↔ 쉬운 말 ----
+  // 문법은 FactoryBuilder.Core/Safety/InterlockAndExpressionEngine.cs EquipmentExpressionEvaluator 와 같다.
+  function describeCondition(expr) {
+    const e = String(expr || '').trim();
+    if (!e) return '조건 없음 → 바로 넘어갑니다';
+    const ors = e.split('||').map(x => x.trim()).filter(Boolean);
+    if (ors.length > 1) return ors.map(describeCondition).join('  또는  ');
+    const ands = e.split('&&').map(x => x.trim()).filter(Boolean);
+    if (ands.length > 1) return ands.map(describeCondition).join('  그리고  ');
+    let a = e;
+    if (a.startsWith('!')) {
+      const inner = a.slice(1).trim();
+      if (/^[A-Za-z_][\w.]*$/.test(inner)) return `${inner.replace(/^Signal\./i, '')} 꺼짐`;
+      return `(${describeCondition(inner)}) 이 아닐 때`;
+    }
+    if (/^true$/i.test(a)) return '항상 (바로 넘어감)';
+    if (/^false$/i.test(a)) return '넘어가지 않음';
+    if (/^StepDwellCompleted$/i.test(a)) return '스텝 동작·대기 시간이 끝나면';
+    if (/^CustomHookCompleted$/i.test(a)) return '사용자 함수가 끝나면';
+    let m = a.match(/^(.+?)\.InPos\((.+)\)$/i);
+    if (m) return `${m[1].trim()} → ${m[2].trim()} 도착`;
+    if ((m = a.match(/^(.+)\.IsFwd$/i))) return `${m[1].trim()} 전진 완료`;
+    if ((m = a.match(/^(.+)\.IsBwd$/i))) return `${m[1].trim()} 후진 완료`;
+    if ((m = a.match(/^(.+)\.IsVacuumOk$/i))) return `${m[1].trim()} 흡착 확인`;
+    m = a.match(/^(.+?)\s*(<=|>=|==|!=|<|>)\s*(.+)$/);
+    if (m) {
+      const word = t => t.trim()
+        .replace(/^Signal\./i, '')
+        .replace(/^Recipe\.(.+)$/i, '레시피 $1')
+        .replace(/^(.+)\.ActualPos$/i, '$1 현재 위치');
+      const [lhs, op, rhs] = [m[1].trim(), m[2], m[3].trim()];
+      if (op === '==' && rhs === '1') return `${word(lhs)} 켜짐`;
+      if (op === '==' && rhs === '0') return `${word(lhs)} 꺼짐`;
+      if (op === '!=' && rhs === '0') return `${word(lhs)} 켜짐`;
+      const opWord = { '<=': '이하', '>=': '이상', '==': '같음', '!=': '다름', '<': '미만', '>': '초과' }[op];
+      return `${word(lhs)} ${word(rhs)} ${opWord}`;
+    }
+    return `${a.replace(/^Signal\./i, '')} 켜짐`;
+  }
+
+  // 조건 만들기 도우미: 종류 → (대상, 값) 후보
+  const COND_KINDS = [
+    { key: 'axis', label: '축이 포지션에 도착' },
+    { key: 'cylFwd', label: '실린더 전진 완료' },
+    { key: 'cylBwd', label: '실린더 후진 완료' },
+    { key: 'vac', label: '진공 흡착 확인' },
+    { key: 'diOn', label: '입력(센서) 켜짐' },
+    { key: 'diOff', label: '입력(센서) 꺼짐' },
+    { key: 'sigOn', label: '유닛 신호 켜짐' },
+    { key: 'sigOff', label: '유닛 신호 꺼짐' },
+    { key: 'dwell', label: '스텝 동작·대기 끝' },
+    { key: 'always', label: '항상 (바로 넘어감)' }
+  ];
+  function condTargets(kind) {
+    if (!project) return [];
+    const devs = project.devices || [];
+    switch (kind) {
+      case 'axis': return (project.axes || []).map(a => a.id);
+      case 'cylFwd': case 'cylBwd': return devs.filter(isCylinder).map(d => d.id);
+      case 'vac': return devs.filter(isVacuum).map(d => d.id);
+      case 'diOn': case 'diOff': return (project.ioPoints || []).filter(p => p.direction === 'DI').map(p => p.id);
+      case 'sigOn': case 'sigOff': return (project.handshakeSignals || []).map(x => x.id);
+      default: return [];
+    }
+  }
+  function condClause(kind, target, extra) {
+    switch (kind) {
+      case 'axis': return target && extra ? `${target}.InPos(${extra})` : '';
+      case 'cylFwd': return target ? `${target}.IsFwd` : '';
+      case 'cylBwd': return target ? `${target}.IsBwd` : '';
+      case 'vac': return target ? `${target}.IsVacuumOk` : '';
+      case 'diOn': return target || '';
+      case 'diOff': return target ? `!${target}` : '';
+      case 'sigOn': return target ? `${target} == 1` : '';
+      case 'sigOff': return target ? `${target} == 0` : '';
+      case 'dwell': return 'StepDwellCompleted';
+      case 'always': return 'true';
+      default: return '';
     }
   }
 
@@ -2592,10 +2750,10 @@
     if (!unit || !selectedStateId) {
       box.innerHTML = `
         <div class="insp-drawer-header">
-          <strong>📋 노드 속성 편집기</strong>
+          <strong>📋 스텝 편집</strong>
           <button class="btn btn-sm" id="btnCollapseInspectorEmpty">✕ 접기</button>
         </div>
-        <div class="insp-drawer-body" style="color:#94a3b8;">캔버스에서 상태 노드를 클릭하면 이곳에서 한눈에 편집할 수 있습니다.</div>
+        <div class="insp-drawer-body" style="color:#94a3b8;">왼쪽 그림에서 스텝(상자)을 클릭하면 여기서 편집할 수 있습니다.</div>
       `;
       document.getElementById('btnCollapseInspectorEmpty')?.addEventListener('click', () => setInspectorDrawerOpen(false));
       return;
@@ -2607,6 +2765,9 @@
     const commands = ['None', 'MoveAxisNamed', 'CylinderActuate', 'VacuumActuate', 'SetSignal', 'DwellRecipeParam', 'InvokeCustomHook'];
     const nodeTypes = ['Initial', 'Action', 'Wait', 'CustomScript', 'CycleComplete'];
     const targetOpts = buildTargetSuggestions(st.action.command);
+    const cmdFields = st.action.command === 'None'
+      ? ['대상 (필요 없음)', '값 (필요 없음)']
+      : (COMMAND_FIELDS[st.action.command] || ['대상', '값']);
     const argOpts = buildArgumentSuggestions(st.action.command, st.action.target);
 
     const allHsLinks = collectInterUnitHandshakeLinks();
@@ -2641,12 +2802,25 @@
           <button class="btn btn-sm btn-danger-outline" data-tr-del="${idx}">삭제</button>
         </div>
         <div>
-          <label class="iu-field-lbl">전이 조건식 (Guard Expression)</label>
-          <input type="text" data-live-history="1" data-tr-cond="${idx}" class="inline-input mono" placeholder="예: Axis_Z.InPos(Pos_SafeUp) && HS_PartReady == 1" value="${escapeHtml(tr.condition)}" />
+          <label class="iu-field-lbl">넘어가는 조건</label>
+          <div class="cond-readable" data-tr-read="${idx}">${escapeHtml(describeCondition(tr.condition))}</div>
+          <div class="cond-builder">
+            <select data-cb-kind="${idx}" class="inline-input" title="조건 종류">
+              <option value="">+ 조건 고르기…</option>
+              ${COND_KINDS.map(k => `<option value="${k.key}">${k.label}</option>`).join('')}
+            </select>
+            <select data-cb-a="${idx}" class="inline-input mono hidden"></select>
+            <select data-cb-b="${idx}" class="inline-input mono hidden"></select>
+            <button class="btn btn-sm hidden" data-cb-add="${idx}" title="지금 조건에 '그리고'로 붙입니다">추가</button>
+          </div>
+          <details class="cond-raw">
+            <summary>조건식 직접 입력</summary>
+            <input type="text" data-live-history="1" data-tr-cond="${idx}" class="inline-input mono" placeholder="예: Axis_Z.InPos(Pos_SafeUp) && HS_PartReady == 1" value="${escapeHtml(tr.condition)}" />
+          </details>
         </div>
         <div>
-          <label class="iu-field-lbl">화살표 표시 라벨</label>
-          <input type="text" data-live-history="1" data-tr-lbl="${idx}" class="inline-input" placeholder="화살표 설명 라벨" value="${escapeHtml(tr.label || '')}" />
+          <label class="iu-field-lbl">화살표에 보일 설명</label>
+          <input type="text" data-live-history="1" data-tr-lbl="${idx}" class="inline-input" placeholder="예: 클램프 전진 완료" value="${escapeHtml(tr.label || '')}" />
         </div>
       </div>
     `).join('');
@@ -2656,7 +2830,7 @@
     box.innerHTML = `
       <div class="insp-drawer-header">
         <div style="min-width:0;">
-          <div style="font-size:10px;color:#94a3b8;">선택된 유닛 · 상태 노드</div>
+          <div style="font-size:10px;color:#94a3b8;">선택한 유닛 · 스텝</div>
           <div class="mono" style="font-size:12.5px;font-weight:800;color:#38bdf8;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;">
             ${escapeHtml(unit.id)} · ${escapeHtml(st.id)}
           </div>
@@ -2671,29 +2845,29 @@
         <!-- Quick Node Jump within Current Unit -->
         <div style="display:flex;gap:5px;align-items:center;">
           <select id="inspQuickNodeSelect" class="inline-input mono" style="font-size:11px;">
-            ${unit.states.map(s => `<option value="${escapeHtml(s.id)}" ${s.id === st.id ? 'selected' : ''}>[${escapeHtml(s.nodeType)}] ${escapeHtml(s.id)} — ${escapeHtml(s.name)}</option>`).join('')}
+            ${unit.states.map(s => `<option value="${escapeHtml(s.id)}" ${s.id === st.id ? 'selected' : ''}>[${escapeHtml(NODE_TYPE_LABELS[s.nodeType] || s.nodeType)}] ${escapeHtml(s.id)} — ${escapeHtml(s.name)}</option>`).join('')}
           </select>
         </div>
 
         <!-- Section 1: Identity & Timeout -->
         <div class="insp-section-card">
-          <div class="insp-section-title"><span>① 기본 속성 &amp; 타임아웃</span></div>
+          <div class="insp-section-title"><span>① 스텝 이름 · 제한시간</span></div>
           <div class="inspector-field">
-            <label>상태 이름 (화면 표시명)</label>
+            <label>스텝 이름 (화면에 보이는 이름)</label>
             <input id="inspName" data-live-history="1" type="text" value="${escapeHtml(st.name)}" />
           </div>
           <div class="insp-form-row">
             <div class="inspector-field">
-              <label>노드 유형</label>
+              <label>스텝 종류</label>
               <select id="inspType">
-                ${nodeTypes.map(nt => `<option value="${nt}" ${nt === st.nodeType ? 'selected' : ''}>${nt}</option>`).join('')}
+                ${nodeTypes.map(nt => `<option value="${nt}" ${nt === st.nodeType ? 'selected' : ''}>${NODE_TYPE_LABELS[nt] || nt}</option>`).join('')}
               </select>
             </div>
             <div class="inspector-field">
-              <label>제한시간(ms) / 알람코드</label>
+              <label title="이 시간 안에 다음 스텝으로 못 넘어가면 알람을 냅니다. 0이면 감시하지 않습니다.">제한시간(ms) · 넘으면 알람 번호</label>
               <div style="display:flex;gap:4px;">
                 <input id="inspTimeout" type="number" value="${st.timeoutMs || 0}" placeholder="ms" />
-                <input id="inspAlarm" type="number" value="${st.timeoutAlarmCode || 0}" placeholder="Code" />
+                <input id="inspAlarm" type="number" value="${st.timeoutAlarmCode || 0}" placeholder="알람 번호" />
               </div>
             </div>
           </div>
@@ -2701,25 +2875,25 @@
 
         <!-- Section 2: Device / Signal Action -->
         <div class="insp-section-card">
-          <div class="insp-section-title"><span>② 진입 실행 액션 (Entry Action)</span></div>
+          <div class="insp-section-title"><span>② 이 스텝에서 할 동작</span></div>
           <div class="inspector-field">
-            <label>액션 명령 (Command)</label>
+            <label>무엇을 할까요?</label>
             <select id="inspCmd">
-              ${commands.map(c => `<option value="${c}" ${c === st.action.command ? 'selected' : ''}>${c}</option>`).join('')}
+              ${commands.map(c => `<option value="${c}" ${c === st.action.command ? 'selected' : ''}>${COMMAND_LABELS[c] || c}</option>`).join('')}
             </select>
           </div>
           <div class="inspector-field">
-            <label>대상 디바이스 / 신호 / 훅 (Target)</label>
+            <label>${escapeHtml(cmdFields[0])}</label>
             <input id="inspTarget" data-live-history="1" list="inspTargetDatalist" type="text" class="mono" value="${escapeHtml(st.action.target || '')}" placeholder="클릭 시 자동완성 목록 표시" />
             <datalist id="inspTargetDatalist">
-              ${targetOpts.map(o => `<option value="${escapeHtml(o)}"></option>`).join('')}
+              ${targetOpts.map(o => `<option value="${escapeHtml(o.value)}" label="${escapeHtml(o.label)}"></option>`).join('')}
             </datalist>
           </div>
           <div class="inspector-field">
-            <label>액션 인자 (Argument: 포지션명, Fwd/Bwd, true/false)</label>
+            <label>${escapeHtml(cmdFields[1])}</label>
             <input id="inspArg" data-live-history="1" list="inspArgDatalist" type="text" class="mono" value="${escapeHtml(st.action.argument || '')}" placeholder="클릭 시 인자 후보 표시" />
             <datalist id="inspArgDatalist">
-              ${argOpts.map(o => `<option value="${escapeHtml(o)}"></option>`).join('')}
+              ${argOpts.map(o => `<option value="${escapeHtml(o.value)}" label="${escapeHtml(o.label)}"></option>`).join('')}
             </datalist>
           </div>
         </div>
@@ -2727,19 +2901,19 @@
         <!-- Section 3: Inter-Unit Handshake Links -->
         <div class="insp-section-card">
           <div class="insp-section-title">
-            <span style="color:#e9d5ff;">③ 🔗 유닛 간 핸드셰이크 연결</span>
+            <span style="color:#e9d5ff;">③ 🔗 다른 유닛과 주고받는 신호</span>
             ${otherUnitIdx >= 0 ? `<button class="btn btn-sm btn-save" id="btnInspAddInterLink">+ 다른 유닛 연결</button>` : ''}
           </div>
-          ${hsHtml || '<div style="font-size:11px;color:#94a3b8;">연결된 타 유닛 신호가 없습니다. 캔버스에서 노드의 <strong>⊕ 포트</strong>를 다른 유닛 노드로 드래그하거나 위 버튼을 클릭하세요.</div>'}
+          ${hsHtml || '<div style="font-size:11px;color:#94a3b8;">다른 유닛과 주고받는 신호가 없습니다. 스텝의 <strong>⊕</strong>를 다른 유닛 스텝으로 끌어 놓거나 위 버튼을 누르세요.</div>'}
         </div>
 
         <!-- Section 4: Outgoing Transitions -->
         <div class="insp-section-card">
           <div class="insp-section-title">
-            <span>④ 다음 단계 전이 조건 (${st.transitions.length}개)</span>
-            <button class="btn btn-sm" id="addTrRowBtn">+ 전이 추가</button>
+            <span>④ 다음 스텝으로 넘어가는 조건 (${st.transitions.length}개)</span>
+            <button class="btn btn-sm" id="addTrRowBtn">+ 연결 추가</button>
           </div>
-          <div class="transitions-list">${trCardsHtml || '<div style="font-size:11px;color:#94a3b8;">등록된 전이 조건이 없습니다.</div>'}</div>
+          <div class="transitions-list">${trCardsHtml || '<div style="font-size:11px;color:#94a3b8;">다음 스텝이 없습니다. [+ 연결 추가]로 만드세요.</div>'}</div>
         </div>
 
         <!-- Section 5: Roslyn Dynamic C# Script -->
@@ -2881,10 +3055,45 @@
       inp.addEventListener('input', () => {
         const idx = parseInt(inp.dataset.trCond, 10);
         st.transitions[idx].condition = inp.value;
+        const read = box.querySelector(`[data-tr-read="${idx}"]`);
+        if (read) read.textContent = describeCondition(inp.value);
         markDirty(true, `전이 조건식 편집 (${st.id})`, `trCond:${nodeKeyPrefix}:${idx}`);
         renderFsmGraph();
       });
     });
+    // 조건 만들기 도우미
+    box.querySelectorAll('[data-cb-kind]').forEach(kindSel => {
+      const idx = kindSel.dataset.cbKind;
+      const selA = box.querySelector(`[data-cb-a="${idx}"]`);
+      const selB = box.querySelector(`[data-cb-b="${idx}"]`);
+      const addBtn = box.querySelector(`[data-cb-add="${idx}"]`);
+      const fillB = () => {
+        const opts = kindSel.value === 'axis'
+          ? positionsOf((project.axes || []).find(a => a.id === selA.value)).map(p => p.id) : [];
+        selB.innerHTML = opts.map(o => `<option value="${escapeHtml(o)}">${escapeHtml(o)}</option>`).join('');
+        selB.classList.toggle('hidden', !opts.length);
+      };
+      kindSel.addEventListener('change', () => {
+        const targets = condTargets(kindSel.value);
+        selA.innerHTML = targets.map(o => `<option value="${escapeHtml(o)}">${escapeHtml(o)}</option>`).join('');
+        selA.classList.toggle('hidden', !targets.length);
+        fillB();
+        addBtn.classList.toggle('hidden', !kindSel.value);
+      });
+      selA.addEventListener('change', fillB);
+      addBtn.addEventListener('click', () => {
+        const clause = condClause(kindSel.value, selA.value, selB.value);
+        if (!clause) return;
+        const tr = st.transitions[parseInt(idx, 10)];
+        const cur = (tr.condition || '').trim();
+        tr.condition = (!cur || /^true$/i.test(cur) || clause === 'true') ? clause : `${cur} && ${clause}`;
+        if (!tr.label || tr.label === '전이') tr.label = describeCondition(clause);
+        markDirty(true, `전이 조건 추가 (${st.id})`);
+        renderFsmGraph();
+        renderNodeInspector();
+      });
+    });
+
     box.querySelectorAll('[data-tr-lbl]').forEach(inp => {
       inp.addEventListener('input', () => {
         const idx = parseInt(inp.dataset.trLbl, 10);
@@ -2984,6 +3193,9 @@
             <button class="btn btn-sm" data-add-pos="${axIdx}">+ 포지션 추가</button>
           </div>
         </div>
+        <div class="pos-edit-row pos-edit-head" aria-hidden="true">
+          <span>포지션 이름</span><span>목표 위치 (${escapeHtml(ax.unit)})</span><span>속도 (${escapeHtml(ax.unit)}/s)</span><span>설명</span><span>동작</span>
+        </div>
         ${ax.positions.map((p, pIdx) => `
           <div class="pos-edit-row">
             <input class="inline-input mono" data-pos-field="id" data-ax="${axIdx}" data-p="${pIdx}" value="${escapeHtml(p.id)}" />
@@ -2991,8 +3203,8 @@
             <input class="inline-input mono" type="number" step="10" data-pos-field="velocity" data-ax="${axIdx}" data-p="${pIdx}" value="${p.velocity}" title="속도" />
             <input class="inline-input" data-pos-field="description" data-ax="${axIdx}" data-p="${pIdx}" value="${escapeHtml(p.description)}" />
             <div style="display:flex;gap:4px;">
-              <button class="btn btn-sm btn-reset" data-jog-ax="${ax.id}" data-jog-pos="${p.id}">이동</button>
-              <button class="btn btn-sm" data-teach-ax="${axIdx}" data-teach-p="${pIdx}" title="현재 엔코더 위치를 이 티칭점에 기록">Teach</button>
+              <button class="btn btn-sm btn-reset" data-jog-ax="${ax.id}" data-jog-pos="${p.id}" title="축을 이 포지션으로 이동합니다">이동</button>
+              <button class="btn btn-sm" data-teach-ax="${axIdx}" data-teach-p="${pIdx}" title="축의 지금 위치를 이 포지션의 목표 위치로 저장합니다 (티칭)">Teach</button>
             </div>
           </div>
         `).join('')}
@@ -3902,6 +4114,30 @@
     }).join('');
   }
 
+  // --- 쉬운 말 안내: 지금 할 일 / 알람 복구 순서 ---
+  function renderRunHint() {
+    const el = document.getElementById('runHintText');
+    if (!el || !window.PackMlGuard) return;
+    const alarm = telemetry.activeAlarms?.[0] || null;
+    el.textContent = window.PackMlGuard.hint(telemetry.packMlState, { estopLatched: telemetry.estopLatched, alarm });
+    const tone = alarm || telemetry.estopLatched ? 'err' : window.PackMlGuard.stateTone(telemetry.packMlState);
+    document.getElementById('runHint').dataset.tone = tone;
+  }
+
+  function alarmRecoverySteps(alarm, state) {
+    const btn = name => `<strong>[${name}]</strong>`;
+    const cause = escapeHtml(alarm.causeHint || '설비 상태와 센서를 확인하세요');
+    const steps = [`원인 점검: ${cause}`];
+    if (state === 'Aborted' || state === 'Aborting') {
+      steps.push(`${btn('알람 해제')}를 누릅니다`, `${btn('원점 초기화')}로 시작 위치에 보냅니다`, `${btn('자동 시작')}으로 생산을 다시 시작합니다`);
+    } else if (state === 'Held' || state === 'Holding') {
+      steps.push(`${btn('운전 재개')}를 누르면 멈춘 곳부터 이어서 생산합니다`);
+    } else {
+      steps.push(`${btn('알람 해제')}를 누릅니다`);
+    }
+    return steps;
+  }
+
   // --- Live Telemetry ---
   function connectWebSocket() {
     const proto = location.protocol === 'https:' ? 'wss:' : 'ws:';
@@ -3911,7 +4147,7 @@
 
     ws.onopen = () => {
       dot.className = 'ws-dot online';
-      txt.textContent = 'Live 20Hz Connected';
+      txt.textContent = '서버 연결됨';
     };
     ws.onmessage = ev => {
       telemetry = JSON.parse(ev.data);
@@ -3919,7 +4155,7 @@
     };
     ws.onclose = () => {
       dot.className = 'ws-dot offline';
-      txt.textContent = 'Reconnecting...';
+      txt.textContent = '서버 재연결 중…';
       setTimeout(connectWebSocket, 1500);
     };
   }
@@ -3927,21 +4163,27 @@
   function applyTelemetry() {
     if (!telemetry) return;
 
-    document.getElementById('halBackendBadge').textContent = telemetry.halBackend;
+    const hal = telemetry.halBackend || '';
+    document.getElementById('halBackendBadge').textContent = /rust|native/i.test(hal) ? '고속(네이티브)' : '표준';
+    document.getElementById('halChip').title = `I/O 처리 엔진: ${hal}`;
     const targetLot = telemetry.recipeParams?.TargetLotQuantity || 0;
-    document.getElementById('lotCountVal').textContent = `${telemetry.productionCount} / ${targetLot} pcs`;
+    document.getElementById('lotCountVal').textContent = `${telemetry.productionCount} / ${targetLot}개`;
 
     const estopEl = document.getElementById('estopBadge');
-    estopEl.textContent = telemetry.estopLatched ? 'E-STOP LATCHED' : 'NORMAL';
+    estopEl.textContent = telemetry.estopLatched ? '걸림' : '정상';
     estopEl.className = `metric-val ${telemetry.estopLatched ? 'badge-err' : 'badge-ok'}`;
 
+    const guard = window.PackMlGuard;
+    const pState = telemetry.packMlState;
     const pBadge = document.getElementById('packMlBadge');
-    pBadge.textContent = telemetry.packMlState;
-    pBadge.className = `packml-pill state-${telemetry.packMlState.toLowerCase()}`;
-    window.PackMlGuard?.apply(telemetry.packMlState);
+    pBadge.textContent = guard ? guard.stateLabel(pState) : pState;
+    pBadge.className = `packml-pill state-${String(pState).toLowerCase()} tone-${guard?.stateTone(pState) || 'stop'}`;
+    pBadge.title = `설비 운전 상태 — PackML 표준 상태: ${pState}`;
+    guard?.apply(pState);
+    renderRunHint();
 
     const stepBtn = document.getElementById('toggleStepModeBtn');
-    stepBtn.textContent = telemetry.singleStepMode ? '디버그: Single-Step ON' : '디버그: 연속 실행';
+    stepBtn.textContent = telemetry.singleStepMode ? '🐢 한 스텝씩 실행 중' : '실행 방식: 연속';
     stepBtn.classList.toggle('btn-active-mode', telemetry.singleStepMode);
 
     // Alarm banner
@@ -3949,8 +4191,11 @@
     if (telemetry.activeAlarms?.length > 0) {
       const a = telemetry.activeAlarms[0];
       banner.classList.remove('hidden');
-      document.getElementById('alarmBannerText').textContent =
-        `[ALARM #${a.code}] ${a.name} — ${a.message} (점검: ${a.causeHint})`;
+      document.getElementById('alarmBannerText').innerHTML =
+        `<strong>⚠ 알람 ${escapeHtml(String(a.code))} · ${escapeHtml(a.name || '')}</strong> — ${escapeHtml(a.message || '')}` +
+        (telemetry.activeAlarms.length > 1 ? ` <span class="alarm-more">외 ${telemetry.activeAlarms.length - 1}건</span>` : '');
+      document.getElementById('alarmBannerSteps').innerHTML =
+        alarmRecoverySteps(a, telemetry.packMlState).map(t => `<li>${t}</li>`).join('');
     } else {
       banner.classList.add('hidden');
     }

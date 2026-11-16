@@ -4,7 +4,7 @@
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <title>FactoryBuilder Touch HMI v1.9 — Shop-Floor Operator Panel (OEE · Wafer Map · GEM)</title>
-  <link rel="stylesheet" href="/styles.css?v=3" />
+  <link rel="stylesheet" href="/styles.css?v=7" />
   <style>
     .hmi-topbar {
       display: flex; align-items: center; justify-content: space-between;
@@ -93,8 +93,8 @@
   <div id="hmiAlarmBanner" class="alarm-banner hidden">
     <div id="hmiAlarmText" style="font-size:14px;"></div>
     <div style="display:flex;gap:8px;">
-      <button class="btn btn-unhold" data-packml="Unhold">운전 복구 (UNHOLD)</button>
-      <button class="btn btn-clear" data-packml="Clear">알람 리셋 (CLEAR)</button>
+      <button class="btn btn-unhold" data-packml="Unhold">운전 재개 (UNHOLD)</button>
+      <button class="btn btn-clear" data-packml="Clear">알람 해제 (CLEAR)</button>
     </div>
   </div>
 
@@ -131,13 +131,13 @@
 
       <div class="kpi-grid">
         <div class="kpi-box">
-          <div class="kpi-lbl">LOT 생산 진행률</div>
-          <div class="kpi-num mono" id="hmiLotText">0 / 0 pcs</div>
+          <div class="kpi-lbl">생산 수량 (이번 LOT)</div>
+          <div class="kpi-num mono" id="hmiLotText">0 / 0개</div>
           <div class="lot-bar-bg"><div class="lot-bar-fill" id="hmiLotBar"></div></div>
         </div>
         <div class="kpi-box">
-          <div class="kpi-lbl">설비 마스터 상태 (PACKML)</div>
-          <div class="kpi-num" id="hmiPackMlText" style="color:#38bdf8">STOPPED</div>
+          <div class="kpi-lbl">설비 운전 상태</div>
+          <div class="kpi-num" id="hmiPackMlText" style="color:#38bdf8">연결 대기</div>
         </div>
         <div class="kpi-box">
           <div class="kpi-lbl">최근 사이클 택트타임 (TACT)</div>
@@ -150,15 +150,19 @@
       </div>
 
       <div class="card">
-        <div class="card-header"><h2>오퍼레이터 원터치 운전 조작반 (PackML &amp; E84 Carrier)</h2></div>
+        <div class="card-header"><h2>운전 조작</h2></div>
+        <div class="run-hint" id="hmiRunHint" style="margin:0 0 8px;border-radius:6px;font-size:15px;padding:9px 12px;">
+          <span class="run-hint-tag" style="font-size:12px;">다음 할 일</span>
+          <span id="hmiRunHintText">설비와 연결하는 중입니다…</span>
+        </div>
         <div class="touch-pad-grid">
           <button class="touch-btn btn-reset" data-packml="Reset">원점 초기화<br><small>RESET</small></button>
-          <button class="touch-btn btn-start" data-packml="Start">자동운전 시작<br><small>START</small></button>
+          <button class="touch-btn btn-start" data-packml="Start">자동 시작<br><small>START</small></button>
           <button class="touch-btn btn-hold" data-packml="Hold">일시정지<br><small>HOLD</small></button>
-          <button class="touch-btn btn-unhold" data-packml="Unhold">복구 재개<br><small>UNHOLD</small></button>
+          <button class="touch-btn btn-unhold" data-packml="Unhold">운전 재개<br><small>UNHOLD</small></button>
           <button class="touch-btn" style="background:#334155;border-color:#64748b;" data-packml="Stop">정지<br><small>STOP</small></button>
           <button class="touch-btn btn-clear" data-packml="Clear">알람 해제<br><small>CLEAR</small></button>
-          <button class="touch-btn touch-emo" data-packml="Abort">🚨 비상정지 (EMERGENCY ABORT / L1 출력 차단)</button>
+          <button class="touch-btn touch-emo" data-packml="Abort">🚨 비상정지 <small>모든 출력 즉시 차단</small></button>
         </div>
         <div style="display:grid;grid-template-columns:1fr 1fr;gap:8px;margin-top:8px;">
           <button class="btn btn-start" id="hmiE84LoadBtn" style="padding:10px;font-weight:700;">📥 OHT/AGV 캐리어 반입 (E84 Load)</button>
@@ -208,8 +212,9 @@
     </div>
   </div>
 
-  <script src="/packml-guard.js?v=1"></script>
-  <script src="/hmi.js?v=3"></script>
+  <script src="/packml-guard.js?v=2"></script>
+  <script src="/glossary.js?v=1"></script>
+  <script src="/hmi.js?v=4"></script>
   <script src="/tooltip.js?v=3"></script>
 </body>
 </html>

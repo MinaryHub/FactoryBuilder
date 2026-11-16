@@ -170,7 +170,7 @@
     }
 
     document.getElementById('hmiSubInfo').textContent =
-      `HAL: ${telemetry.halBackend} | Scan #${telemetry.scanCount} | E-Stop: ${telemetry.estopLatched ? 'LATCHED' : 'OK'}`;
+      `비상정지: ${telemetry.estopLatched ? '걸림' : '정상'} · 스캔 #${telemetry.scanCount}`;
 
     // 3-Color Tower Lamp
     const st = telemetry.packMlState;
@@ -182,11 +182,21 @@
 
     const targetLot = telemetry.recipeParams?.TargetLotQuantity || 1;
     const pct = Math.min(100, Math.round((telemetry.productionCount / Math.max(1, targetLot)) * 100));
-    document.getElementById('hmiLotText').textContent = `${telemetry.productionCount} / ${targetLot} pcs`;
+    document.getElementById('hmiLotText').textContent = `${telemetry.productionCount} / ${targetLot}개`;
     document.getElementById('hmiLotBar').style.width = `${pct}%`;
 
-    document.getElementById('hmiPackMlText').textContent = st;
-    window.PackMlGuard?.apply(st);
+    const guard = window.PackMlGuard;
+    const stEl = document.getElementById('hmiPackMlText');
+    stEl.textContent = guard ? guard.stateLabel(st) : st;
+    stEl.title = `PackML: ${st}`;
+    stEl.style.color = { ok: '#4ade80', busy: '#7dd3fc', warn: '#fbbf24', err: '#f87171', stop: '#cbd5e1' }[guard?.stateTone(st)] || '#38bdf8';
+    guard?.apply(st);
+    const alarm0 = telemetry.activeAlarms?.[0] || null;
+    const hintBox = document.getElementById('hmiRunHint');
+    if (hintBox && guard) {
+      document.getElementById('hmiRunHintText').textContent = guard.hint(st, { estopLatched: telemetry.estopLatched, alarm: alarm0 });
+      hintBox.dataset.tone = alarm0 || telemetry.estopLatched ? 'err' : guard.stateTone(st);
+    }
     document.getElementById('hmiTactText').textContent = `${(telemetry.lastCycleTimeMs || 0).toFixed(1)} ms`;
     document.getElementById('hmiUphText').textContent = `${(telemetry.estimatedUph || 0).toFixed(0)} UPH`;
 
@@ -234,7 +244,7 @@
       const h = telemetry.fdcHealth.overallHealthScore;
       const chip = document.getElementById('hmiHealthChip');
       if (chip) {
-        chip.textContent = `${h >= 85 ? '💚' : (h >= 70 ? '⚠️' : '🚨')} FDC HEALTH ${h.toFixed(0)}%`;
+        chip.textContent = `${h >= 85 ? '💚' : (h >= 70 ? '⚠️' : '🚨')} 설비 건강도 ${h.toFixed(0)}%`;
         chip.className = `mono ${h >= 80 ? 'badge-ok' : 'badge-err'}`;
       }
     }

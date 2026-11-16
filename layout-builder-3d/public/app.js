@@ -1414,7 +1414,16 @@
     }
 
     const pBadge = document.getElementById('packMlBadge');
-    pBadge.textContent = `PackML: ${telemetry?.packMlState || 'Disconnected'} | 생산: ${telemetry?.productionCount ?? 0}ea`;
+    const guard = window.PackMlGuard;
+    const pState = telemetry?.packMlState;
+    pBadge.textContent = `운전 상태: ${pState ? (guard?.stateLabel(pState) || pState) : '연결 안 됨'} | 생산 ${telemetry?.productionCount ?? 0}개`;
+    pBadge.title = `설비 운전 상태 — PackML: ${pState || '-'}`;
+    const hintEl = document.getElementById('runHintText');
+    if (hintEl && guard) {
+      hintEl.textContent = pState
+        ? `👉 ${guard.hint(pState, { estopLatched: !!telemetry?.estopLatched, alarm: telemetry?.activeAlarms?.[0] || null })}`
+        : '';
+    }
     pBadge.style.color = telemetry?.estopLatched || telemetry?.packMlState === 'Aborted' ? '#f87171'
       : telemetry?.packMlState === 'Execute' ? '#4ade80' : '#38bdf8';
     window.PackMlGuard?.apply(telemetry?.packMlState);

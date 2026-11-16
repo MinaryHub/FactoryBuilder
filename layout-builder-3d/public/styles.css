@@ -765,3 +765,4 @@ input:focus, select:focus {
 .embedded .live-control-strip [data-packml] { display: none !important; }
 .embedded .topbar { padding-top: 4px; padding-bottom: 4px; }
 .embedded .bridge-bar { margin-left: auto; }
+.run-hint-inline { font-size: 11.5px; color: #cbd5e1; margin-left: 8px; }

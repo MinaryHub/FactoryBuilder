@@ -3,8 +3,8 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>FactoryBuilder Studio v1.9 — Multi-Unit FSM, Ladder, Vision, SECS/GEM &amp; HIL Runtime</title>
-  <link rel="stylesheet" href="/styles.css?v=6" />
+  <title>FactoryBuilder Studio</title>
+  <link rel="stylesheet" href="/styles.css?v=7" />
 </head>
 <body>
   <header class="topbar">
@@ -36,7 +36,8 @@
         <option value="Operator">🔒 Operator (잠금)</option>
         <option value="Admin">🛡️ Admin</option>
       </select>
-      <button class="btn btn-sm" data-goto-tab="tab-layout3d" style="border-color:#38bdf8;color:#7dd3fc;" title="설계 › 3D 레이아웃 화면으로 이동">🏗️ 3D 레이아웃</button>
+      <button class="btn btn-sm" id="btnViewLevel">👁 기본 보기</button>
+      <button class="btn btn-sm" id="btnGlossary" title="이 프로그램의 용어를 현장(PLC) 용어로 풀어 줍니다">📖 용어 사전</button>
       <button class="btn btn-sm" id="btnStartGuide" title="처음부터 설비를 만드는 순서를 단계별로 안내합니다">🧭 시작 가이드</button>
       <a class="btn btn-sm" href="/hmi.html" target="_blank" style="text-decoration:none;" title="현장 오퍼레이터용 전용 터치 패널 열기">🖥️ 터치 HMI</a>
     </div>
@@ -46,28 +47,36 @@
   <div class="run-bar" role="toolbar" aria-label="설비 운전">
     <span class="run-bar-title">설비 운전</span>
     <div class="run-bar-status">
-      <span class="packml-pill state-stopped" id="packMlBadge">STOPPED</span>
-      <span class="run-chip">E-STOP <strong class="badge-ok" id="estopBadge">NORMAL</strong></span>
-      <span class="run-chip">LOT <strong class="mono" id="lotCountVal">0 / 0 pcs</strong></span>
+      <span class="term-q" data-term="PackML" title="운전 상태란?">?</span>
+      <span class="packml-pill state-stopped" id="packMlBadge" title="설비 운전 상태 (PackML 표준 상태)">연결 대기</span>
+      <span class="run-chip" title="비상정지 회로 상태">비상정지 <strong class="badge-ok" id="estopBadge">정상</strong></span>
+      <span class="run-chip" title="이번 생산(LOT)에서 만든 수량 / 목표 수량">생산 <strong class="mono" id="lotCountVal">0 / 0개</strong></span>
     </div>
-    <select id="recipeSelect" class="recipe-select" title="Active Process Recipe"></select>
+    <select id="recipeSelect" class="recipe-select" title="생산 조건(레시피): 제품별 속도·대기시간·허용오차 묶음"></select>
     <div class="run-bar-cmds">
-      <button class="btn btn-reset" data-packml="Reset">RESET</button>
-      <button class="btn btn-start" data-packml="Start">START</button>
-      <button class="btn btn-hold" data-packml="Hold">HOLD</button>
-      <button class="btn btn-unhold" data-packml="Unhold">UNHOLD</button>
-      <button class="btn btn-stop" data-packml="Stop">STOP</button>
-      <button class="btn btn-clear" data-packml="Clear">CLEAR</button>
+      <button class="btn btn-reset" data-packml="Reset">원점 초기화<small>RESET</small></button>
+      <button class="btn btn-start" data-packml="Start">자동 시작<small>START</small></button>
+      <button class="btn btn-hold" data-packml="Hold">일시정지<small>HOLD</small></button>
+      <button class="btn btn-unhold" data-packml="Unhold">운전 재개<small>UNHOLD</small></button>
+      <button class="btn btn-stop" data-packml="Stop">정지<small>STOP</small></button>
+      <button class="btn btn-clear" data-packml="Clear">알람 해제<small>CLEAR</small></button>
     </div>
-    <span class="run-bar-hal" title="HAL 커널 백엔드">HAL: <span id="halBackendBadge">Connecting...</span></span>
-    <button class="btn btn-abort run-bar-emo" data-packml="Abort">🛑 EMO 비상정지</button>
+    <span class="run-bar-hal" data-level="expert" id="halChip" title="I/O 처리 엔진">I/O 엔진: <span id="halBackendBadge">연결 중…</span></span>
+    <button class="btn btn-abort run-bar-emo" data-packml="Abort">🛑 비상정지</button>
+  </div>
+  <div class="run-hint" id="runHint" role="status" aria-live="polite">
+    <span class="run-hint-tag">다음 할 일</span>
+    <span id="runHintText">설비와 연결하는 중입니다…</span>
   </div>
 
   <div id="alarmBanner" class="alarm-banner hidden">
-    <div class="alarm-banner-text" id="alarmBannerText"></div>
+    <div class="alarm-banner-body">
+      <div class="alarm-banner-text" id="alarmBannerText"></div>
+      <ol class="alarm-steps" id="alarmBannerSteps"></ol>
+    </div>
     <div class="alarm-banner-actions">
-      <button class="btn btn-unhold btn-sm" data-packml="Unhold">복구 재개 (UNHOLD)</button>
-      <button class="btn btn-clear btn-sm" data-packml="Clear">알람 해제 (CLEAR)</button>
+      <button class="btn btn-unhold btn-sm" data-packml="Unhold">운전 재개<small>UNHOLD</small></button>
+      <button class="btn btn-clear btn-sm" data-packml="Clear">알람 해제<small>CLEAR</small></button>
     </div>
   </div>
   <div id="manualFeedbackToast" class="toast hidden" style="margin:6px 16px 0 16px;"></div>
@@ -75,33 +84,33 @@
   <!-- 2단 내비게이션: 작업 단계(모드) → 세부 화면. 전문 진단 화면은 "고급"에 둔다 -->
   <nav class="tabbar">
     <div class="mode-bar" role="tablist" aria-label="작업 단계">
-      <button class="mode-btn active" data-mode="design" title="설비 동작 순서(시퀀스)를 설계하고 제어 코드를 생성합니다">✏️ 설계</button>
-      <button class="mode-btn" data-mode="connect" title="I/O·필드버스·CNC·비전 등 실제 하드웨어와 연결합니다">🔌 연결</button>
-      <button class="mode-btn" data-mode="verify" title="출하 전 FAT 검증과 신호 파형으로 동작을 확인합니다">🧪 검증</button>
+      <button class="mode-btn active" data-mode="design" title="설비를 3D로 배치하고, 동작 순서(시퀀스)를 그립니다">✏️ 설계</button>
+      <button class="mode-btn" data-mode="connect" title="축 티칭, I/O 수동 조작, PLC·카메라 등 실제 장비 연결">🔌 연결 · 티칭</button>
+      <button class="mode-btn" data-mode="verify" title="출하 전 자동 점검과 신호 파형으로 동작을 확인합니다">🧪 검증</button>
       <button class="mode-btn" data-mode="analyze" title="생산 실적·품질·물류·추적 데이터를 확인합니다">📊 생산·분석</button>
-      <button class="mode-btn mode-btn-adv" data-mode="advanced" title="모션 궤적·실시간 커널 진단과 감사 이력 (전문가용)">⚙ 고급</button>
+      <button class="mode-btn mode-btn-adv" data-level="expert" data-mode="advanced" title="모션 궤적·제어 주기 진단과 변경 기록 (전문가용)">⚙ 고급</button>
       <div class="tabbar-right">
         <button class="btn btn-sm" id="resetPaneLayoutBtn" title="마우스로 조절한 모든 내부 창 가로·세로 크기를 기본 비율로 초기화">📐 창 초기화</button>
         <span id="dirtyIndicator" class="dirty-badge hidden">● 미저장 변경사항 있음</span>
         <span id="wsStatusDot" class="ws-dot offline"></span>
-        <span id="wsStatusText" class="ws-text">Disconnected</span>
+        <span id="wsStatusText" class="ws-text">서버 연결 안 됨</span>
       </div>
     </div>
     <div class="subtab-bar">
-      <button class="tab-btn active" data-mode="design" data-tab="tab-twin">시퀀스 (FSM) · 운전 관제</button>
-      <button class="tab-btn" data-mode="design" data-tab="tab-layout3d">3D 레이아웃 · 가상 시운전</button>
-      <button class="tab-btn" data-mode="design" data-tab="tab-codegen">코드 생성 · 변경 비교</button>
-      <button class="tab-btn" data-mode="connect" data-tab="tab-hal">I/O · 래더</button>
-      <button class="tab-btn" data-mode="connect" data-tab="tab-drivers">통신 드라이버 · GEM</button>
-      <button class="tab-btn" data-mode="connect" data-tab="tab-vision">비전 · 캘리브레이션</button>
-      <button class="tab-btn" data-mode="verify" data-tab="tab-fat">FAT 검증</button>
-      <button class="tab-btn" data-mode="verify" data-tab="tab-scope">오실로스코프</button>
-      <button class="tab-btn" data-mode="analyze" data-tab="tab-wafer-oee">OEE · 웨이퍼 맵</button>
-      <button class="tab-btn" data-mode="analyze" data-tab="tab-spc">품질 SPC · 예지보전</button>
-      <button class="tab-btn" data-mode="analyze" data-tab="tab-logistics">물류 · 라인 관제</button>
-      <button class="tab-btn" data-mode="analyze" data-tab="tab-trace-apc">자재 추적 · 보정 · 블랙박스</button>
-      <button class="tab-btn" data-mode="advanced" data-tab="tab-rt-scurve">모션 궤적 · 실시간(RT) 진단</button>
-      <button class="tab-btn" data-mode="advanced" data-tab="tab-logs">감사 이력</button>
+      <button class="tab-btn active" data-mode="design" data-tab="tab-twin" title="스텝(상태)과 전이 조건으로 설비 동작 순서를 그립니다. PLC의 SFC/스텝 시퀀스와 같은 개념입니다.">동작 순서 (시퀀스)</button>
+      <button class="tab-btn" data-mode="design" data-tab="tab-layout3d" title="설비를 3D로 배치하고, 실제 장비 없이 가상으로 돌려 봅니다">3D 배치 · 가상 시운전</button>
+      <button class="tab-btn" data-level="expert" data-mode="design" data-tab="tab-codegen" title="설계를 검사해 제어 코드를 만들고, 이전 버전과 무엇이 바뀌었는지 비교합니다">코드 생성 · 버전 비교</button>
+      <button class="tab-btn" data-mode="connect" data-tab="tab-hal" title="축 위치 티칭, 실린더·입출력 수동 조작, 인터락(래더) 규칙">I/O · 티칭 · 인터락</button>
+      <button class="tab-btn" data-mode="connect" data-tab="tab-drivers" title="PLC·CNC·필드버스 통신과 상위 시스템(SECS/GEM) 연결">통신 (PLC · 상위 연결)</button>
+      <button class="tab-btn" data-mode="connect" data-tab="tab-vision" title="카메라 검사와 카메라-로봇 좌표 맞춤(캘리브레이션)">비전 · 카메라 보정</button>
+      <button class="tab-btn" data-mode="verify" data-tab="tab-fat" title="출하 전 점검(FAT): 비상정지·인터락·알람 복구가 제대로 되는지 자동으로 시험합니다">출하 전 자동 점검 (FAT)</button>
+      <button class="tab-btn" data-mode="verify" data-tab="tab-scope" title="센서·출력 신호가 시간에 따라 어떻게 바뀌는지 파형으로 봅니다">신호 파형</button>
+      <button class="tab-btn" data-mode="analyze" data-tab="tab-wafer-oee" title="설비 종합 효율(OEE: 가동률×성능×양품률)과 제품 맵">가동률 (OEE) · 제품 맵</button>
+      <button class="tab-btn" data-mode="analyze" data-tab="tab-spc" title="품질 관리도(SPC)와 부품 고장 예측">품질 관리 · 고장 예측</button>
+      <button class="tab-btn" data-level="expert" data-mode="analyze" data-tab="tab-logistics" title="반송·물류 흐름과 라인 전체 상태">물류 · 라인 상태</button>
+      <button class="tab-btn" data-level="expert" data-mode="analyze" data-tab="tab-trace-apc" title="자재 이력 추적, 공정 자동 보정, 사고 직전 기록(블랙박스)">자재 추적 · 보정 · 블랙박스</button>
+      <button class="tab-btn" data-mode="advanced" data-tab="tab-rt-scurve" title="모션 가감속 곡선과 제어 주기(실시간성) 진단 — 전문가용">모션 궤적 · 제어 주기 진단</button>
+      <button class="tab-btn" data-mode="advanced" data-tab="tab-logs" title="누가 언제 무엇을 바꾸고 눌렀는지 기록">변경·조작 기록</button>
     </div>
   </nav>
 
@@ -114,7 +123,7 @@
           <div class="unit-strip-bar">
             <div class="unit-cards" id="unitSelectorStrip"></div>
             <div style="display:flex;gap:6px;flex-shrink:0;">
-              <button class="btn btn-sm btn-save" id="toggleMultiUnitViewBtn">🌐 다중 유닛 통합 뷰: ON</button>
+              <button class="btn btn-sm btn-save" id="toggleMultiUnitViewBtn">🌐 전체 유닛 보기</button>
               <button class="btn btn-sm" id="addUnitBtn">+ 유닛 추가</button>
             </div>
           </div>
@@ -125,17 +134,17 @@
               <button class="btn btn-sm btn-undo-redo" id="canvasUndoBtn" disabled title="실행 취소할 편집 내역이 없습니다 (Ctrl+Z)">↩️ 실행 취소</button>
               <button class="btn btn-sm btn-undo-redo" id="canvasRedoBtn" disabled title="다시 실행할 편집 내역이 없습니다 (Ctrl+Y)">↪️ 다시 실행</button>
               <span class="file-bar-sep"></span>
-              <button class="btn btn-sm" id="addStateBtn">+ 상태 노드 추가</button>
-              <button class="btn btn-sm" id="connectEdgeBtn">전이선 연결 모드: OFF</button>
-              <button class="btn btn-sm" id="toggleBpBtn">● 브레이크포인트 토글</button>
-              <button class="btn btn-sm btn-danger-outline" id="deleteStateBtn">선택 노드 삭제</button>
+              <button class="btn btn-sm" id="addStateBtn" title="새 스텝(상태)을 추가합니다">+ 스텝 추가</button>
+              <button class="btn btn-sm" id="connectEdgeBtn" title="스텝 두 개를 차례로 클릭해 다음 스텝으로 넘어가는 연결(전이)을 만듭니다">→ 연결선 그리기</button>
+              <button class="btn btn-sm" data-level="expert" id="toggleBpBtn" title="선택한 스텝에 도달하면 자동으로 멈추게 합니다 (브레이크포인트)">● 멈춤점</button>
+              <button class="btn btn-sm btn-danger-outline" id="deleteStateBtn">선택 스텝 삭제</button>
               <button class="btn btn-sm" id="fitFsmCanvasBtn">🎯 화면 맞춤</button>
             </div>
             <div class="toolbar-group debug-group">
-              <button class="btn btn-sm" id="toggleStepModeBtn">디버그: 연속 실행</button>
-              <button class="btn btn-sm btn-unhold" id="stepUnitBtn">▶ 현재 유닛 1스텝</button>
-              <button class="btn btn-sm btn-reset" id="stepAllBtn">▶▶ 전체 1스텝</button>
-              <button class="btn btn-sm btn-reset" id="toggleInspectorDrawerBtn">📋 우측 노드 편집창: 열림</button>
+              <button class="btn btn-sm" id="toggleStepModeBtn" title="연속 실행 ↔ 한 스텝씩 실행 전환 (동작 확인용)">실행 방식: 연속</button>
+              <button class="btn btn-sm btn-unhold" id="stepUnitBtn">▶ 이 유닛 한 스텝</button>
+              <button class="btn btn-sm btn-reset" id="stepAllBtn">▶▶ 전체 한 스텝</button>
+              <button class="btn btn-sm btn-reset" id="toggleInspectorDrawerBtn">📋 편집창 닫기</button>
             </div>
           </div>
 
@@ -143,7 +152,7 @@
           <div class="fsm-workbench">
             <div class="fsm-canvas-wrap" id="fsmCanvasWrap">
               <div class="fsm-canvas-hint" id="fsmCanvasHint">
-                <span>💡 노드의 <strong>⊕ 포트</strong>를 드래그해 <strong>같은 유닛 노드</strong>에 놓으면 전이선, <strong>다른 유닛 노드/카드</strong>에 놓으면 <strong>⚡ 유닛 간 핸드셰이크</strong>가 자동 연결됩니다. (휠: 확대/축소 · 빈 배경 드래그: 이동)</span>
+                <span>💡 상자 하나가 <strong>스텝</strong>입니다(PLC 스텝 시퀀스와 같음). 스텝의 <strong>⊕</strong>를 끌어 <strong>같은 유닛 스텝</strong>에 놓으면 다음 순서로 연결되고, <strong>다른 유닛</strong>에 놓으면 유닛끼리 주고받는 <strong>⚡ 신호(핸드셰이크)</strong>가 생깁니다. · 휠: 확대/축소 · 빈 곳 드래그: 이동</span>
               </div>
               <svg id="fsmSvg" viewBox="0 0 1360 720" preserveAspectRatio="xMidYMid meet"></svg>
             </div>
@@ -157,7 +166,7 @@
           <div class="card twin-panel">
             <div class="card-header">
               <div>
-                <h2>유닛 간 핸드셰이크 버스 &amp; 실시간 기구 상태</h2>
+                <h2>유닛 신호 · 기구 상태 <small class="h2-tech">핸드셰이크</small></h2>
                 <span class="subtext">신호 클릭 시 수동 토글 · 가상 설비 형상 및 3D 시뮬레이션은 설계 › 3D 레이아웃에서 수행</span>
               </div>
               <div style="display:flex;gap:4px;flex-shrink:0;align-items:center;">
@@ -171,10 +180,10 @@
             </div>
           </div>
 
-          <div class="card fault-panel">
+          <div class="card fault-panel" data-level="expert">
             <div class="card-header">
               <div>
-                <h2>결함 주입 테스트 (Fault Injection / 안전 검증)</h2>
+                <h2>일부러 고장 내 보기 (결함 주입) <small class="h2-tech">알람·복구 시험</small></h2>
               </div>
             </div>
             <div class="fault-grid" id="faultGrid">
@@ -227,8 +236,8 @@
         <div class="card">
           <div class="card-header">
             <div>
-              <h2>서보축 티칭 포지션 편집기 &amp; 매뉴얼 운전</h2>
-              <span class="subtext">목표 좌표/속도 수정, 현재 엔코더 위치 티칭(Teach), 신규 포지션 추가 지원</span>
+              <h2>축 티칭 · 수동 이동</h2>
+              <span class="subtext">[이동]으로 축을 포지션에 보내고, 위치를 맞춘 뒤 [Teach]를 누르면 지금 위치가 저장됩니다</span>
             </div>
           </div>
           <div id="axesConfigContainer" class="config-scroll"></div>
@@ -237,8 +246,8 @@
         <div class="card">
           <div class="card-header">
             <div>
-              <h2>복합 디바이스 · 센서 응답시간(ms) · I/O 강제(Force) 시운전</h2>
-              <span class="subtext">각 I/O 우측 [1]/[0]/[해제] 버튼으로 시운전 중 강제 배선 검증 수행 (E-Stop 시 DO 강제 차단)</span>
+              <h2>실린더 · 진공 수동 조작 · 입출력 확인 <small class="h2-tech">강제 출력(Force)</small></h2>
+              <span class="subtext">실린더·진공은 버튼으로 직접 움직여 보고, 입출력은 [1]/[0]으로 강제로 켜고 끄며 배선을 확인합니다. 확인 후 [해제]를 꼭 누르세요 (비상정지 시 자동 해제)</span>
             </div>
             <div style="display:flex;gap:5px;">
               <button class="btn btn-sm btn-danger-outline" id="clearAllForcesBtn">🚨 전체 Force 해제 (0)</button>
@@ -254,7 +263,7 @@
         <div class="card full-span">
           <div class="card-header">
             <div>
-              <h2>IEC 61131-3 실시간 비주얼 래더(LD) 인터락 모니터 &amp; 규칙 편집기</h2>
+              <h2>인터락 규칙 (래더로 보기) <small class="h2-tech">IEC 61131-3 LD</small></h2>
               <span class="subtext">모션/센서 실시간 상태에 따라 통전(녹색 네온) / 차단(적색 트립) 접점 및 안전 코일이 즉각 갱신됩니다.</span>
             </div>
             <button class="btn btn-sm" id="addInterlockBtn">+ 인터락 규칙 추가</button>
@@ -285,7 +294,7 @@
         <div class="card codegen-card">
           <div class="card-header">
             <div>
-              <h2>선언형 설비 모델 정적 검증 &amp; C# Partial Class 생성기</h2>
+              <h2>설계 검사 · 코드 생성 <small class="h2-tech">C#</small></h2>
               <span class="subtext">다중 유닛 및 핸드셰이크 신호를 포함한 전체 C# 코드를 실시간 생성합니다.</span>
             </div>
             <button class="btn btn-start btn-sm" id="refreshCodegenBtn">정적 검증 &amp; 코드 재생성</button>
@@ -298,7 +307,7 @@
         <div class="card codegen-card">
           <div class="card-header">
             <div>
-              <h2>설정 버전 스냅샷 &amp; 엔지니어링 시맨틱 변경 비교 (Diff)</h2>
+              <h2>버전 저장 · 바뀐 점 비교 <small class="h2-tech">Diff</small></h2>
               <span class="subtext">티칭값·레시피·인터락·FSM 변경 내역을 기준 스냅샷과 즉시 비교 및 복원합니다.</span>
             </div>
             <button class="btn btn-save btn-sm" id="createSnapshotBtn">+ 현재 버전 스냅샷 저장</button>
@@ -328,7 +337,7 @@
         <div class="card">
           <div class="card-header">
             <div>
-              <h2>실물 필드버스 &amp; CNC 드라이버 (Modbus / MELSEC / S7 / XGT / CC-Link IE / DeviceNet / PROFINET / FOCAS / OPC-UA / HSMS)</h2>
+              <h2>PLC · 필드버스 · CNC 통신 설정 <small class="h2-tech">Modbus · MELSEC · S7 · XGT · CC-Link IE · DeviceNet · PROFINET · FOCAS · OPC-UA · HSMS</small></h2>
               <span class="subtext">Loopback 체크 해제 시 지정된 실제 PLC · 리모트 I/O · FANUC CNC · 모션 보드 IP:Port에 연결합니다.</span>
             </div>
             <button class="btn btn-sm" id="addDriverBtn">+ 드라이버 추가</button>
@@ -339,7 +348,7 @@
         <div class="card">
           <div class="card-header">
             <div>
-              <h2>하드웨어 SDK 진단 · EtherCAT · CC-Link/PROFINET/DeviceNet/FOCAS · OPC-UA · SECS/GEM</h2>
+              <h2>통신 하드웨어 진단 · 상위(MES) 연결 <small class="h2-tech">EtherCAT · OPC-UA · SECS/GEM</small></h2>
               <span class="subtext">모션 SDK 바인딩, EtherCAT CiA-402, CC-Link IE · DeviceNet · PROFINET RT · FANUC FOCAS CNC 및 SML/OPC-UA 관제</span>
             </div>
             <div style="display:flex;gap:5px;flex-wrap:wrap;">
@@ -452,26 +461,34 @@
       <div class="card codegen-card">
         <div class="card-header">
           <div>
-            <h2>자동화 가상 시운전 &amp; 결함 주입 회귀 검증기 (FAT Qualification Runner)</h2>
-            <span class="subtext">격리된 SIL 샌드박스에서 L1 E-Stop, L2 충돌 인터락, 안전 도어 개방, 실린더 끼임 복구, 전 유닛 연속 Lot 완주를 일괄 자동 검증합니다.</span>
+            <h2>출하 전 자동 점검 <small class="h2-tech">FAT</small></h2>
+            <span class="subtext">실제 설비와 분리된 가상 환경에서 안전·복구·생산 항목을 자동으로 시험하고 성적서를 만듭니다.</span>
           </div>
           <div style="display:flex;gap:8px;">
-            <button class="btn btn-start btn-sm" id="runFatSuiteBtn">▶ 전체 FAT 시나리오 일괄 검증 실행</button>
+            <button class="btn btn-start btn-sm" id="runFatSuiteBtn">▶ 자동 점검 시작</button>
             <a class="btn btn-reset btn-sm" href="/api/scenarios/report.md" download style="text-decoration:none;">Markdown 성적서 다운로드</a>
           </div>
         </div>
         <div id="fatSummaryBox" class="validation-box">
-          상단 <strong>[▶ 전체 FAT 시나리오 일괄 검증 실행]</strong> 버튼을 클릭하여 현재 로드된 설비 프로젝트의 출하 전 품질 인증(FAT-01 ~ FAT-06)을 수행하십시오.
+          오른쪽 위 <strong>[▶ 자동 점검 시작]</strong>을 누르면 가상 설비로 아래 6가지를 차례로 시험합니다 (실제 장비는 움직이지 않습니다).
+          <ol class="fat-preview">
+            <li><strong>설계 검사</strong> — 시퀀스·신호 이름이 서로 맞는지, 실행 코드를 만들 수 있는지</li>
+            <li><strong>비상정지</strong> — 비상정지를 누르면 모든 출력이 바로 꺼지는지</li>
+            <li><strong>충돌 방지 인터락</strong> — 위험한 축 이동이 막히는지</li>
+            <li><strong>운전 중 안전문 열림</strong> — 일부러 문을 열었을 때 즉시 멈추는지</li>
+            <li><strong>실린더 센서 고장</strong> — 제한시간 알람 후 [운전 재개]로 복구되는지</li>
+            <li><strong>LOT 완주</strong> — 목표 수량까지 끝까지 생산되는지, 사이클 시간</li>
+          </ol>
         </div>
         <div class="audit-scroll">
           <table class="data-table" id="fatResultsTable">
             <thead>
               <tr>
-                <th style="width:110px;">Scenario ID</th>
+                <th style="width:110px;">번호</th>
                 <th style="width:310px;">검증 항목</th>
                 <th style="width:110px;">판정</th>
                 <th style="width:110px;">소요 시간</th>
-                <th>엔지니어링 검증 근거 (Evidence)</th>
+                <th>근거 (측정 내용)</th>
               </tr>
             </thead>
             <tbody></tbody>
@@ -486,7 +503,7 @@
         <div class="card">
           <div class="card-header">
             <div>
-              <h2>100Hz 고속 디지털 오실로스코프 (Motion · Velocity · Vacuum Trace)</h2>
+              <h2>신호 파형 (축 위치 · 속도 · 진공) <small class="h2-tech">100Hz</small></h2>
               <span class="subtext">10ms 정주기 링버퍼 파형: 청록(X위치) · 호박(Z위치) · 녹색(X속도) · 보라(진공압 kPa)</span>
             </div>
             <div style="display:flex;gap:6px;">
@@ -502,7 +519,7 @@
         <div class="card">
           <div class="card-header">
             <div>
-              <h2>유닛 스텝별 소요 시간 &amp; 사이클 병목(Bottleneck) 프로파일러</h2>
+              <h2>스텝별 소요 시간 · 느린 구간 찾기 <small class="h2-tech">병목 분석</small></h2>
               <span class="subtext">자동운전 중 가장 많은 택트타임을 소모하는 병목 스텝을 상위 순으로 정렬합니다.</span>
             </div>
           </div>
@@ -517,7 +534,7 @@
         <div class="card">
           <div class="card-header">
             <div>
-              <h2>서브픽셀 ZNCC Fiducial 비전 얼라인 카메라 &amp; 불량(NG) 아카이브</h2>
+              <h2>비전 위치 맞춤 카메라 · 불량 이미지 <small class="h2-tech">ZNCC 피듀셜</small></h2>
               <span class="subtext">24-bit 어노테이션 BMP 실시간 렌더링 · 포물선 서브픽셀 보간 · Sobel 엣지 및 표면 이물/칩핑 검사</span>
             </div>
             <span class="badge-ok mono" id="visionYieldBadge">YIELD 100.0%</span>
@@ -562,7 +579,7 @@
         <div class="card">
           <div class="card-header">
             <div>
-              <h2>N-Point / 3-Point (X, Y, θ) Hand-Eye 좌표계 변환 캘리브레이터</h2>
+              <h2>카메라 ↔ 축 좌표 맞추기 (캘리브레이션) <small class="h2-tech">Hand-Eye N-Point</small></h2>
               <span class="subtext">최소자승 정규방정식 $(A^T A)^{-1} A^T b$ 아핀 행렬 솔버 — 픽셀(u,v) ↔ 로봇/스테이지(mm) 매핑</span>
             </div>
             <div style="display:flex;gap:6px;">
@@ -600,7 +617,7 @@
         <div class="card">
           <div class="card-header">
             <div>
-              <h2>SPC 공정 능력 분석 ($C_p / C_{pk} / P_{pk}$) &amp; X-bar 관리도 (USL · UCL · CL · LCL · LSL)</h2>
+              <h2>품질 관리도 · 공정 능력 <small class="h2-tech">SPC · Cp/Cpk · X-bar</small></h2>
               <span class="subtext" id="bangDbBadge">BangDB B+Tree WAL Historian 연결 중...</span>
             </div>
             <div style="display:flex;gap:6px;flex-wrap:wrap;align-items:center;">
@@ -638,7 +655,7 @@
         <div class="card">
           <div class="card-header">
             <div>
-              <h2>FDC 실시간 예지보전 (EWMA · Z-Score · 설비 건강도)</h2>
+              <h2>고장 예측 · 설비 건강도 <small class="h2-tech">FDC · EWMA</small></h2>
               <span class="subtext">토크·진동·진공도 드리프트 감시 및 열화 시뮬레이션 검증</span>
             </div>
             <span class="badge-ok mono" id="fdcHealthBadge">HEALTH 100.0%</span>
@@ -676,7 +693,7 @@
         <div class="card">
           <div class="card-header">
             <div>
-              <h2>SEMI E142 2D 웨이퍼 / 각형 셀 트레이 빈 맵 (Substrate Bin Map)</h2>
+              <h2>제품 맵 (웨이퍼 · 트레이 양품/불량) <small class="h2-tech">SEMI E142</small></h2>
               <span class="subtext">지그재그(Boustrophedon) 스캔 실시간 연동 · 임의 다이/셀 클릭 시 상세 오프셋 조회 및 작업 제외(Skip) 토글</span>
             </div>
             <div style="display:flex;gap:6px;">
@@ -706,7 +723,7 @@
         <div class="card">
           <div class="card-header">
             <div>
-              <h2>SEMI E10 설비 가동 상태 &amp; 종합설비효율 OEE (가동률 × 성능 × 양품률)</h2>
+              <h2>설비 가동률 (OEE = 가동률 × 성능 × 양품률) <small class="h2-tech">SEMI E10</small></h2>
               <span class="subtext">실시간 SEMI E10 6대 상태 시간 누적 · MTBF / MTTR 신뢰성 지표 · 알람 발생 시 표준 복구 절차서(SOP) 자동 표시</span>
             </div>
             <div style="display:flex;gap:6px;align-items:center;">
@@ -728,7 +745,7 @@
 
           <div class="card-header">
             <div>
-              <h2>현장 표준 고장 조치 절차서 (Active Alarm SOP Troubleshooting Guide)</h2>
+              <h2>알람 조치 절차서 <small class="h2-tech">SOP</small></h2>
               <span class="subtext">설비 알람 발생 시 안전 잠금(LOTO) 지침 및 단계별 복구 체크리스트가 자동 활성화됩니다.</span>
             </div>
           </div>
@@ -1269,16 +1286,17 @@
   <aside id="startGuide" class="start-guide hidden" aria-label="시작 가이드">
     <div class="start-guide-head">
       <strong>🧭 시작 가이드</strong>
-      <span class="start-guide-progress" id="startGuideProgress">0 / 6</span>
+      <span class="start-guide-progress" id="startGuideProgress">0 / 7</span>
       <button class="btn btn-sm" id="btnCloseStartGuide" title="닫기 (상단 🧭 시작 가이드로 다시 열 수 있습니다)">✕</button>
     </div>
-    <div class="start-guide-sub">이 순서대로 하면 빈 프로젝트에서 실제 운전까지 갈 수 있습니다.</div>
+    <div class="start-guide-sub">이 순서대로 하면 빈 프로젝트에서 실제 운전까지 갈 수 있습니다. 모르는 말은 <a href="#" data-term="시퀀스">📖 용어 사전</a>에서 찾아보세요.</div>
     <ol class="start-guide-steps" id="startGuideSteps"></ol>
   </aside>
 
-  <script src="/packml-guard.js?v=1"></script>
-  <script src="/app.js?v=7"></script>
+  <script src="/packml-guard.js?v=2"></script>
+  <script src="/glossary.js?v=1"></script>
+  <script src="/app.js?v=8"></script>
   <script src="/resizer.js?v=2"></script>
-  <script src="/tooltip.js?v=5"></script>
+  <script src="/tooltip.js?v=6"></script>
 </body>
 </html>
