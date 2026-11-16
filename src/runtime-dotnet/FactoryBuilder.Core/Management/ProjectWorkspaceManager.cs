@@ -428,7 +428,9 @@ public sealed class ProjectWorkspaceManager
                     Parameters = new Dictionary<string, double>
                     {
                         ["ProcessDwellMs"] = 120.0,
-                        ["AlignToleranceMm"] = 0.05
+                        ["AlignToleranceMm"] = 0.05,
+                        // 목표 수량이 없으면 운전은 끝없이 계속되고 FAT LOT 완주 시험을 할 수 없다
+                        ["TargetLotQuantity"] = 5
                     }
                 }
             ],

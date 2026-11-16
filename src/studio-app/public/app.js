@@ -14,6 +14,7 @@
   let svgViewBox = { x: 0, y: 0, w: 1480, h: 720, initialized: false };
   let pendingInterUnitModalCtx = null;
   let isDirty = false;
+  let knownProjectSlugs = new Set();
   let codegenReport = null;
   let selectedCodeFileIndex = 0;
   let studioRole = 'Engineer';
@@ -1233,11 +1234,12 @@
       if (starterSel) {
         const prevVal = starterSel.value || 'clean';
         const cloneOpts = entries.map(e =>
-          `<option value="${escapeHtml(e.projectKey)}">${e.source === 'project' ? '📁 내 프로젝트 복제' : '📦 표준 템플릿 복제'}: [${escapeHtml(e.domain)}] ${escapeHtml(e.name)} (${escapeHtml(e.slug)})</option>`
+          `<option value="${escapeHtml(e.projectKey)}">${e.source === 'project' ? '📁 내 프로젝트 복사' : '📦 표준 템플릿'}: ${escapeHtml(e.name)} [${escapeHtml(e.domain)}]</option>`
         ).join('');
+        knownProjectSlugs = new Set(entries.map(e => String(e.slug || '').toLowerCase()));
         starterSel.innerHTML = `
-          <option value="clean">✨ 빈 표준 설비 프로젝트 (Clean Starter — 기본 안전 인터락 · 2축 · 1실린더 · MainUnit 포함)</option>
-          <option value="current">📋 현재 화면 편집 버퍼 복제 (${escapeHtml(project?.equipment?.name || 'Current')})</option>
+          <option value="clean">✨ 빈 기본 설비 (축 2개 · 실린더 1개 · 안전 인터락 · 유닛 1개)</option>
+          <option value="current">📋 지금 열린 설비 복사 (${escapeHtml(project?.equipment?.name || 'Current')})</option>
           ${cloneOpts}
         `;
         if ([...starterSel.options].some(o => o.value === prevVal)) {
@@ -1302,8 +1304,17 @@
       return;
     }
     const starterMode = document.getElementById('pmCreateStarterMode')?.value || 'clean';
-    const equipmentId = document.getElementById('pmCreateEquipId')?.value?.trim() || 'NewEquip_Cell01';
-    const slug = document.getElementById('pmCreateSlug')?.value?.trim() || toSafeProjectSlug(equipmentId);
+    const overwriteChecked = !!document.getElementById('pmCreateOverwrite')?.checked;
+    let equipmentId = document.getElementById('pmCreateEquipId')?.value?.trim() || 'NewEquip_Cell01';
+    let slug = document.getElementById('pmCreateSlug')?.value?.trim() || toSafeProjectSlug(equipmentId);
+    // 같은 폴더가 이미 있으면(기본값 그대로 두 번 만든 경우 등) 번호를 붙여 피한다
+    if (!overwriteChecked && knownProjectSlugs.has(slug.toLowerCase())) {
+      const baseSlug = slug, baseId = equipmentId;
+      let n = 2;
+      while (knownProjectSlugs.has(`${baseSlug}-${n}`.toLowerCase())) n++;
+      slug = `${baseSlug}-${n}`;
+      equipmentId = `${baseId}_${n}`;
+    }
     const name = document.getElementById('pmCreateName')?.value?.trim() || '신규 자동화 설비 프로젝트';
     const domain = document.getElementById('pmCreateDomain')?.value || 'Semiconductor';
     const fastScanCycleMs = parseInt(document.getElementById('pmCreateFastMs')?.value || '2', 10);
@@ -1470,7 +1481,13 @@
     const data = await resp.json();
     if (resp.ok && data.accepted) {
       markSavedBaseline();
-      showToast(data.message, true);
+      const gaps = [...findSequenceGaps().entries()];
+      if (gaps.length) {
+        const names = gaps.slice(0, 4).map(([k, kind]) => `${k.split('::')[1]}(${kind === 'unreachable' ? '연결 없음' : '다음 없음'})`).join(', ');
+        showToast(`${data.message} · ⚠ 확인 필요: ${names}${gaps.length > 4 ? ` 외 ${gaps.length - 4}개` : ''} — 그림에서 ⚠ 표시된 스텝을 확인하세요`, 'warn');
+      } else {
+        showToast(data.message, true);
+      }
       await loadTemplates();
       await refreshCodegen();
     } else {
@@ -1578,20 +1595,29 @@
       maxTotalH = Math.max(maxTotalH, laneTopY + laneH + 28);
     });
 
+    const contentW = cursorX - interLaneGap + 28;
+    const contentH = Math.max(...lanes.map(l => l.y + l.h)) + 28;
     return {
       lanes,
-      totalW: Math.max(1280, cursorX - interLaneGap + 28),
-      totalH: maxTotalH
+      totalW: Math.max(1280, contentW),
+      totalH: maxTotalH,
+      contentW,
+      contentH
     };
   }
 
   function fitFsmCanvas() {
     const layout = computeUnitSwimlanes();
+    // 실제 그림 크기에 맞춘다 (예전에는 최소 1280×680 기준이라 유닛이 적으면 그림이 작게 보였다).
+    // 위쪽 안내 문구가 그림을 가리지 않도록 위 여백을 둔다.
+    const topPad = 70;
+    const w = layout.contentW || layout.totalW;
+    const h = (layout.contentH || layout.totalH) + topPad;
     svgViewBox = {
       x: 0,
-      y: 0,
-      w: layout.totalW,
-      h: layout.totalH,
+      y: -topPad,
+      w,
+      h,
       initialized: true
     };
     const svg = document.getElementById('fsmSvg');
@@ -1849,8 +1875,9 @@
     }
 
     const layout = computeUnitSwimlanes();
+    const seqGaps = findSequenceGaps();
     if (!svgViewBox.initialized) {
-      svgViewBox = { x: 0, y: 0, w: layout.totalW, h: layout.totalH, initialized: true };
+      fitFsmCanvas();
     }
     svg.setAttribute('viewBox', `${svgViewBox.x} ${svgViewBox.y} ${svgViewBox.w} ${svgViewBox.h}`);
 
@@ -1998,11 +2025,11 @@
 
       for (const st of u.states) {
         const coord = nodeWorldCoords.get(`${uIdx}::${st.id}`);
-        const actionDesc = st.action.command === 'InvokeCustomHook'
-          ? `C# Hook: ${st.action.target}()`
-          : `${st.action.command}(${st.action.target || ''}${st.action.argument ? ', ' + st.action.argument : ''})`;
+        const actionDesc = shortActionText(st.action);
+        const gap = seqGaps.get(`${uIdx}::${st.id}`);
 
         const classes = ['fsm-node'];
+        if (gap) classes.push(`gap-${gap}`);
         if (uIdx === selectedUnitIndex && st.id === selectedStateId) classes.push('selected');
         if (uIdx === selectedUnitIndex && st.id === edgeSourceStateId) classes.push('edge-source');
         if (liveUnit?.activeStateId === st.id) {
@@ -2020,7 +2047,8 @@
             <rect width="${NODE_W}" height="${NODE_H}" />
             <circle class="node-port-in" cx="0" cy="${NODE_H / 2}" r="5.5" />
             ${hasBp ? `<circle class="bp-dot" cx="${NODE_W - 14}" cy="14" r="5.5" />` : ''}
-            <text class="fsm-node-id" x="11" y="18">[${escapeHtml(st.nodeType)}] ${escapeHtml(st.id)}</text>
+            ${gap ? `<text class="fsm-node-gap" x="${NODE_W - 12}" y="19" text-anchor="end"><title>${escapeHtml(GAP_TEXT[gap])}</title>⚠</text>` : ''}
+            <text class="fsm-node-id" x="11" y="18">[${escapeHtml(NODE_TYPE_SHORT[st.nodeType] || st.nodeType)}] ${escapeHtml(st.id)}</text>
             <text class="fsm-node-title" x="11" y="38">${escapeHtml(st.name.slice(0, 20))}</text>
             <text class="fsm-node-sub" x="11" y="57">${escapeHtml(actionDesc.slice(0, 31))}</text>
             <g class="node-port-out-wrap" data-port-unit="${uIdx}" data-port-state="${escapeHtml(st.id)}">
@@ -2618,6 +2646,51 @@
     CycleComplete: '사이클 완료'
   };
   const ARG_LABELS = { Fwd: '전진', Bwd: '후진', Suction: '흡착', Release: '파기', true: '켜기', false: '끄기' };
+  const NODE_TYPE_SHORT = { Initial: '시작', Action: '동작', Wait: '대기', CustomScript: '스크립트', CycleComplete: '완료' };
+
+  // 그림 속 스텝 상자에 보이는 짧은 동작 설명
+  function shortActionText(action) {
+    const t = action?.target || '';
+    const arg = action?.argument || '';
+    switch (action?.command) {
+      case 'MoveAxisNamed': return `축 이동 ${t} → ${arg}`;
+      case 'CylinderActuate': return `${t} ${ARG_LABELS[arg] || arg}`;
+      case 'VacuumActuate': return `${t} ${ARG_LABELS[arg] || arg}`;
+      case 'SetSignal': return `신호 ${t} ${ARG_LABELS[String(arg).toLowerCase()] || arg}`;
+      case 'DwellRecipeParam': return `대기 ${arg}`;
+      case 'InvokeCustomHook': return `함수 ${t}()`;
+      case 'None': case undefined: case '': return '동작 없음 (조건 대기)';
+      default: return `${action.command}(${t}${arg ? ', ' + arg : ''})`;
+    }
+  }
+
+  // 시퀀스 구멍 찾기: 시작 스텝에서 도달할 수 없는 스텝(실행되지 않음), 다음 스텝이 없는 스텝(여기서 멈춤)
+  // 결과: Map("unitIdx::stateId" → 'unreachable' | 'deadEnd')
+  function findSequenceGaps() {
+    const gaps = new Map();
+    (project?.units || []).forEach((u, uIdx) => {
+      if (!u.states?.length) return;
+      const byId = new Map(u.states.map(st => [st.id, st]));
+      const starts = u.states.filter(st => st.nodeType === 'Initial');
+      const queue = (starts.length ? starts : [u.states[0]]).map(st => st.id);
+      const seen = new Set(queue);
+      while (queue.length) {
+        const st = byId.get(queue.shift());
+        (st?.transitions || []).forEach(tr => {
+          if (byId.has(tr.toStateId) && !seen.has(tr.toStateId)) { seen.add(tr.toStateId); queue.push(tr.toStateId); }
+        });
+      }
+      u.states.forEach(st => {
+        if (!seen.has(st.id)) gaps.set(`${uIdx}::${st.id}`, 'unreachable');
+        else if (!(st.transitions || []).length) gaps.set(`${uIdx}::${st.id}`, 'deadEnd');
+      });
+    });
+    return gaps;
+  }
+  const GAP_TEXT = {
+    unreachable: '이 스텝으로 들어오는 연결이 없어 실행되지 않습니다. 앞 스텝의 ⊕를 끌어 이 스텝에 연결하세요.',
+    deadEnd: '다음 스텝이 없어 여기서 멈춥니다. [+ 연결 추가]로 다음 스텝을 정하세요.'
+  };
 
   const isCylinder = d => /cylinder/i.test(d.kind || d.type || '');
   const isVacuum = d => /vacuum/i.test(d.kind || d.type || '');
@@ -2842,6 +2915,7 @@
       </div>
 
       <div class="insp-drawer-body">
+        ${(() => { const g = findSequenceGaps().get(`${selectedUnitIndex}::${st.id}`); return g ? `<div class="insp-gap-warn">⚠ ${escapeHtml(GAP_TEXT[g])}</div>` : ''; })()}
         <!-- Quick Node Jump within Current Unit -->
         <div style="display:flex;gap:5px;align-items:center;">
           <select id="inspQuickNodeSelect" class="inline-input mono" style="font-size:11px;">
@@ -4119,7 +4193,11 @@
     const el = document.getElementById('runHintText');
     if (!el || !window.PackMlGuard) return;
     const alarm = telemetry.activeAlarms?.[0] || null;
-    el.textContent = window.PackMlGuard.hint(telemetry.packMlState, { estopLatched: telemetry.estopLatched, alarm });
+    const base = window.PackMlGuard.hint(telemetry.packMlState, { estopLatched: telemetry.estopLatched, alarm });
+    // 편집 내용은 저장(핫리로드)해야 운전에 반영된다 — 모르면 "고쳤는데 그대로"에서 막힌다
+    el.textContent = isDirty && !alarm && !telemetry.estopLatched
+      ? `${base}  ·  ✏ 고친 내용은 [💾 저장]을 눌러야 운전에 반영됩니다.`
+      : base;
     const tone = alarm || telemetry.estopLatched ? 'err' : window.PackMlGuard.stateTone(telemetry.packMlState);
     document.getElementById('runHint').dataset.tone = tone;
   }
@@ -4167,7 +4245,9 @@
     document.getElementById('halBackendBadge').textContent = /rust|native/i.test(hal) ? '고속(네이티브)' : '표준';
     document.getElementById('halChip').title = `I/O 처리 엔진: ${hal}`;
     const targetLot = telemetry.recipeParams?.TargetLotQuantity || 0;
-    document.getElementById('lotCountVal').textContent = `${telemetry.productionCount} / ${targetLot}개`;
+    document.getElementById('lotCountVal').textContent = targetLot > 0
+      ? `${telemetry.productionCount} / ${targetLot}개`
+      : `${telemetry.productionCount}개 (목표 없음)`;
 
     const estopEl = document.getElementById('estopBadge');
     estopEl.textContent = telemetry.estopLatched ? '걸림' : '정상';
@@ -5610,7 +5690,7 @@
   function showToast(msg, ok) {
     const el = document.getElementById('manualFeedbackToast');
     el.textContent = msg;
-    el.className = `toast ${ok ? 'ok' : 'err'}`;
+    el.className = `toast ${ok === 'warn' ? 'warn' : ok ? 'ok' : 'err'}`;
     el.classList.remove('hidden');
   }
 

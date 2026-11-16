@@ -154,10 +154,27 @@ public static class ScenarioQualificationRunner
             var sw = Stopwatch.StartNew();
             using var bus = NativeRustProcessImageBus.CreatePreferred();
             using var ctrl = new EquipmentController(project, bus);
+
+            // 운전 엔진은 목표 수량이 없거나 0이면 끝없이 생산한다(EquipmentController: 기본 0 = 무제한).
+            // 그 상태로는 LOT 완료를 시험할 수 없으므로, 시험용 컨트롤러의 레시피 사본에만 5개를 넣고 결과에 밝힌다.
+            const int FallbackLot = 5;
+            var configuredLot = (int)ctrl.Context.Recipes.GetParam("TargetLotQuantity", 0);
+            var usedFallbackLot = configuredLot <= 0;
+            if (usedFallbackLot)
+            {
+                var active = ctrl.Context.Recipes.ActiveRecipe;
+                ctrl.Context.Recipes.UpsertRecipe(new RecipeSpec
+                {
+                    Id = active.Id,
+                    Name = active.Name,
+                    Parameters = new Dictionary<string, double>(active.Parameters) { ["TargetLotQuantity"] = FallbackLot }
+                }, activate: true);
+            }
+
             ctrl.SendPackMlCommand(PackMlCommand.Reset);
             ctrl.SendPackMlCommand(PackMlCommand.Start);
 
-            var targetLot = (int)ctrl.Context.Recipes.GetParam("TargetLotQuantity", 5);
+            var targetLot = (int)ctrl.Context.Recipes.GetParam("TargetLotQuantity", FallbackLot);
             for (var step = 0; step < 4500 && ctrl.PackMl.CurrentState == PackMlState.Execute; step++)
             {
                 ctrl.StepCycle(10.0);
@@ -171,7 +188,8 @@ public static class ScenarioQualificationRunner
                 $"전 유닛 연속 Lot 완주({targetLot} pcs) 및 택트타임 검증",
                 ok,
                 Math.Round(sw.Elapsed.TotalMilliseconds, 2),
-                $"Units={ctrl.Units.Count}, Produced={ctrl.ProductionCount}/{targetLot} pcs, Tact={countUnit?.LastCycleTimeMs ?? 0}ms, PackML={ctrl.PackMl.CurrentState}"));
+                $"Units={ctrl.Units.Count}, Produced={ctrl.ProductionCount}/{targetLot} pcs, Tact={countUnit?.LastCycleTimeMs ?? 0}ms, PackML={ctrl.PackMl.CurrentState}" +
+                (usedFallbackLot ? $" (레시피에 목표 수량 TargetLotQuantity가 없어 시험용 {FallbackLot}개로 진행)" : "")));
         }
 
         totalSw.Stop();

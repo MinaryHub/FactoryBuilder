@@ -182,7 +182,10 @@
 
     const targetLot = telemetry.recipeParams?.TargetLotQuantity || 1;
     const pct = Math.min(100, Math.round((telemetry.productionCount / Math.max(1, targetLot)) * 100));
-    document.getElementById('hmiLotText').textContent = `${telemetry.productionCount} / ${targetLot}개`;
+    const lotTarget = telemetry.recipeParams?.TargetLotQuantity || 0;
+    document.getElementById('hmiLotText').textContent = lotTarget > 0
+      ? `${telemetry.productionCount} / ${lotTarget}개`
+      : `${telemetry.productionCount}개 (목표 없음)`;
     document.getElementById('hmiLotBar').style.width = `${pct}%`;
 
     const guard = window.PackMlGuard;

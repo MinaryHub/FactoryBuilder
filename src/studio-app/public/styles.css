@@ -1601,3 +1601,16 @@ body.view-basic [data-level="expert"] { display: none !important; }
 .h2-tech { font-size: 10.5px; font-weight: 600; color: var(--text-muted); margin-left: 6px; letter-spacing: 0.02em; }
 .pos-edit-head { margin-bottom: 2px; } .pos-edit-head span { font-size: 10.5px; color: var(--text-muted); font-weight: 700; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .fat-preview { margin: 8px 0 0 18px; padding: 0; font-size: 12.5px; line-height: 1.8; color: #cbd5e1; font-weight: 400; } .fat-preview strong { color: #e2e8f0; }
+
+/* ==================== 시퀀스 구멍 경고 (연결 없음 / 다음 없음) ==================== */
+.toast.warn { background: rgba(245, 158, 11, 0.16); border: 1px solid #f59e0b; color: #fde68a; }
+.fsm-node.gap-unreachable rect, .fsm-node.gap-deadEnd rect { stroke: #f59e0b; stroke-dasharray: 6 4; stroke-width: 2; }
+.fsm-node.selected.gap-unreachable rect, .fsm-node.selected.gap-deadEnd rect { stroke: #fbbf24; stroke-width: 2.6; }
+.fsm-node-gap { fill: #fbbf24; font-size: 14px; font-weight: 800; cursor: help; }
+.insp-gap-warn {
+  font-size: 12px; line-height: 1.5; color: #fde68a; background: rgba(245, 158, 11, 0.12);
+  border: 1px solid rgba(245, 158, 11, 0.5); border-radius: 7px; padding: 7px 9px;
+}
+.pm-hint { font-size: 11.5px; color: var(--text-muted); line-height: 1.5; margin-bottom: 8px; }
+.pm-advanced { margin-top: 6px; }
+.pm-advanced summary { font-size: 11.5px; color: #94a3b8; cursor: pointer; }

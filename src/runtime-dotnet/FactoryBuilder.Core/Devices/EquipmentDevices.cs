@@ -49,7 +49,7 @@ public sealed class ServoAxisDevice
     {
         if (!_positions.TryGetValue(posId, out var pos))
         {
-            return CommandResult.Rejected($"Unknown teaching position '{posId}' on axis '{Spec.Id}'.");
+            return CommandResult.Rejected($"{Spec.Id} 축에 '{posId}' 포지션이 없습니다. 포지션 이름을 확인하세요.");
         }
         return MoveAbsolute(pos.Target, pos.Velocity);
     }
@@ -59,7 +59,7 @@ public sealed class ServoAxisDevice
         if (target < Spec.SoftLimitNeg || target > Spec.SoftLimitPos)
         {
             return CommandResult.Rejected(
-                $"Soft limit violation on {Spec.Id}: target {target:F2}{Spec.Unit} outside [{Spec.SoftLimitNeg:F1}, {Spec.SoftLimitPos:F1}].");
+                $"{Spec.Id} 이동 거부: 목표 {target:F2}{Spec.Unit}가 이동 가능 범위(소프트 리밋 {Spec.SoftLimitNeg:F1} ~ {Spec.SoftLimitPos:F1}{Spec.Unit})를 벗어납니다.");
         }
 
         var guard = _interlockGuard(Spec.Id, "MoveAny");
@@ -71,8 +71,8 @@ public sealed class ServoAxisDevice
         var clampedVel = Math.Clamp(Math.Abs(velocity), 1.0, Spec.MaxVelocity);
         var ok = _bus.CommandAxisMove(Spec.AxisIndex, target, clampedVel, Spec.MaxAccel);
         return ok
-            ? CommandResult.Ok($"{Spec.Id} moving to {target:F2}{Spec.Unit} @ {clampedVel:F0}{Spec.Unit}/s")
-            : CommandResult.Rejected($"HAL rejected move on {Spec.Id} (E-Stop latched).");
+            ? CommandResult.Ok($"{Spec.Id} 이동 중 → {target:F2}{Spec.Unit} (속도 {clampedVel:F0}{Spec.Unit}/s)")
+            : CommandResult.Rejected($"{Spec.Id} 이동 거부: 비상정지가 걸려 있습니다. 원인을 없앤 뒤 [알람 해제]를 누르세요.");
     }
 }
 
@@ -112,16 +112,16 @@ public sealed class DoubleActingCylinderDevice
 
         _bus.WriteDo(_bwdDoCh, false);
         return _bus.WriteDo(_fwdDoCh, true)
-            ? CommandResult.Ok($"{Spec.Id} -> Forward")
-            : CommandResult.Rejected($"HAL blocked DO write for {Spec.Id}.");
+            ? CommandResult.Ok($"{Spec.Id} 전진")
+            : CommandResult.Rejected($"{Spec.Id} 출력 거부: 비상정지가 걸려 있어 출력을 켤 수 없습니다.");
     }
 
     public CommandResult ActuateBwd()
     {
         _bus.WriteDo(_fwdDoCh, false);
         return _bus.WriteDo(_bwdDoCh, true)
-            ? CommandResult.Ok($"{Spec.Id} -> Backward")
-            : CommandResult.Rejected($"HAL blocked DO write for {Spec.Id}.");
+            ? CommandResult.Ok($"{Spec.Id} 후진")
+            : CommandResult.Rejected($"{Spec.Id} 출력 거부: 비상정지가 걸려 있어 출력을 켤 수 없습니다.");
     }
 }
 
@@ -152,15 +152,15 @@ public sealed class VacuumPadDevice
     {
         _bus.WriteDo(_blowDoCh, false);
         return _bus.WriteDo(_suctionDoCh, true)
-            ? CommandResult.Ok($"{Spec.Id} -> Suction ON")
-            : CommandResult.Rejected($"HAL blocked suction DO for {Spec.Id}.");
+            ? CommandResult.Ok($"{Spec.Id} 흡착 시작")
+            : CommandResult.Rejected($"{Spec.Id} 흡착 거부: 비상정지가 걸려 있어 출력을 켤 수 없습니다.");
     }
 
     public CommandResult ReleaseWithBlow()
     {
         _bus.WriteDo(_suctionDoCh, false);
         _bus.WriteDo(_blowDoCh, true);
-        return CommandResult.Ok($"{Spec.Id} -> Vacuum Release / Blow");
+        return CommandResult.Ok($"{Spec.Id} 흡착 해제 (파기)");
     }
 
     public void AllOff()

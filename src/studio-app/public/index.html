@@ -1175,55 +1175,58 @@
         <!-- Pane 2: Create New Equipment Project -->
         <div id="pmPaneCreate" class="pm-pane hidden">
           <div class="iu-signal-config">
-            <label class="iu-field-lbl">초기 스캐폴딩(기반 구성) 선택</label>
-            <select id="pmCreateStarterMode" class="inline-input mono" style="margin-bottom:8px;"></select>
-
-            <div style="display:grid;grid-template-columns:1fr 1fr;gap:10px;">
+            <div style="display:grid;grid-template-columns:1.4fr 1fr;gap:10px;">
               <div>
-                <label class="iu-field-lbl">설비 고유 ID (C# 클래스/네임스페이스 식별자)</label>
-                <input id="pmCreateEquipId" type="text" class="inline-input mono" value="WaferHandler_Cell01" placeholder="예: WaferHandler_Cell01" />
-              </div>
-              <div>
-                <label class="iu-field-lbl">저장 폴더 슬러그 (<code>projects/&lt;폴더명&gt;/project.json</code>)</label>
-                <input id="pmCreateSlug" type="text" class="inline-input mono" value="waferhandler-cell01" placeholder="예: waferhandler-cell01" />
-              </div>
-            </div>
-
-            <div style="display:grid;grid-template-columns:1.4fr 1fr;gap:10px;margin-top:8px;">
-              <div>
-                <label class="iu-field-lbl">설비 프로젝트 표시 명칭</label>
+                <label class="iu-field-lbl">설비 이름</label>
                 <input id="pmCreateName" type="text" class="inline-input" value="신규 자동화 설비 프로젝트 #01" placeholder="예: 300mm 웨이퍼 고속 소터 #01" />
               </div>
               <div>
-                <label class="iu-field-lbl">산업 도메인</label>
-                <select id="pmCreateDomain" class="inline-input mono">
-                  <option value="Semiconductor" selected>Semiconductor (반도체)</option>
-                  <option value="SecondaryBattery">SecondaryBattery (2차전지)</option>
-                  <option value="Display">Display (디스플레이)</option>
-                  <option value="Automotive">Automotive (전장·모빌리티)</option>
-                  <option value="GeneralAutomation">GeneralAutomation (일반 산업자동화)</option>
+                <label class="iu-field-lbl">산업 분야</label>
+                <select id="pmCreateDomain" class="inline-input">
+                  <option value="Semiconductor" selected>반도체</option>
+                  <option value="SecondaryBattery">2차전지</option>
+                  <option value="Display">디스플레이</option>
+                  <option value="Automotive">전장 · 모빌리티</option>
+                  <option value="GeneralAutomation">일반 산업자동화</option>
                 </select>
               </div>
             </div>
 
-            <div style="display:grid;grid-template-columns:1fr 1fr 1fr;gap:10px;margin-top:8px;align-items:end;">
-              <div>
-                <label class="iu-field-lbl">L1 고속 모션·인터락 스캔 주기 (ms)</label>
-                <input id="pmCreateFastMs" type="number" min="1" max="50" value="2" class="inline-input mono" />
+            <label class="iu-field-lbl" style="margin-top:8px;">무엇에서 시작할까요?</label>
+            <select id="pmCreateStarterMode" class="inline-input" style="margin-bottom:4px;"></select>
+            <div class="pm-hint">처음이면 <strong>빈 기본 설비</strong>(축 2개 · 실린더 1개 · 안전 인터락 포함)나 비슷한 <strong>표준 템플릿</strong>에서 시작하는 것이 가장 쉽습니다.</div>
+
+            <details class="pm-advanced">
+              <summary>⚙ 고급 설정 (보통은 그대로 두세요)</summary>
+              <div style="display:grid;grid-template-columns:1fr 1fr;gap:10px;margin-top:6px;">
+                <div>
+                  <label class="iu-field-lbl">설비 ID (영문·숫자·_ — 코드와 통신에 쓰는 이름)</label>
+                  <input id="pmCreateEquipId" type="text" class="inline-input mono" value="WaferHandler_Cell01" placeholder="예: WaferHandler_Cell01" />
+                </div>
+                <div>
+                  <label class="iu-field-lbl">저장 폴더 (<code>projects/&lt;폴더명&gt;/</code>)</label>
+                  <input id="pmCreateSlug" type="text" class="inline-input mono" value="waferhandler-cell01" placeholder="예: waferhandler-cell01" />
+                </div>
               </div>
-              <div>
-                <label class="iu-field-lbl">L2 시퀀스 FSM 스캔 주기 (ms)</label>
-                <input id="pmCreateSeqMs" type="number" min="2" max="200" value="10" class="inline-input mono" />
+              <div style="display:grid;grid-template-columns:1fr 1fr 1fr;gap:10px;margin-top:8px;align-items:end;">
+                <div>
+                  <label class="iu-field-lbl">모션·인터락 감시 주기 (ms)</label>
+                  <input id="pmCreateFastMs" type="number" min="1" max="50" value="2" class="inline-input mono" />
+                </div>
+                <div>
+                  <label class="iu-field-lbl">시퀀스 실행 주기 (ms, PLC 스캔 타임)</label>
+                  <input id="pmCreateSeqMs" type="number" min="2" max="200" value="10" class="inline-input mono" />
+                </div>
+                <label style="display:flex;align-items:center;gap:6px;font-size:12px;color:#cbd5e1;padding-bottom:6px;cursor:pointer;">
+                  <input id="pmCreateOverwrite" type="checkbox" />
+                  <span>같은 폴더가 있으면 덮어쓰기</span>
+                </label>
               </div>
-              <label style="display:flex;align-items:center;gap:6px;font-size:12px;color:#cbd5e1;padding-bottom:6px;cursor:pointer;">
-                <input id="pmCreateOverwrite" type="checkbox" />
-                <span>동일 폴더 존재 시 덮어쓰기</span>
-              </label>
-            </div>
+            </details>
           </div>
 
           <div style="display:flex;justify-content:flex-end;gap:8px;margin-top:4px;">
-            <button class="btn btn-save" id="btnConfirmProjectCreate">✨ 새 프로젝트 생성 및 즉시 열기</button>
+            <button class="btn btn-save" id="btnConfirmProjectCreate">✨ 만들고 열기</button>
           </div>
         </div>
 
