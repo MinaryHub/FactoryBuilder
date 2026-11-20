@@ -55,6 +55,19 @@ var authManager = new UserRoleAuthManager();
 var snapshotStore = new ProjectSnapshotStore(auditDataDir);
 var bindCfg = ServerNetworkBindResolver.Resolve();
 
+// 로그인 토큰이 없는 요청의 권한: 이 PC(루프백)에서 온 요청만 엔지니어로 신뢰하고, 네트워크에서 온 요청은 운전자(Operator)로 본다.
+// 설비 PC 앞에서 Studio를 바로 쓰는 흐름은 그대로 두고, 같은 네트워크의 다른 PC가 로그인 없이 설정을 바꾸지 못하게 한다.
+// FB_TRUST_LOOPBACK=0 이면 이 PC에서도 로그인(PIN)이 필요하다. 리버스 프록시 뒤에서는 프록시가 루프백이므로 0으로 둘 것.
+var trustLoopback = Environment.GetEnvironmentVariable("FB_TRUST_LOOPBACK") != "0";
+bool IsLocalRequest(HttpRequest req) =>
+    req.HttpContext.Connection.RemoteIpAddress is { } ip && System.Net.IPAddress.IsLoopback(ip);
+
+UserRole ResolveCallerRole(HttpRequest req) =>
+    authManager.ResolveRole(
+        req.Headers["X-FB-Token"].FirstOrDefault(),
+        req.Headers["X-FB-Role"].FirstOrDefault(),
+        trustLoopback && IsLocalRequest(req) ? UserRole.Engineer : UserRole.Operator);
+
 // ===== 3D 레이아웃 빌더 모듈 (FB_LAYOUT3D = on | off | remote:<url>) =====
 // on    : 같은 프로세스에서 /layout3d/ 로 제공 (기본)
 // off   : 모듈을 만들지 않음 (무인 양산 IPC 등 제어 지터 우선)
@@ -87,7 +100,9 @@ else
         LayoutsDir = LayoutBuilderOptions.ResolveLayoutsDir(repoRoot),
         LegacyLayoutsDir = Path.Combine(repoRoot, "layout-builder-3d", "layouts"),
         FactoryBuilderBaseUrl = $"http://{loopHost}:{bindCfg.Port}",
-        ServiceTokenProvider = () => layout3dSession.Token
+        ServiceTokenProvider = () => layout3dSession.Token,
+        // 모듈은 서비스 토큰(엔지니어)으로 FB를 부르므로, 호출한 사람의 권한을 모듈 입구에서 확인한다
+        AuthorizePrivileged = ctx => UserRoleAuthManager.IsPermitted(ResolveCallerRole(ctx.Request), UserRole.Engineer)
     });
 }
 Console.WriteLine($"[FactoryBuilder] 3D 레이아웃 모듈: {layout3dMode}{(layout3dUrl is null ? "" : $" ({layout3dUrl})")}");
@@ -101,19 +116,6 @@ void EnsureBaselineSnapshot(EquipmentProject proj)
     }
 }
 EnsureBaselineSnapshot(initialProject);
-
-// 로그인 토큰이 없는 요청의 권한: 이 PC(루프백)에서 온 요청만 엔지니어로 신뢰하고, 네트워크에서 온 요청은 운전자(Operator)로 본다.
-// 설비 PC 앞에서 Studio를 바로 쓰는 흐름은 그대로 두고, 같은 네트워크의 다른 PC가 로그인 없이 설정을 바꾸지 못하게 한다.
-// FB_TRUST_LOOPBACK=0 이면 이 PC에서도 로그인(PIN)이 필요하다. 리버스 프록시 뒤에서는 프록시가 루프백이므로 0으로 둘 것.
-var trustLoopback = Environment.GetEnvironmentVariable("FB_TRUST_LOOPBACK") != "0";
-bool IsLocalRequest(HttpRequest req) =>
-    req.HttpContext.Connection.RemoteIpAddress is { } ip && System.Net.IPAddress.IsLoopback(ip);
-
-UserRole ResolveCallerRole(HttpRequest req) =>
-    authManager.ResolveRole(
-        req.Headers["X-FB-Token"].FirstOrDefault(),
-        req.Headers["X-FB-Role"].FirstOrDefault(),
-        trustLoopback && IsLocalRequest(req) ? UserRole.Engineer : UserRole.Operator);
 
 // PIN 무차별 대입 방지: 접속 주소별로 5회 연속 실패하면 1분간 로그인을 막는다
 var loginFailures = new System.Collections.Concurrent.ConcurrentDictionary<string, (int Count, DateTime LockedUntil)>();

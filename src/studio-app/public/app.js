@@ -18,7 +18,7 @@
   let codegenReport = null;
   let selectedCodeFileIndex = 0;
   let studioRole = 'Engineer';
-  let studioToken = '';
+  let studioToken = (() => { try { return sessionStorage.getItem('fb.studio.token') || ''; } catch { return ''; } })();
   let calPointsDraft = [];
   let lastSeenVisionId = '';
   let viewingArchivedBmp = false;
@@ -326,9 +326,18 @@
   // 서버가 보는 실제 권한과 화면의 권한 선택을 맞춘다. 다른 PC에서 로그인 없이 접속하면 운전자(Operator)다.
   async function syncEffectiveRole() {
     try {
-      const who = await (await fetch('/api/auth/whoami')).json();
-      if (studioToken) return;
+      const who = await (await fetch('/api/auth/whoami', { headers: studioToken ? { 'X-FB-Token': studioToken } : {} })).json();
       const sel = document.getElementById('studioRoleSelect');
+      if (studioToken && who.role !== 'Operator') {
+        studioRole = who.role;
+        if (sel) sel.value = who.role;
+        return;
+      }
+      if (studioToken) {
+        // 서버가 다시 시작되어 저장된 로그인이 만료됨
+        studioToken = '';
+        try { sessionStorage.removeItem('fb.studio.token'); } catch { /* 저장소 불가 */ }
+      }
       if (who.role === 'Operator') {
         studioRole = 'Operator';
         if (sel) sel.value = 'Operator';
@@ -548,6 +557,7 @@
       if (target === 'Operator') {
         studioRole = 'Operator';
         studioToken = '';
+        try { sessionStorage.removeItem('fb.studio.token'); } catch { /* 저장소 불가 */ }
         showToast('Operator(운전자) 보호 잠금 모드로 전환되었습니다. 설정 저장 및 매뉴얼 조그가 차단됩니다.', true);
         return;
       }
@@ -560,6 +570,8 @@
       if (res.accepted) {
         studioRole = res.role;
         studioToken = res.token;
+        // 내장 3D 빌더(같은 출처 iframe)가 같은 권한으로 요청할 수 있게 탭 단위로 공유한다
+        try { sessionStorage.setItem('fb.studio.token', res.token); } catch { /* 저장소 불가 */ }
         showToast(res.message, true);
       } else {
         alert(res.message || 'PIN 인증 실패');

@@ -34,6 +34,13 @@ public sealed class LayoutBuilderOptions
     /// </summary>
     public Func<string?>? ServiceTokenProvider { get; init; }
 
+    /// <summary>
+    /// 설정을 바꾸거나 설비를 움직이는 요청(FB 반영·수동 조작·신호·고장 주입·연동 설정·레이아웃 저장)을 허락할지.
+    /// 통합 모드에서는 이 모듈이 서비스 토큰(엔지니어)으로 FB를 호출하므로, 호출자의 권한을 여기서 먼저 확인해야
+    /// 원격 익명 사용자가 3D 빌더를 거쳐 권한을 우회하지 못한다. null이면(단독 실행) 모두 허락한다.
+    /// </summary>
+    public Func<HttpContext, bool>? AuthorizePrivileged { get; init; }
+
     /// <summary>레이아웃 저장 폴더 기본값: FB_LAYOUTS_DIR 환경변수 → {repoRoot}/data/layouts.</summary>
     public static string ResolveLayoutsDir(string repoRoot) =>
         Environment.GetEnvironmentVariable("FB_LAYOUTS_DIR") is { Length: > 0 } custom
@@ -88,12 +95,23 @@ public static class LayoutBuilderEndpoints
         }
 
         var g = app.MapGroup(prefix);
-        MapApi(g, bridge);
+
+        MapApi(g, bridge, options);
         return bridge;
     }
 
-    private static void MapApi(RouteGroupBuilder g, FactoryBuilderBridgeService bridge)
+    private static void MapApi(RouteGroupBuilder g, FactoryBuilderBridgeService bridge, LayoutBuilderOptions options)
     {
+        // 설정 변경·설비 조작 요청은 호출자 권한을 먼저 확인한다 (LayoutBuilderOptions.AuthorizePrivileged)
+        Func<EndpointFilterInvocationContext, EndpointFilterDelegate, ValueTask<object?>> privileged = async (fctx, next) =>
+        {
+            if (options.AuthorizePrivileged is { } authorize && !authorize(fctx.HttpContext))
+            {
+                return Results.Json(new { accepted = false, message = "[권한 제한] 이 작업은 엔지니어 권한이 필요합니다. Studio에서 권한을 Engineer로 바꾸고 PIN을 입력하세요." }, statusCode: 403);
+            }
+            return await next(fctx);
+        };
+
         g.MapGet("/api/state", () =>
         {
             var (telemetry, frame, catalog, settings) = bridge.GetLiveBundle();
@@ -126,7 +144,7 @@ public static class LayoutBuilderEndpoints
                 message = $"3D 레이아웃 적용 완료 ({updated.Nodes.Count}개 노드)",
                 layout = bridge.Engine.CurrentLayout
             }, EquipmentLayoutDocument.JsonOptions);
-        });
+        }).AddEndpointFilter(privileged);
 
         g.MapPost("/api/layouts/preset", (PresetLoadDto dto) =>
         {
@@ -154,7 +172,7 @@ public static class LayoutBuilderEndpoints
                 savedLayouts = bridge.ListSavedLayouts(),
                 layout = bridge.Engine.CurrentLayout
             }, EquipmentLayoutDocument.JsonOptions);
-        });
+        }).AddEndpointFilter(privileged);
 
         g.MapPost("/api/layouts/open", (LayoutOpenDto dto) =>
         {
@@ -184,7 +202,7 @@ public static class LayoutBuilderEndpoints
                 settings = bridge.GetSettings(),
                 message = "FactoryBuilder 브리지 연동 설정이 업데이트되었습니다."
             }, EquipmentLayoutDocument.JsonOptions);
-        });
+        }).AddEndpointFilter(privileged);
 
         g.MapPost("/api/bridge/pull-project", async (PullProjectDto? dto) =>
         {
@@ -219,7 +237,7 @@ public static class LayoutBuilderEndpoints
                 report,
                 savedLayouts = bridge.ListSavedLayouts()
             }, EquipmentLayoutDocument.JsonOptions, statusCode: ok ? 200 : 400);
-        });
+        }).AddEndpointFilter(privileged);
 
         g.MapPost("/api/verification/reset", () =>
         {
@@ -258,19 +276,19 @@ public static class LayoutBuilderEndpoints
             bridge.Engine.ClearLocalPreviewOverrides();
             var (ok, msg) = await bridge.SendManualCommandAsync(dto.Kind, dto.Target, dto.Argument);
             return Results.Json(new { accepted = ok, message = msg }, EquipmentLayoutDocument.JsonOptions);
-        });
+        }).AddEndpointFilter(privileged);
 
         g.MapPost("/api/bridge/command/signal", async (SignalCmdDto dto) =>
         {
             var (ok, msg) = await bridge.SendSignalCommandAsync(dto.SignalId, dto.Value);
             return Results.Json(new { accepted = ok, message = msg }, EquipmentLayoutDocument.JsonOptions);
-        });
+        }).AddEndpointFilter(privileged);
 
         g.MapPost("/api/bridge/command/fault", async (FaultCmdDto dto) =>
         {
             var (ok, msg) = await bridge.SendFaultCommandAsync(dto.FaultName, dto.Enabled);
             return Results.Json(new { accepted = ok, message = msg }, EquipmentLayoutDocument.JsonOptions);
-        });
+        }).AddEndpointFilter(privileged);
 
         g.Map("/ws/live", async (HttpContext ctx) =>
         {

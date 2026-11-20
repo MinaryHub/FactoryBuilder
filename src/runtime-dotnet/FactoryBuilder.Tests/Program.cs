@@ -1575,7 +1575,8 @@ var batteryProject = EquipmentProject.LoadFromFile(batteryPath);
     ctrl.StepCycle(10.0);
     Assert(ctrl.PackMl.CurrentState == PackMlState.Aborted, "Precondition: Aborted.");
 
-    ctrl.SendPackMlCommand(PackMlCommand.Clear);
+    var refused = ctrl.SendPackMlCommand(PackMlCommand.Clear);
+    Assert(!refused.Accepted && refused.Message.Contains("비상정지 원인"), "Refused Clear must report the reason.");
     Assert(ctrl.PackMl.CurrentState == PackMlState.Aborted && bus.IsEStopLatched,
         "Clear must be refused (stay Aborted, latch kept) while EMO input is still not OK.");
 

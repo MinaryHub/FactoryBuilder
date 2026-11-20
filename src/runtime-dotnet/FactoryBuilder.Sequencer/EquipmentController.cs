@@ -644,7 +644,15 @@ public sealed class EquipmentController : IDisposable
             return CommandResult.Rejected(reason ?? "Command rejected.");
         }
 
+        _lastRecoveryRefusal = null;
         HandlePackMlTransientImmediate();
+        if (_lastRecoveryRefusal is not null)
+        {
+            var rule = Context.Project.Interlocks.FirstOrDefault(r => r.EmergencyAbort);
+            return CommandResult.Rejected(
+                $"비상정지 원인이 남아 있어 해제하지 않았습니다: {_lastRecoveryRefusal}. 원인을 없앤 뒤 다시 [알람 해제]를 누르세요.",
+                rule?.AlarmCode);
+        }
         return CommandResult.Ok($"PackML -> {PackMl.CurrentState}");
     }
 
@@ -1024,8 +1032,11 @@ public sealed class EquipmentController : IDisposable
         return true;
     }
 
+    private string? _lastRecoveryRefusal;
+
     private void RefuseRecoveryWhileUnsafe(string command, string blockedBy)
     {
+        _lastRecoveryRefusal = blockedBy;
         var rule = Context.Project.Interlocks.First(r => r.EmergencyAbort && !EquipmentExpressionEvaluator.EvaluateBoolean(r.GuardExpression, Context));
         Context.Alarms.Raise(rule.AlarmCode, $"{command}Refused", $"비상정지 원인이 남아 있어 {command}을(를) 거부했습니다: {blockedBy}");
         AuditStore.Append("RecoveryRefused", command, blockedBy);

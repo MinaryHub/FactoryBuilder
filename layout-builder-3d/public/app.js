@@ -59,6 +59,8 @@
 
   async function apiJson(url, method = 'GET', body = null) {
     const opts = { method, headers: {} };
+    // Studio 안에 내장되어 있으면 Studio 로그인 토큰을 함께 보낸다 (같은 탭·같은 출처의 sessionStorage)
+    try { const tok = sessionStorage.getItem('fb.studio.token'); if (tok) opts.headers['X-FB-Token'] = tok; } catch { /* 저장소 불가 */ }
     if (body !== null) {
       opts.headers['Content-Type'] = 'application/json';
       opts.body = JSON.stringify(body);
