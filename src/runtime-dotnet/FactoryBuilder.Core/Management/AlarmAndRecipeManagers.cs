@@ -24,6 +24,21 @@ public sealed class AlarmManager
     public AlarmManager(IEnumerable<AlarmSpec> specs)
     {
         _catalog = specs.ToDictionary(s => s.Code);
+        // 실장비 운전용 시스템 알람 (프로젝트 알람표에 없어도 이름·조치가 보이도록)
+        _catalog.TryAdd(8100, new AlarmSpec
+        {
+            Code = 8100, Name = "실장비 I/O 통신 끊김", Severity = "CriticalAbort",
+            Message = "실장비 I/O 통신 끊김",
+            CauseHint = "PLC·리모트 I/O 전원, LAN 케이블, IP 주소, 드라이버 설정을 확인하세요. 복구되면 [알람 해제] → [원점 초기화].",
+            RecoveryOptions = ["Abort"]
+        });
+        _catalog.TryAdd(8200, new AlarmSpec
+        {
+            Code = 8200, Name = "축 원점 미완료", Severity = "Heavy",
+            Message = "축 원점이 잡혀 있지 않습니다",
+            CauseHint = "서보 드라이브·모션 컨트롤러에서 원점 복귀를 한 뒤 다시 [원점 초기화]를 누르세요.",
+            RecoveryOptions = ["Reset"]
+        });
         _catalog.TryAdd(5001, new AlarmSpec
         {
             Code = 5001,
@@ -113,7 +128,7 @@ public sealed class AlarmManager
                 spec.Code,
                 spec.Name,
                 spec.Severity,
-                detailOverride is null ? spec.Message : $"{spec.Message} ({detailOverride})",
+                detailOverride is null || !_catalog.ContainsKey(code) ? spec.Message : $"{spec.Message} ({detailOverride})",
                 spec.CauseHint,
                 spec.RecoveryOptions,
                 DateTime.UtcNow,

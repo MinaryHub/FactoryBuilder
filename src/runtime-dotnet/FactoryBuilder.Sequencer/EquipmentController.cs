@@ -345,6 +345,95 @@ public sealed class EquipmentController : IDisposable
     public PackMlStateMachine PackMl { get; } = new();
     public IReadOnlyList<FsmUnitRunner> Units { get; private set; } = [];
     public bool SimulationEnabled { get; set; } = true;
+
+    /// <summary>실장비 모드 (프로젝트 equipment.plantMode=Real 또는 환경변수 FB_PLANT_MODE=Real).</summary>
+    public bool RealPlantMode { get; private set; }
+
+    /// <summary>실장비 I/O 설정 문제 (주소 오류 등). 화면과 로그에 보여 준다.</summary>
+    public IReadOnlyList<string> RealIoProblems { get; private set; } = [];
+
+    /// <summary>실장비 입력 통신이 이 시간 넘게 응답이 없으면 끊김으로 본다.</summary>
+    public TimeSpan RealIoStaleAfter { get; set; } = TimeSpan.FromMilliseconds(300);
+
+    /// <summary>통신 시작 직후 첫 연결을 기다리는 시간 (이 동안은 끊김으로 보지 않음).</summary>
+    public TimeSpan RealIoStartupGrace { get; set; } = TimeSpan.FromSeconds(3);
+
+    private long _realIoStartedTimestamp;
+    private bool _realIoFaultActive;
+    public const int AlarmRealIoLost = 8100;
+    public const int AlarmAxisNotHomed = 8200;
+
+    public static bool ResolveRealPlantMode(EquipmentProject project)
+    {
+        if (project.ForceSimulation) return false;
+        var env = Environment.GetEnvironmentVariable("FB_PLANT_MODE");
+        var mode = string.IsNullOrWhiteSpace(env) ? project.Equipment.PlantMode : env;
+        return string.Equals(mode?.Trim(), "Real", StringComparison.OrdinalIgnoreCase);
+    }
+
+    /// <summary>
+    /// 실장비/가상 모드를 적용한다. 실장비 모드에서는 가상 설비가 입력을 쓰지 않고, 프로젝트의 입력은 통신에서 받기 전까지 OFF,
+    /// 출력은 처음 켤 때 OFF로 둔다. 축은 원점이 잡혀야 움직인다.
+    /// </summary>
+    private void ApplyPlantMode(bool coldStart)
+    {
+        var wasReal = RealPlantMode;
+        RealPlantMode = ResolveRealPlantMode(Context.Project);
+        SimulationEnabled = !RealPlantMode;
+        // 가상 → 실장비로 바뀌는 순간에는 가상 운전에서 켜져 있던 출력이 실제 장비로 나가면 안 된다: 모두 OFF로 시작
+        var resetOutputs = coldStart || (RealPlantMode && !wasReal);
+        foreach (var axis in Context.Axes.Values) axis.RequireHomedForMotion = RealPlantMode;
+
+        if (RealPlantMode && resetOutputs)
+        {
+            // 가상 운전에서 남은 "원점 완료" 표시를 지운다. 실장비 축 상태는 모션 드라이버가 알려 준 값만 믿는다.
+            foreach (var axis in Context.Axes.Values)
+            {
+                var snap = Context.Bus.ReadAxis(axis.Spec.AxisIndex);
+                Context.Bus.WriteAxisFeedback(axis.Spec.AxisIndex, snap.ActualPos, 0.0, FactoryBuilder.Core.Hal.AxisStatusFlags.None);
+            }
+        }
+
+        if (RealPlantMode)
+        {
+            foreach (var io in Context.Project.IoPoints)
+            {
+                if (io.Direction == "DI") Context.Bus.WriteDi(io.Channel, false);
+                else if (io.Direction == "DO" && resetOutputs) Context.Bus.WriteDo(io.Channel, false);
+            }
+        }
+
+        RealIoProblems = Drivers.ConfigureRealIo(Context.Project.IoPoints, RealPlantMode);
+        _realIoStartedTimestamp = System.Diagnostics.Stopwatch.GetTimestamp();
+        _realIoFaultActive = false;
+        foreach (var problem in RealIoProblems) LogEvent("RealIO", problem);
+        if (RealPlantMode) LogEvent("System", "실장비 모드: 가상 설비를 끄고 통신 드라이버 입력만 사용합니다.");
+    }
+
+    private void ExchangeRealInputs()
+    {
+        var faults = Drivers.ApplyRealInputs(Context.Bus, RealIoStaleAfter);
+        var inGrace = System.Diagnostics.Stopwatch.GetElapsedTime(_realIoStartedTimestamp) < RealIoStartupGrace;
+        if (faults.Count == 0)
+        {
+            if (_realIoFaultActive) LogEvent("RealIO", "실장비 I/O 통신이 복구되었습니다.");
+            _realIoFaultActive = false;
+            return;
+        }
+        if (inGrace || _realIoFaultActive) return;
+
+        // 입력을 믿을 수 없으면 설비를 계속 움직이면 안 된다: 알람 + 비상정지
+        _realIoFaultActive = true;
+        var detail = string.Join(" / ", faults);
+        Context.Alarms.Raise(AlarmRealIoLost, "RealIO", detail);
+        AuditStore.Append("RealIoLost", Context.Project.Equipment.Id, detail);
+        LogEvent("RealIO", detail);
+        if (PackMl.CurrentState is not (PackMlState.Aborted or PackMlState.Aborting))
+        {
+            PackMl.TryApplyCommand(PackMlCommand.Abort, out _);
+            HandlePackMlTransientImmediate();
+        }
+    }
     public bool SingleStepMode { get; private set; }
 
     public EquipmentController(
@@ -367,6 +456,7 @@ public sealed class EquipmentController : IDisposable
         Context = new EquipmentRuntimeContext(project, bus);
         FleetSupervisor = new MultiCellFleetSupervisor(project.Equipment.Domain, Context.Recipes.ActiveRecipe.Id);
         Simulator = new VirtualPlantSimulator(Context);
+        ApplyPlantMode(coldStart: true);
         RebuildUnits();
 
         PackMl.StateChanged += (from, to) =>
@@ -483,6 +573,7 @@ public sealed class EquipmentController : IDisposable
             Genealogy.ConfigureDomain(updatedProject.Equipment.Domain);
             FleetSupervisor.ReconfigureDomain(updatedProject.Equipment.Domain, Context.Recipes.ActiveRecipe.Id);
             Drivers.Rebuild(updatedProject.FieldDrivers);
+            ApplyPlantMode(coldStart: false);
             Context.Alarms.AlarmRaised += OnAlarmRaised;
             RebuildUnits();
             AuditStore.Append("ProjectReload", updatedProject.Equipment.Id, $"Hot-reloaded {updatedProject.Units.Count} units, {updatedProject.FieldDrivers.Count} drivers.");
@@ -648,10 +739,7 @@ public sealed class EquipmentController : IDisposable
         HandlePackMlTransientImmediate();
         if (_lastRecoveryRefusal is not null)
         {
-            var rule = Context.Project.Interlocks.FirstOrDefault(r => r.EmergencyAbort);
-            return CommandResult.Rejected(
-                $"비상정지 원인이 남아 있어 해제하지 않았습니다: {_lastRecoveryRefusal}. 원인을 없앤 뒤 다시 [알람 해제]를 누르세요.",
-                rule?.AlarmCode);
+            return CommandResult.Rejected(_lastRecoveryRefusal, Context.Alarms.ActiveAlarms.LastOrDefault()?.Code);
         }
         return CommandResult.Ok($"PackML -> {PackMl.CurrentState}");
     }
@@ -811,9 +899,28 @@ public sealed class EquipmentController : IDisposable
     {
         lock (_sync)
         {
+            try
+            {
+                StepCycleBody(dtMs);
+            }
+            finally
+            {
+                // 스캔이 어느 지점에서 끝나든(중간 return 포함) 최종 출력 상태를 실장비 드라이버에 넘긴다
+                if (RealPlantMode) Drivers.PublishRealOutputs(Context.Bus);
+            }
+        }
+    }
+
+    private void StepCycleBody(double dtMs)
+    {
+        {
             Context.Bus.TickScan();
 
-            if (SimulationEnabled)
+            if (RealPlantMode)
+            {
+                ExchangeRealInputs();
+            }
+            else if (SimulationEnabled)
             {
                 Simulator.StepPhysics(dtMs / 1000.0);
             }
@@ -887,6 +994,18 @@ public sealed class EquipmentController : IDisposable
             var unitTuples = Units.Select(u => (u.UnitId, u.ActiveStateId, u.ActiveStateName)).ToList();
             Blackbox.RecordCyclicFrame(Context, PackMl.CurrentState.ToString(), unitTuples, cylMap, vacMap, dtMs);
 
+            // 비상정지 인터락(EMO·안전문 등)은 운전 중이 아니어도 항상 감시한다. 대기·정지 중에 EMO를 눌러도 래치가 걸려야 한다.
+            if (PackMl.CurrentState is not (PackMlState.Aborted or PackMlState.Aborting or PackMlState.Clearing))
+            {
+                var emergency = Context.Interlocks.EvaluateEmergencyInterlocks();
+                if (emergency is not null)
+                {
+                    PackMl.TryApplyCommand(PackMlCommand.Abort, out _);
+                    HandlePackMlTransientImmediate();
+                    return;
+                }
+            }
+
             if (PackMl.CurrentState is PackMlState.Execute or PackMlState.Starting or PackMlState.Unholding)
             {
                 var tripped = Context.Interlocks.EvaluateCyclicSafetyWatchdog();
@@ -954,11 +1073,24 @@ public sealed class EquipmentController : IDisposable
                     RefuseRecoveryWhileUnsafe("Reset", resetBlockedBy);
                     break;
                 }
+                // 실장비 모드에서는 가짜 원점을 잡지 않는다: 모션 컨트롤러가 원점 완료를 알려 줘야 한다
+                var unhomed = RealPlantMode ? Context.Axes.Values.Where(a => !a.IsHomed).Select(a => a.Spec.Id).ToList() : new List<string>();
+                if (unhomed.Count > 0)
+                {
+                    var why = $"축 원점이 잡혀 있지 않습니다: {string.Join(", ", unhomed)}. 서보 드라이브·모션 컨트롤러에서 원점 복귀를 한 뒤 다시 [원점 초기화]를 누르세요.";
+                    Context.Alarms.Raise(AlarmAxisNotHomed, "ResetRefused", string.Join(", ", unhomed));
+                    _lastRecoveryRefusal = why;
+                    PackMl.RevertResetToStopped();
+                    break;
+                }
                 Context.Alarms.ClearAll();
                 Context.ResetSignalsToDefault();
-                foreach (var axis in Context.Axes.Values)
+                if (!RealPlantMode)
                 {
-                    axis.HomeImmediate(0.0);
+                    foreach (var axis in Context.Axes.Values)
+                    {
+                        axis.HomeImmediate(0.0);
+                    }
                 }
                 foreach (var vac in Context.Vacuums.Values)
                 {
@@ -1036,7 +1168,7 @@ public sealed class EquipmentController : IDisposable
 
     private void RefuseRecoveryWhileUnsafe(string command, string blockedBy)
     {
-        _lastRecoveryRefusal = blockedBy;
+        _lastRecoveryRefusal = $"비상정지 원인이 남아 있어 해제하지 않았습니다: {blockedBy}. 원인을 없앤 뒤 다시 [알람 해제]를 누르세요.";
         var rule = Context.Project.Interlocks.First(r => r.EmergencyAbort && !EquipmentExpressionEvaluator.EvaluateBoolean(r.GuardExpression, Context));
         Context.Alarms.Raise(rule.AlarmCode, $"{command}Refused", $"비상정지 원인이 남아 있어 {command}을(를) 거부했습니다: {blockedBy}");
         AuditStore.Append("RecoveryRefused", command, blockedBy);

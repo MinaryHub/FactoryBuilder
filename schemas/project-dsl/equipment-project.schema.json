@@ -37,7 +37,8 @@
           "enum": ["Semiconductor", "SecondaryBattery", "Display", "GeneralManufacturing"]
         },
         "fastScanCycleMs": { "type": "integer", "minimum": 1, "maximum": 20 },
-        "sequenceScanCycleMs": { "type": "integer", "minimum": 1, "maximum": 100 }
+        "sequenceScanCycleMs": { "type": "integer", "minimum": 1, "maximum": 100 },
+        "plantMode": { "type": "string", "enum": ["Simulation", "Real"], "default": "Simulation" }
       }
     },
     "handshakeSignals": {
@@ -62,7 +63,9 @@
           "direction": { "type": "string", "enum": ["DI", "DO", "AI", "AO"] },
           "channel": { "type": "integer", "minimum": 0, "maximum": 63 },
           "description": { "type": "string" },
-          "defaultSimValue": { "type": "number", "default": 0 }
+          "defaultSimValue": { "type": "number", "default": 0 },
+          "driverId": { "type": ["string", "null"], "description": "실장비 모드에서 이 점을 담당하는 fieldDrivers[].id" },
+          "address": { "type": ["string", "null"], "description": "드라이버 주소. Modbus TCP: DI:n, COIL:n" }
         }
       }
     },

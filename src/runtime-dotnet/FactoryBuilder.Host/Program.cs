@@ -37,6 +37,45 @@ var activeProjectSource = "template";
 var activeProjectKey = $"template:{activeTemplateId}";
 var currentProjectPath = Path.Combine(templatesRoot, activeTemplateId, "project.json");
 var auditDataDir = Path.Combine(repoRoot, "data");
+
+// 재시작(정전 복구 포함) 시 마지막으로 쓰던 프로젝트로 다시 뜬다. 우선순위: FB_PROJECT 환경변수 → data/active-project.json → 기본 템플릿
+var activeProjectStateFile = Path.Combine(auditDataDir, "active-project.json");
+{
+    string? bootKey = Environment.GetEnvironmentVariable("FB_PROJECT");
+    if (string.IsNullOrWhiteSpace(bootKey) && File.Exists(activeProjectStateFile))
+    {
+        try { bootKey = JsonDocument.Parse(File.ReadAllText(activeProjectStateFile)).RootElement.GetProperty("projectKey").GetString(); }
+        catch (Exception ex) { Console.WriteLine($"[FactoryBuilder] 경고: {activeProjectStateFile}를 읽지 못했습니다 ({ex.Message}). 기본 템플릿으로 시작합니다."); }
+    }
+    if (!string.IsNullOrWhiteSpace(bootKey))
+    {
+        if (projectWorkspace.TryResolvePath(bootKey, out var bootSource, out var bootSlug, out var bootPath) && File.Exists(bootPath))
+        {
+            activeProjectSource = bootSource;
+            activeTemplateId = bootSlug;
+            activeProjectKey = $"{bootSource}:{bootSlug}";
+            currentProjectPath = bootPath;
+            Console.WriteLine($"[FactoryBuilder] 시작 프로젝트: {activeProjectKey}");
+        }
+        else
+        {
+            Console.WriteLine($"[FactoryBuilder] 경고: 시작 프로젝트 '{bootKey}'를 찾지 못했습니다. 기본 템플릿으로 시작합니다.");
+        }
+    }
+}
+
+void PersistActiveProject()
+{
+    try
+    {
+        Directory.CreateDirectory(auditDataDir);
+        File.WriteAllText(activeProjectStateFile, JsonSerializer.Serialize(new { projectKey = activeProjectKey, savedUtc = DateTime.UtcNow }));
+    }
+    catch (Exception ex)
+    {
+        Console.WriteLine($"[FactoryBuilder] 경고: 활성 프로젝트를 기록하지 못했습니다 ({ex.Message}).");
+    }
+}
 var studioStaticDir = Path.Combine(repoRoot, "src", "studio-app", "public");
 FatQualificationReport? latestFatReport = null;
 
@@ -133,6 +172,8 @@ object BuildTelemetrySnapshot()
         activeProjectSource,
         halBackend = ctx.Bus.BackendName,
         simulationEnabled = controller.SimulationEnabled,
+        realPlantMode = controller.RealPlantMode,
+        realIoProblems = controller.RealIoProblems,
         scanCount = ctx.Bus.ScanCount,
         estopLatched = ctx.Bus.IsEStopLatched,
         packMlState = controller.PackMl.CurrentState.ToString(),
@@ -334,6 +375,7 @@ IResult ActivateAndReloadProject(EquipmentProject loaded, string source, string 
     latestFatReport = null;
     EnsureBaselineSnapshot(loaded);
     controller.ReloadProject(loaded);
+    PersistActiveProject();
     controller.AuditStore.Append(auditAction, loaded.Equipment.Id, $"{successMessage} ({activeProjectKey})");
     return Results.Json(new
     {
@@ -1335,6 +1377,10 @@ app.MapGet("/api/audit/export.csv", () =>
 
 app.MapPost("/api/sim/fault", (HttpRequest req, FaultToggleDto dto) =>
 {
+    if (controller.RealPlantMode)
+    {
+        return Results.Json(new { accepted = false, message = "실장비 모드에서는 가상 고장을 주입할 수 없습니다 (가상 설비가 꺼져 있습니다). 고장 시험은 가상 모드나 출하 전 자동 점검(FAT)에서 하세요." }, EquipmentProject.JsonOptions, statusCode: 409);
+    }
     if (CheckRoleGuard(req, UserRole.Engineer, "FaultInjection") is { } denied) return denied;
     var f = controller.Simulator.Faults;
     switch (dto.FaultName)

@@ -68,6 +68,12 @@ public sealed class PackMlStateMachine
         return true;
     }
 
+    /// <summary>원점 초기화를 진행할 수 없을 때(예: 실장비 축 원점 미완료) 정지 상태로 되돌린다.</summary>
+    public void RevertResetToStopped()
+    {
+        if (CurrentState == PackMlState.Resetting) TransitionTo(PackMlState.Stopped);
+    }
+
     public void CompleteTransientState()
     {
         var next = CurrentState switch

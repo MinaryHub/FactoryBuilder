@@ -17,6 +17,17 @@ public sealed class EquipmentProject
     public List<RecipeSpec> Recipes { get; set; } = [];
     public List<UnitSpec> Units { get; set; } = [];
 
+    /// <summary>
+    /// 저장되지 않는 실행 옵션: true면 plantMode·FB_PLANT_MODE와 상관없이 가상 설비로만 돈다.
+    /// 출하 전 자동 점검(FAT) 같은 시험용 제어기가 실제 PLC에 출력을 쓰지 않도록 쓴다.
+    /// </summary>
+    [JsonIgnore]
+    public bool ForceSimulation { get; set; }
+
+    /// <summary>JSON으로 깊은 복사한다 (ForceSimulation 같은 실행 옵션은 복사되지 않음).</summary>
+    public EquipmentProject DeepClone() =>
+        JsonSerializer.Deserialize<EquipmentProject>(JsonSerializer.Serialize(this, JsonOptions), JsonOptions)!;
+
     public static JsonSerializerOptions JsonOptions { get; } = new()
     {
         PropertyNamingPolicy = JsonNamingPolicy.CamelCase,
@@ -47,6 +58,13 @@ public sealed class EquipmentMetadata
     public string Domain { get; set; } = "Semiconductor";
     public int FastScanCycleMs { get; set; } = 2;
     public int SequenceScanCycleMs { get; set; } = 10;
+
+    /// <summary>
+    /// Simulation: 가상 설비가 센서·축 응답을 만든다 (기본).
+    /// Real: 가상 설비를 끄고, 입력은 통신 드라이버에서만 받는다. 출력은 OFF로 시작하고 가짜 원점을 잡지 않는다.
+    /// 환경변수 FB_PLANT_MODE=Real|Simulation 이 있으면 그것이 우선한다.
+    /// </summary>
+    public string PlantMode { get; set; } = "Simulation";
 }
 
 public sealed class HandshakeSignalSpec
@@ -74,6 +92,14 @@ public sealed class IoPointSpec
     public int Channel { get; set; }
     public string Description { get; set; } = "";
     public double DefaultSimValue { get; set; }
+
+    /// <summary>실장비 모드에서 이 점을 읽고 쓰는 통신 드라이버 Id (fieldDrivers[].id).</summary>
+    public string? DriverId { get; set; }
+
+    /// <summary>
+    /// 드라이버 안의 주소. Modbus TCP: DI는 "DI:0"(이산 입력, FC02) 또는 "COIL:0"(코일 읽기, FC01), DO는 "COIL:0"(FC0F 쓰기).
+    /// </summary>
+    public string? Address { get; set; }
 }
 
 public sealed class AxisSpec

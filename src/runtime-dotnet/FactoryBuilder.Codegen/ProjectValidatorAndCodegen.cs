@@ -95,6 +95,8 @@ public static class ProjectValidatorAndCodegen
                 "비상정지 감시 인터락(EmergencyAbort)이 없습니다. EMO·안전문 입력을 감시하는 규칙이 없으면 비상정지 해제 시 원인을 확인할 수 없습니다."));
         }
 
+        ValidateRealPlantIo(project, issues);
+
         var axesById = project.Axes.ToDictionary(a => a.Id, StringComparer.OrdinalIgnoreCase);
         var deviceKinds = project.Devices.ToDictionary(d => d.Id, d => d.Kind, StringComparer.OrdinalIgnoreCase);
 
@@ -167,6 +169,77 @@ public static class ProjectValidatorAndCodegen
         }
 
         return issues;
+    }
+
+    // 실장비 입출력을 지원하는 드라이버 (FactoryBuilder.Drivers IRealIoDriver 구현)
+    private static readonly HashSet<string> RealIoProtocols = new(StringComparer.OrdinalIgnoreCase) { "ModbusTcp", "Modbus", "modbus-tcp" };
+
+    /// <summary>
+    /// 실장비 모드(equipment.plantMode=Real) 검사: 매핑되지 않은 입력은 늘 OFF, 출력은 아무 데도 나가지 않으므로
+    /// 모든 DI/DO가 실장비 입출력 드라이버와 올바른 주소에 연결되어 있어야 한다.
+    /// </summary>
+    private static void ValidateRealPlantIo(EquipmentProject project, List<ValidationIssue> issues)
+    {
+        if (!string.Equals(project.Equipment.PlantMode, "Real", StringComparison.OrdinalIgnoreCase)) return;
+
+        var drivers = project.FieldDrivers.ToDictionary(d => d.Id, StringComparer.OrdinalIgnoreCase);
+        var usedOutputs = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+        foreach (var io in project.IoPoints.Where(p => p.Direction is "DI" or "DO"))
+        {
+            var path = $"ioPoints.{io.Id}";
+            if (string.IsNullOrWhiteSpace(io.DriverId) || string.IsNullOrWhiteSpace(io.Address))
+            {
+                issues.Add(new("Error", "VAL_REAL_IO_UNMAPPED", path, $"실장비 모드인데 '{io.Id}'에 통신 드라이버·주소가 없습니다. 이대로면 {(io.Direction == "DI" ? "입력이 항상 OFF" : "출력이 장비로 나가지 않습니다")}."));
+                continue;
+            }
+            if (!drivers.TryGetValue(io.DriverId, out var drv))
+            {
+                issues.Add(new("Error", "VAL_REAL_IO_DRIVER", path, $"'{io.Id}'의 드라이버 '{io.DriverId}'가 fieldDrivers에 없습니다."));
+                continue;
+            }
+            if (!RealIoProtocols.Contains(drv.Protocol))
+            {
+                issues.Add(new("Error", "VAL_REAL_IO_PROTOCOL", path, $"'{io.Id}'의 드라이버 '{drv.Id}'({drv.Protocol})는 아직 실장비 입출력을 지원하지 않습니다. 현재 지원: Modbus TCP."));
+                continue;
+            }
+            if (!drv.Enabled || drv.UseLoopbackSimulation)
+            {
+                issues.Add(new("Error", "VAL_REAL_IO_LOOPBACK", path, $"'{io.Id}'의 드라이버 '{drv.Id}'가 꺼져 있거나 루프백(가상) 모드입니다. enabled=true, useLoopbackSimulation=false 로 바꾸세요."));
+                continue;
+            }
+            var addr = io.Address.Trim().ToUpperInvariant();
+            var m = System.Text.RegularExpressions.Regex.Match(addr, @"^(DI|COIL):(\d{1,5})$");
+            if (!m.Success || int.Parse(m.Groups[2].Value) > 65535)
+            {
+                issues.Add(new("Error", "VAL_REAL_IO_ADDRESS", path, $"'{io.Id}'의 Modbus 주소 '{io.Address}'가 올바르지 않습니다 (예: DI:0, COIL:12)."));
+                continue;
+            }
+            if (io.Direction == "DO")
+            {
+                if (m.Groups[1].Value != "COIL")
+                {
+                    issues.Add(new("Error", "VAL_REAL_IO_ADDRESS", path, $"출력 '{io.Id}'는 COIL 주소여야 합니다."));
+                    continue;
+                }
+                var key = $"{drv.Id}/{addr}";
+                if (usedOutputs.TryGetValue(key, out var other))
+                {
+                    issues.Add(new("Error", "VAL_REAL_IO_DUP_OUTPUT", path, $"출력 '{io.Id}'와 '{other}'가 같은 주소 {drv.Id} {addr}에 연결되어 있습니다."));
+                }
+                else usedOutputs[key] = io.Id;
+            }
+        }
+
+        if (project.Axes.Count > 0)
+        {
+            issues.Add(new("Warning", "VAL_REAL_AXIS_HOMING", "axes",
+                "실장비 모드에서는 가짜 원점을 잡지 않습니다. 모션 드라이버가 축의 원점 완료를 알려 줘야 [원점 초기화]·축 이동이 됩니다."));
+        }
+        foreach (var drv in project.FieldDrivers.Where(d => d.Enabled && d.UseLoopbackSimulation))
+        {
+            issues.Add(new("Warning", "VAL_REAL_LOOPBACK_DRIVER", $"fieldDrivers.{drv.Id}",
+                $"실장비 모드인데 드라이버 '{drv.Id}'가 루프백(가상) 모드입니다. 화면의 통신 상태가 실제와 다를 수 있습니다."));
+        }
     }
 
     /// <summary>

@@ -1586,6 +1586,9 @@ var batteryProject = EquipmentProject.LoadFromFile(batteryPath);
     Assert(ctrl.PackMl.CurrentState == PackMlState.Stopped && !bus.IsEStopLatched, "Clear must succeed once EMO input is OK.");
     ctrl.SendPackMlCommand(PackMlCommand.Reset);
     Assert(ctrl.PackMl.CurrentState == PackMlState.Idle, "Reset must reach Idle when safety inputs are healthy.");
+    ctrl.Simulator.Faults.EmoPressed = true;
+    ctrl.StepCycle(10.0);
+    Assert(ctrl.PackMl.CurrentState == PackMlState.Aborted && bus.IsEStopLatched, "EMO while Idle must latch the E-stop too.");
     Console.WriteLine("[PASS] Test 61: E-Stop recovery gated on real emergency interlock inputs.");
     passed++;
 }
@@ -1627,7 +1630,130 @@ var batteryProject = EquipmentProject.LoadFromFile(batteryPath);
     passed++;
 }
 
-Console.WriteLine($"\nALL {passed}/63 FACTORYBUILDER v1.9 VERIFICATION TESTS PASSED SUCCESSFULLY.");
+// Test 64: Modbus TCP 실장비 입출력 클라이언트 — 주소 해석, 연속 구간, 입력 읽기(FC02/FC01), 코일 쓰기(FC0F)
+{
+    Assert(ModbusAddress.TryParse("di:7", out var a1) && a1.Area == ModbusArea.DiscreteInput && a1.Offset == 7, "DI address parse");
+    Assert(ModbusAddress.TryParse("COIL:12", out var a2) && a2.Area == ModbusArea.Coil && !ModbusAddress.TryParse("X10", out _), "COIL parse / reject unknown");
+    var ranges = ModbusTcpIoClient.ContiguousRanges(new[] { 5, 3, 4, 10, 11, 20 }).ToList();
+    Assert(ranges.SequenceEqual(new[] { (3, 3), (10, 2), (20, 1) }), $"Contiguous ranges: {string.Join(",", ranges)}");
+
+    using var server = new FakeModbusServer();
+    server.DiscreteInputs[4] = true;
+    server.Coils[9] = true;
+    using var client = new ModbusTcpIoClient($"127.0.0.1:{server.Port}/1", new[]
+    {
+        new ModbusIoBinding(0, true, new ModbusAddress(ModbusArea.DiscreteInput, 4)),
+        new ModbusIoBinding(1, true, new ModbusAddress(ModbusArea.DiscreteInput, 5)),
+        new ModbusIoBinding(2, true, new ModbusAddress(ModbusArea.Coil, 9)),
+        new ModbusIoBinding(3, false, new ModbusAddress(ModbusArea.Coil, 20)),
+        new ModbusIoBinding(5, false, new ModbusAddress(ModbusArea.Coil, 21)),
+    }, pollMs: 10);
+    client.SetDesiredOutputs((1UL << 3) | (0UL << 5));
+    var ok = WaitUntil(() => client.TryGetInputs(out var m, out _) && m == 0b101 && server.Coils[20] && !server.Coils[21], 3000);
+    client.TryGetInputs(out var gotMask, out var gotAge);
+    Assert(ok, $"Modbus client must read DI ch0/ch2 and write coil 20 (mask=0b{Convert.ToString((long)gotMask, 2)}, coil20={server.Coils[20]}, status={client.Status}, err={client.LastError})");
+    Assert(gotAge < TimeSpan.FromSeconds(1), "Input snapshot must be fresh.");
+    Console.WriteLine("[PASS] Test 64: Modbus TCP real I/O client reads inputs and writes coils on its own thread.");
+    passed++;
+}
+
+// Test 65: 실장비 모드 — 가상 설비 꺼짐, 입력은 통신에서만, 출력은 장비로, 원점 없으면 리셋·이동 거부, 통신 끊김 → 비상정지
+{
+    var server = new FakeModbusServer();
+    var real = EquipmentProject.LoadFromFile(samplePath);
+    real.Equipment.PlantMode = "Real";
+    real.FieldDrivers.RemoveAll(d => d.Protocol.Contains("Modbus", StringComparison.OrdinalIgnoreCase));
+    real.FieldDrivers.Add(new FieldDriverSpec { Id = "PLC1", Name = "현장 PLC", Protocol = "ModbusTcp", Endpoint = $"127.0.0.1:{server.Port}", Enabled = true, UseLoopbackSimulation = false, PollIntervalMs = 10 });
+    foreach (var io in real.IoPoints.Where(p => p.Direction is "DI" or "DO"))
+    {
+        io.DriverId = "PLC1";
+        io.Address = io.Direction == "DI" ? $"DI:{io.Channel}" : $"COIL:{io.Channel}";
+    }
+    var realIssues = ProjectValidatorAndCodegen.Validate(real).Where(i => i.Code.StartsWith("VAL_REAL_IO", StringComparison.Ordinal)).ToList();
+    Assert(realIssues.Count == 0, $"Fully mapped real project must pass I/O validation: {string.Join(" | ", realIssues.Select(i => i.Message))}");
+
+    var emo = real.IoPoints.First(p => p.Id == "DI_EmoOk");
+    var door = real.IoPoints.First(p => p.Id == "DI_SafetyDoorClosed");
+    server.DiscreteInputs[emo.Channel] = true;
+    server.DiscreteInputs[door.Channel] = true;
+
+    using var bus = NativeRustProcessImageBus.CreatePreferred();
+    using var ctrl = new EquipmentController(real, bus);
+    ctrl.RealIoStartupGrace = TimeSpan.Zero;
+    Assert(ctrl.RealPlantMode && !ctrl.SimulationEnabled && ctrl.RealIoProblems.Count == 0, "Controller must be in real mode with no I/O problems.");
+
+    var gotInputs = WaitUntil(() => { ctrl.StepCycle(10.0); return bus.ReadDi(emo.Channel) && bus.ReadDi(door.Channel); }, 3000);
+    Assert(gotInputs, "Real inputs must flow from the Modbus server into the process image.");
+    var anyOtherDi = real.IoPoints.First(p => p.Direction == "DI" && p.Id != emo.Id && p.Id != door.Id);
+    Assert(!bus.ReadDi(anyOtherDi.Channel), "Inputs not set on the server must stay OFF (no simulated defaults in real mode).");
+
+    var cyl = ctrl.Context.Cylinders.Values.First();
+    var fwdDo = real.IoPoints.First(p => p.Id == cyl.Spec.Bindings["fwdDo"]);
+    var act = cyl.ActuateFwd();
+    var outputReached = WaitUntil(() => { ctrl.StepCycle(10.0); return server.Coils[fwdDo.Channel]; }, 3000);
+    Assert(act.Accepted && outputReached, $"Output must reach the Modbus server coil {fwdDo.Channel}.");
+
+    var reset = ctrl.SendPackMlCommand(PackMlCommand.Reset);
+    Assert(!reset.Accepted && reset.Message.Contains("원점") && ctrl.PackMl.CurrentState == PackMlState.Stopped,
+        $"Reset must be refused while axes are not homed in real mode: {reset.Message} / {ctrl.PackMl.CurrentState}");
+    var mv = ctrl.Context.Axes.Values.First().MoveNamed(real.Axes[0].Positions[0].Id);
+    Assert(!mv.Accepted && mv.Message.Contains("원점"), "Unhomed axis must refuse motion in real mode.");
+
+    server.Dispose(); // 통신 끊김
+    var tripped = WaitUntil(() => { ctrl.StepCycle(10.0); return ctrl.PackMl.CurrentState == PackMlState.Aborted; }, 4000);
+    Assert(tripped && ctrl.Context.Alarms.ActiveAlarms.Any(a => a.Code == EquipmentController.AlarmRealIoLost),
+        $"I/O comm loss must raise #{EquipmentController.AlarmRealIoLost} and abort (state={ctrl.PackMl.CurrentState}).");
+    Assert(!bus.ReadDi(emo.Channel) && bus.IsEStopLatched, "On comm loss all mapped inputs must drop to OFF and the E-stop must latch.");
+
+    // 가상 → 실장비 전환(핫리로드) 시 가상 운전에서 켜진 출력이 실제 장비로 나가면 안 된다
+    {
+        using var server2 = new FakeModbusServer();
+        foreach (var d in real.FieldDrivers.Where(d => d.Id == "PLC1")) d.Endpoint = $"127.0.0.1:{server2.Port}";
+        using var bus2 = NativeRustProcessImageBus.CreatePreferred();
+        var simFirst = EquipmentProject.LoadFromFile(samplePath);
+        using var ctrl2 = new EquipmentController(simFirst, bus2);
+        ctrl2.Context.Cylinders.Values.First().ActuateBwd();
+        ctrl2.StepCycle(10.0);
+        Assert(bus2.ReadDoMask() != 0, "Precondition: simulation left an output ON.");
+        ctrl2.SendPackMlCommand(PackMlCommand.Reset); // 가상 모드 원점 → Homed 표시가 남는다
+        ctrl2.SendPackMlCommand(PackMlCommand.Stop);
+        Assert(ctrl2.Context.Axes.Values.All(a => a.IsHomed), "Precondition: simulation homed the axes.");
+        ctrl2.Context.Cylinders.Values.First().ActuateBwd();
+        ctrl2.ReloadProject(real);
+        Assert(ctrl2.RealPlantMode && bus2.ReadDoMask() == 0, "Switching simulation → real must start with all outputs OFF.");
+        Assert(ctrl2.Context.Axes.Values.All(a => !a.IsHomed), "Switching simulation → real must forget simulated homing.");
+    }
+
+    // FAT는 실장비 프로젝트여도 가상 설비로만 돈다 (실제 PLC 코일을 건드리지 않는다)
+    {
+        using var server3 = new FakeModbusServer();
+        foreach (var d in real.FieldDrivers.Where(d => d.Id == "PLC1")) d.Endpoint = $"127.0.0.1:{server3.Port}";
+        var fat = ScenarioQualificationRunner.RunFullSuite(real, codegenValid: true, generatedFileCount: 1);
+        Thread.Sleep(200);
+        Assert(server3.Coils.All(c => !c) && fat.Results.Count == 6, "FAT on a real-mode project must not drive the real PLC.");
+        Assert(real.Equipment.PlantMode == "Real", "FAT must not modify the caller's project.");
+    }
+
+    var unmapped = EquipmentProject.LoadFromFile(samplePath);
+    unmapped.Equipment.PlantMode = "Real";
+    Assert(ProjectValidatorAndCodegen.Validate(unmapped).Any(i => i.Code == "VAL_REAL_IO_UNMAPPED" && i.Severity == "Error"),
+        "Real mode with unmapped I/O must be a validation error.");
+    Console.WriteLine("[PASS] Test 65: Real plant mode — field inputs only, outputs to PLC, homing gate, comm-loss E-stop.");
+    passed++;
+}
+
+Console.WriteLine($"\nALL {passed}/65 FACTORYBUILDER v1.9 VERIFICATION TESTS PASSED SUCCESSFULLY.");
+
+static bool WaitUntil(Func<bool> condition, int timeoutMs)
+{
+    var sw = System.Diagnostics.Stopwatch.StartNew();
+    while (sw.ElapsedMilliseconds < timeoutMs)
+    {
+        if (condition()) return true;
+        Thread.Sleep(10);
+    }
+    return condition();
+}
 
 static string? FindRepoRoot(string startDir)
 {

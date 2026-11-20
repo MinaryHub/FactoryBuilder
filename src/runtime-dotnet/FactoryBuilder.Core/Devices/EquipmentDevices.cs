@@ -54,8 +54,15 @@ public sealed class ServoAxisDevice
         return MoveAbsolute(pos.Target, pos.Velocity);
     }
 
+    /// <summary>실장비 모드: 원점이 잡히지 않은 축은 움직이지 않는다 (위치를 믿을 수 없으므로).</summary>
+    public bool RequireHomedForMotion { get; set; }
+
     public CommandResult MoveAbsolute(double target, double velocity)
     {
+        if (RequireHomedForMotion && !IsHomed)
+        {
+            return CommandResult.Rejected($"{Spec.Id} 이동 거부: 원점이 잡혀 있지 않습니다. 서보 드라이브·모션 컨트롤러에서 원점 복귀를 먼저 하세요.");
+        }
         if (target < Spec.SoftLimitNeg || target > Spec.SoftLimitPos)
         {
             return CommandResult.Rejected(

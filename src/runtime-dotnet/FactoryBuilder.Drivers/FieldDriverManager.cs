@@ -35,6 +35,23 @@ public interface IFieldDriverPlugin : IDisposable
     void SyncCycle(EquipmentRuntimeContext ctx);
 }
 
+/// <summary>실장비 입력 스냅샷: 유효 여부, 입력 비트, 이 드라이버가 담당하는 채널, 마지막 성공 이후 시간.</summary>
+public readonly record struct RealIoInputs(bool Valid, ulong InputMask, ulong BoundMask, TimeSpan Age, string Error);
+
+/// <summary>
+/// 실장비 모드에서 프로세스 이미지와 실제 입출력을 주고받는 드라이버.
+/// 통신은 드라이버 자체 스레드에서 하고, 제어 스캔은 스냅샷 교환만 한다.
+/// </summary>
+public interface IRealIoDriver
+{
+    string DriverId { get; }
+    /// <summary>프로젝트 I/O 중 이 드라이버에 매핑된 점으로 통신을 시작한다. 주소 문제를 돌려준다.</summary>
+    IReadOnlyList<string> ConfigureRealIo(IReadOnlyList<IoPointSpec> points);
+    void StopRealIo();
+    RealIoInputs ReadInputs();
+    void PublishOutputs(ulong doMask);
+}
+
 public sealed class FieldDriverManager : IDisposable
 {
     private readonly List<(IFieldDriverPlugin Driver, double ElapsedMs)> _entries = [];
@@ -120,6 +137,66 @@ public sealed class FieldDriverManager : IDisposable
                     case FanucFocasFieldDriver fc: _focasDriver = fc; break;
                 }
                 _entries.Add((plugin, 0.0));
+            }
+        }
+    }
+
+    /// <summary>실장비 모드면 매핑된 드라이버의 통신을 시작하고, 아니면 멈춘다. 설정 문제 목록을 돌려준다.</summary>
+    public IReadOnlyList<string> ConfigureRealIo(IReadOnlyList<IoPointSpec> points, bool realMode)
+    {
+        lock (_sync)
+        {
+            var problems = new List<string>();
+            foreach (var (drv, _) in _entries)
+            {
+                if (drv is not IRealIoDriver io) continue;
+                if (realMode) problems.AddRange(io.ConfigureRealIo(points));
+                else io.StopRealIo();
+            }
+            return problems;
+        }
+    }
+
+    /// <summary>
+    /// 실제 입력을 프로세스 이미지에 반영한다. 통신이 끊겼거나 응답이 오래되면 그 드라이버가 담당하는 입력을 모두 OFF로
+    /// 두고(끊김 = 안전 쪽) 문제를 돌려준다. 스캔 시작 시 한 번 부른다.
+    /// </summary>
+    public IReadOnlyList<string> ApplyRealInputs(Core.Hal.IProcessImageBus bus, TimeSpan staleAfter)
+    {
+        var faults = new List<string>();
+        lock (_sync)
+        {
+            foreach (var (drv, _) in _entries)
+            {
+                if (drv is not IRealIoDriver io) continue;
+                var snap = io.ReadInputs();
+                if (snap.BoundMask == 0) continue;
+                var healthy = snap.Valid && snap.Age <= staleAfter;
+                if (!healthy)
+                {
+                    faults.Add(snap.Valid
+                        ? $"{io.DriverId}: 입력 응답이 {snap.Age.TotalMilliseconds:F0}ms 동안 없습니다"
+                        : $"{io.DriverId}: {snap.Error}");
+                }
+                for (var ch = 0; ch < 64; ch++)
+                {
+                    if (((snap.BoundMask >> ch) & 1UL) == 0) continue;
+                    bus.WriteDi(ch, healthy && ((snap.InputMask >> ch) & 1UL) != 0);
+                }
+            }
+        }
+        return faults;
+    }
+
+    /// <summary>프로세스 이미지의 출력을 실장비 드라이버에 넘긴다. 스캔 끝에 한 번 부른다.</summary>
+    public void PublishRealOutputs(Core.Hal.IProcessImageBus bus)
+    {
+        var mask = bus.ReadDoMask();
+        lock (_sync)
+        {
+            foreach (var (drv, _) in _entries)
+            {
+                if (drv is IRealIoDriver io) io.PublishOutputs(mask);
             }
         }
     }

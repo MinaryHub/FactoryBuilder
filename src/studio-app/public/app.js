@@ -286,6 +286,7 @@
       renderRecipeEditor();
       renderInterlockTable();
       renderFieldDriversConfig();
+      renderRealIoMapping();
       renderDigitalTwin();
       restoreInspectorFocusDescriptor(focusDesc);
     } finally {
@@ -457,6 +458,7 @@
   function bindModeNavigation() {
     document.querySelectorAll('[data-goto-tab]').forEach(b => b.addEventListener('click', () => gotoTab(b.dataset.gotoTab)));
     bindStartGuide();
+    bindRealIoControls();
     document.getElementById('btnViewLevel')?.addEventListener('click', () =>
       setViewLevel(document.body.classList.contains('view-basic') ? 'full' : 'basic'));
     document.getElementById('btnGlossary')?.addEventListener('click', () => window.Glossary?.toggle());
@@ -1503,6 +1505,7 @@
     renderRecipeEditor();
     renderInterlockTable();
     renderFieldDriversConfig();
+    renderRealIoMapping();
     resetHistoryBaseline('프로젝트 초기 로드');
   }
 
@@ -3472,6 +3475,123 @@
   }
 
   // --- Tab 4: Field Drivers & SECS/GEM ---
+  // ===== 실장비 연결 · I/O 주소 매핑 (equipment.plantMode, ioPoints[].driverId/address) =====
+  function renderRealIoMapping() {
+    if (!project) return;
+    const body = document.getElementById('realIoTableBody');
+    const modeSel = document.getElementById('plantModeSelect');
+    if (!body || !modeSel) return;
+    modeSel.value = project.equipment.plantMode === 'Real' ? 'Real' : 'Simulation';
+    const drivers = project.fieldDrivers || [];
+    const points = (project.ioPoints || []).filter(p => p.direction === 'DI' || p.direction === 'DO');
+    body.innerHTML = points.map(p => {
+      const idx = project.ioPoints.indexOf(p);
+      return `
+      <tr>
+        <td class="mono">${escapeHtml(p.id)}</td>
+        <td class="mono">${p.direction}${p.channel}</td>
+        <td>${escapeHtml(p.description || '')}</td>
+        <td>
+          <select class="inline-input" data-rio-driver="${idx}">
+            <option value="">— 없음 —</option>
+            ${drivers.map(d => `<option value="${escapeHtml(d.id)}" ${d.id === p.driverId ? 'selected' : ''}>${escapeHtml(d.id)} (${escapeHtml(d.protocol)}${d.useLoopbackSimulation ? ', 가상' : ''})</option>`).join('')}
+          </select>
+        </td>
+        <td><input class="inline-input mono" data-rio-addr="${idx}" value="${escapeHtml(p.address || '')}" placeholder="${p.direction === 'DI' ? 'DI:0' : 'COIL:0'}" /></td>
+        <td class="mono" data-rio-live="${escapeHtml(p.id)}">-</td>
+      </tr>`;
+    }).join('') || '<tr><td colspan="6" class="subtext">입출력이 없습니다.</td></tr>';
+
+    body.querySelectorAll('[data-rio-driver]').forEach(sel => sel.addEventListener('change', () => {
+      project.ioPoints[+sel.dataset.rioDriver].driverId = sel.value || null;
+      markDirty(true, `I/O 드라이버 지정 (${project.ioPoints[+sel.dataset.rioDriver].id})`);
+      renderRealIoNotice();
+    }));
+    body.querySelectorAll('[data-rio-addr]').forEach(inp => inp.addEventListener('input', () => {
+      project.ioPoints[+inp.dataset.rioAddr].address = inp.value.trim() || null;
+      markDirty(true, `I/O 주소 변경 (${project.ioPoints[+inp.dataset.rioAddr].id})`, `rioAddr:${inp.dataset.rioAddr}`);
+      renderRealIoNotice();
+    }));
+    renderRealIoNotice();
+  }
+
+  // 저장 전에 화면에서 바로 보이는 실장비 설정 문제 (서버 검증과 같은 규칙의 요약)
+  function realIoClientIssues() {
+    if (!project || project.equipment.plantMode !== 'Real') return [];
+    const drivers = new Map((project.fieldDrivers || []).map(d => [d.id, d]));
+    const issues = [];
+    for (const p of project.ioPoints || []) {
+      if (p.direction !== 'DI' && p.direction !== 'DO') continue;
+      const d = drivers.get(p.driverId || '');
+      if (!p.driverId || !p.address) issues.push(`${p.id}: 드라이버·주소 없음`);
+      else if (!d) issues.push(`${p.id}: 드라이버 '${p.driverId}' 없음`);
+      else if (!/modbus/i.test(d.protocol)) issues.push(`${p.id}: ${d.protocol}는 아직 실장비 입출력 미지원 (Modbus TCP만 지원)`);
+      else if (!d.enabled || d.useLoopbackSimulation) issues.push(`${p.id}: 드라이버 '${d.id}'가 꺼져 있거나 가상(Loopback) 모드`);
+      else if (!(p.direction === 'DI' ? /^(DI|COIL):\d{1,5}$/i : /^COIL:\d{1,5}$/i).test(p.address)) issues.push(`${p.id}: 주소 '${p.address}' 형식 오류`);
+    }
+    return issues;
+  }
+
+  function renderRealIoNotice() {
+    const box = document.getElementById('realIoNotice');
+    if (!box || !project) return;
+    const issues = realIoClientIssues();
+    const serverProblems = telemetry?.realPlantMode ? (telemetry.realIoProblems || []) : [];
+    const lines = [...issues, ...serverProblems];
+    if (project.equipment.plantMode === 'Real' && (project.axes || []).length) {
+      lines.push('축: 실장비에서는 가짜 원점을 잡지 않습니다. 모션 컨트롤러가 원점 완료를 알려 줘야 [원점 초기화]와 축 이동이 됩니다.');
+    }
+    box.classList.toggle('hidden', lines.length === 0);
+    box.innerHTML = lines.length
+      ? `<strong>${issues.length ? `⚠ 실장비로 저장하기 전에 고칠 것 ${issues.length}건` : 'ℹ 확인'}</strong><ul>${lines.slice(0, 12).map(l => `<li>${escapeHtml(l)}</li>`).join('')}</ul>${lines.length > 12 ? `<div class="subtext">외 ${lines.length - 12}건</div>` : ''}`
+      : '';
+  }
+
+  function renderRealIoLiveValues() {
+    const states = new Map((telemetry?.ioStates || []).map(i => [i.id, i.value]));
+    document.querySelectorAll('[data-rio-live]').forEach(td => {
+      const v = states.get(td.dataset.rioLive);
+      td.textContent = v === undefined ? '-' : (v ? 'ON' : 'OFF');
+      td.classList.toggle('badge-ok', !!v);
+    });
+  }
+
+  function bindRealIoControls() {
+    document.getElementById('plantModeSelect')?.addEventListener('change', e => {
+      if (!project) return;
+      project.equipment.plantMode = e.target.value;
+      markDirty(true, `설비 모드 변경 (${e.target.value === 'Real' ? '실장비' : '가상 설비'})`);
+      renderRealIoNotice();
+      showToast(e.target.value === 'Real'
+        ? '실장비 모드로 바꿨습니다. 모든 입출력의 드라이버·주소를 확인한 뒤 [정지] 상태에서 [💾 저장]하세요. 저장하면 가상 설비가 꺼지고 출력이 실제 장비로 나갑니다.'
+        : '가상 설비 모드로 바꿨습니다. [💾 저장]하면 실제 장비와의 입출력이 멈추고 가상 설비가 센서 값을 만듭니다.', 'warn');
+    });
+    document.getElementById('autoMapIoBtn')?.addEventListener('click', () => {
+      if (!project) return;
+      project.fieldDrivers = project.fieldDrivers || [];
+      let drv = project.fieldDrivers.find(d => /modbus/i.test(d.protocol));
+      let created = false;
+      if (!drv) {
+        // Modbus 드라이버가 없으면 하나 만든다 (주소는 PLC에 맞게 고쳐야 함)
+        drv = { id: 'PLC1', name: '현장 PLC (Modbus TCP)', protocol: 'ModbusTcp', endpoint: '192.168.0.10:502', enabled: true, useLoopbackSimulation: false, pollIntervalMs: 20 };
+        project.fieldDrivers.push(drv);
+        created = true;
+        renderFieldDriversConfig();
+      }
+      let n = 0;
+      for (const p of project.ioPoints || []) {
+        if ((p.direction !== 'DI' && p.direction !== 'DO') || p.address) continue;
+        p.driverId = drv.id;
+        p.address = p.direction === 'DI' ? `DI:${p.channel}` : `COIL:${p.channel}`;
+        n++;
+      }
+      markDirty(true, `I/O 주소 자동 채우기 (${n}점)`);
+      renderRealIoMapping();
+      showToast((created ? `Modbus 드라이버 '${drv.id}'(${drv.endpoint})를 만들었습니다 — 아래 통신 설정에서 PLC 주소로 고치세요. ` : '')
+        + (n ? `${n}점에 ${drv.id}의 DI:채널 / COIL:채널 주소를 채웠습니다. 실제 배선표와 맞는지 꼭 확인하세요.` : '비어 있는 주소가 없습니다.'), created ? 'warn' : true);
+    });
+  }
+
   function renderFieldDriversConfig() {
     const container = document.getElementById('driverCardsContainer');
     if (!project || !container) return;
@@ -3516,6 +3636,7 @@
         const drv = project.fieldDrivers[parseInt(el.dataset.idx, 10)];
         drv[el.dataset.drv] = el.value;
         markDirty(true, `통신 드라이버 변경 (${drv.id})`);
+        renderRealIoMapping();
       });
     });
     container.querySelectorAll('[data-drv-bool]').forEach(chk => {
@@ -3523,6 +3644,7 @@
         const drv = project.fieldDrivers[parseInt(chk.dataset.idx, 10)];
         drv[chk.dataset.drvBool] = chk.checked;
         markDirty(true, `통신 드라이버 옵션 변경 (${drv.id})`);
+        renderRealIoNotice();
       });
     });
     container.querySelectorAll('[data-drv-del]').forEach(btn => {
@@ -3532,6 +3654,7 @@
         project.fieldDrivers.splice(idx, 1);
         markDirty(true, `통신 드라이버 삭제 (${delId})`);
         renderFieldDriversConfig();
+        renderRealIoMapping();
       });
     });
   }
@@ -3550,6 +3673,7 @@
     });
     markDirty(true, `통신 드라이버 추가 (${newId})`);
     renderFieldDriversConfig();
+    renderRealIoMapping();
   }
 
   // --- Tab 3: Codegen ---
@@ -4229,6 +4353,8 @@
     document.getElementById('halChip').title = `I/O 처리 엔진: ${hal}`;
     const simChip = document.getElementById('simChip');
     if (simChip) simChip.classList.toggle('hidden', telemetry.simulationEnabled === false);
+    document.getElementById('realChip')?.classList.toggle('hidden', !telemetry.realPlantMode);
+    renderRealIoLiveValues();
     const targetLot = telemetry.recipeParams?.TargetLotQuantity || 0;
     document.getElementById('lotCountVal').textContent = targetLot > 0
       ? `${telemetry.productionCount} / ${targetLot}개`

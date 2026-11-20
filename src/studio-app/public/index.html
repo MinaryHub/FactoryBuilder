@@ -4,7 +4,7 @@
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <title>FactoryBuilder Studio</title>
-  <link rel="stylesheet" href="/styles.css?v=9" />
+  <link rel="stylesheet" href="/styles.css?v=10" />
 </head>
 <body>
   <header class="topbar">
@@ -51,6 +51,7 @@
       <span class="packml-pill state-stopped" id="packMlBadge" title="설비 운전 상태 (PackML 표준 상태)">연결 대기</span>
       <span class="run-chip" title="비상정지 회로 상태">비상정지 <strong class="badge-ok" id="estopBadge">정상</strong></span>
       <span class="run-chip sim-chip" id="simChip" title="가상 설비가 센서·축 응답을 만들어 내는 중입니다. 화면의 센서 값·응답시간·품질 데이터는 실제 장비 측정값이 아닙니다.">🧪 가상 설비</span>
+      <span class="run-chip real-chip hidden" id="realChip" title="실장비 모드: 입력은 통신 드라이버에서만 받고 출력은 실제 장비로 나갑니다.">🏭 실장비</span>
       <span class="run-chip" title="이번 생산(LOT)에서 만든 수량 / 목표 수량">생산 <strong class="mono" id="lotCountVal">0 / 0개</strong></span>
     </div>
     <select id="recipeSelect" class="recipe-select" title="생산 조건(레시피): 제품별 속도·대기시간·허용오차 묶음"></select>
@@ -315,6 +316,29 @@
 
     <!-- TAB 4: Field Drivers, OPC-UA & SECS/GEM Console -->
     <section id="tab-drivers" class="tab-panel">
+      <div class="card real-io-card">
+        <div class="card-header">
+          <div>
+            <h2>실장비 연결 · I/O 주소 <small class="h2-tech">Plant Mode · I/O Mapping</small></h2>
+            <span class="subtext">가상 설비로 시험할지, 실제 PLC·리모트 I/O에 연결할지 정합니다. 실장비에서는 모든 입출력에 드라이버와 주소가 있어야 합니다 (현재 지원: Modbus TCP — DI:번호, COIL:번호).</span>
+          </div>
+          <div style="display:flex;gap:6px;align-items:center;flex-shrink:0;">
+            <label class="subtext" for="plantModeSelect">설비 모드</label>
+            <select id="plantModeSelect" class="inline-input">
+              <option value="Simulation">🧪 가상 설비 (시뮬레이션)</option>
+              <option value="Real">🏭 실장비</option>
+            </select>
+            <button class="btn btn-sm" id="autoMapIoBtn" title="주소가 비어 있는 입출력을 첫 번째 Modbus 드라이버의 DI:채널 / COIL:채널 로 채웁니다">자동 주소 채우기</button>
+          </div>
+        </div>
+        <div id="realIoNotice" class="real-io-notice hidden"></div>
+        <div class="real-io-table-wrap">
+          <table class="data-table real-io-table">
+            <thead><tr><th>I/O 이름</th><th>방향·채널</th><th>설명</th><th>드라이버</th><th>주소</th><th>지금 값</th></tr></thead>
+            <tbody id="realIoTableBody"></tbody>
+          </table>
+        </div>
+      </div>
       <div class="split-grid">
         <div class="card">
           <div class="card-header">
@@ -1279,8 +1303,8 @@
   </aside>
 
   <script src="/packml-guard.js?v=2"></script>
-  <script src="/glossary.js?v=2"></script>
-  <script src="/app.js?v=10"></script>
+  <script src="/glossary.js?v=3"></script>
+  <script src="/app.js?v=11"></script>
   <script src="/resizer.js?v=3"></script>
   <script src="/tooltip.js?v=7"></script>
 </body>

@@ -49,6 +49,10 @@ public static class ScenarioQualificationRunner
 {
     public static FatQualificationReport RunFullSuite(EquipmentProject project, bool codegenValid, int generatedFileCount)
     {
+        // 점검은 항상 가상 설비로만 한다. 실장비 프로젝트여도 시험용 제어기가 실제 PLC에 연결·출력하면 안 된다.
+        project = project.DeepClone();
+        project.Equipment.PlantMode = "Simulation";
+        project.ForceSimulation = true;
         var totalSw = Stopwatch.StartNew();
         var results = new List<ScenarioStepResult>();
 

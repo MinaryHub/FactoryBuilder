@@ -97,8 +97,10 @@ public static class ModbusTcpCodec
     }
 }
 
-public sealed class ModbusTcpFieldDriver : IFieldDriverPlugin
+public sealed class ModbusTcpFieldDriver : IFieldDriverPlugin, IRealIoDriver
 {
+    private ModbusTcpIoClient? _io;
+
     private ushort _txSeq;
     private long _txFrames;
     private long _rxFrames;
@@ -136,38 +138,71 @@ public sealed class ModbusTcpFieldDriver : IFieldDriverPlugin
             return;
         }
 
-        // Physical TCP mode attempt (non-blocking short timeout)
-        try
+        // 실장비 모드: 통신은 ModbusTcpIoClient 전용 스레드가 한다. 제어 스캔에서는 네트워크를 기다리지 않는다.
+        // (예전에는 매 주기 TCP 연결을 새로 열고 최대 80ms를 기다렸다.)
+        if (_io is null)
         {
-            var parts = Spec.Endpoint.Split(':');
-            var host = parts[0];
-            var port = parts.Length > 1 && int.TryParse(parts[1], out var p) ? p : 502;
-            using var client = new TcpClient();
-            if (!client.ConnectAsync(host, port).Wait(80))
-            {
-                _errors++;
-                _status = "Disconnected";
-                _lastActivity = $"Connect timeout ({Spec.Endpoint})";
-                return;
-            }
-            var stream = client.GetStream();
-            stream.Write(txFrame);
-            Span<byte> buf = stackalloc byte[32];
-            var read = stream.Read(buf);
-            if (read >= 12)
-            {
-                _rxFrames++;
-                _status = "Connected";
-                _lastActivity = $"Physical PLC FC0F OK ({read}B)";
-            }
+            _status = "NotMapped";
+            _lastActivity = "실장비 모드가 아니거나 이 드라이버에 매핑된 I/O가 없습니다.";
+            return;
         }
-        catch (Exception ex)
-        {
-            _errors++;
-            _status = "Faulted";
-            _lastActivity = ex.Message;
-        }
+        _txFrames = _io.TxFrames;
+        _rxFrames = _io.RxFrames;
+        _errors = _io.Errors;
+        _status = _io.Status;
+        _lastActivity = _io.Status == "Connected"
+            ? $"입력 {_io.InputBindings.Count}점 읽기 · 출력 쓰기 정상"
+            : $"통신 끊김: {_io.LastError}";
     }
+
+    // ---- IRealIoDriver ----
+    public string DriverId => Spec.Id;
+
+    public IReadOnlyList<string> ConfigureRealIo(IReadOnlyList<IoPointSpec> points)
+    {
+        StopRealIo();
+        var problems = new List<string>();
+        if (!Spec.Enabled || Spec.UseLoopbackSimulation) return problems;
+
+        var bindings = new List<ModbusIoBinding>();
+        foreach (var p in points.Where(p => string.Equals(p.DriverId, Spec.Id, StringComparison.OrdinalIgnoreCase)))
+        {
+            if (!ModbusAddress.TryParse(p.Address, out var addr))
+            {
+                problems.Add($"{p.Id}: Modbus 주소 '{p.Address}'를 읽을 수 없습니다 (예: DI:0, COIL:0).");
+                continue;
+            }
+            var isInput = p.Direction == "DI";
+            if (!isInput && addr.Area != ModbusArea.Coil)
+            {
+                problems.Add($"{p.Id}: 출력(DO)은 COIL 주소만 쓸 수 있습니다.");
+                continue;
+            }
+            if (p.Direction is "DI" or "DO") bindings.Add(new ModbusIoBinding(p.Channel, isInput, addr));
+        }
+        if (bindings.Count > 0)
+        {
+            _io = new ModbusTcpIoClient(Spec.Endpoint, bindings, Spec.PollIntervalMs);
+            _status = "Connecting";
+        }
+        return problems;
+    }
+
+    public void StopRealIo()
+    {
+        _io?.Dispose();
+        _io = null;
+    }
+
+    public RealIoInputs ReadInputs()
+    {
+        if (_io is null) return new RealIoInputs(false, 0, 0, TimeSpan.MaxValue, "매핑 없음");
+        var bound = _io.InputBindings.Aggregate(0UL, (m, b) => m | (1UL << b.Channel));
+        var ok = _io.TryGetInputs(out var mask, out var age);
+        return new RealIoInputs(ok, mask, bound, age, ok ? "" : (_io.LastError.Length > 0 ? _io.LastError : "아직 한 번도 응답이 없습니다"));
+    }
+
+    public void PublishOutputs(ulong doMask) => _io?.SetDesiredOutputs(doMask);
 
     public DriverTelemetrySnapshot GetSnapshot() => new(
         Spec.Id,
@@ -183,5 +218,5 @@ public sealed class ModbusTcpFieldDriver : IFieldDriverPlugin
         _lastHex,
         _lastActivity);
 
-    public void Dispose() { }
+    public void Dispose() => StopRealIo();
 }

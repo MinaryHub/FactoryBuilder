@@ -154,6 +154,22 @@ public sealed class InterlockEngine
         return CommandResult.Ok();
     }
 
+    /// <summary>비상정지 인터락만 평가한다. 어긋난 규칙이 있으면 E-Stop을 걸고 알람을 낸 뒤 그 규칙을 돌려준다.</summary>
+    public InterlockSpec? EvaluateEmergencyInterlocks()
+    {
+        foreach (var rule in _ctx.Project.Interlocks)
+        {
+            if (!rule.EmergencyAbort) continue;
+            if (!EquipmentExpressionEvaluator.EvaluateBoolean(rule.GuardExpression, _ctx))
+            {
+                _ctx.Bus.TripEStop();
+                _ctx.Alarms.Raise(rule.AlarmCode, $"Watchdog:{rule.Id}");
+                return rule;
+            }
+        }
+        return null;
+    }
+
     public InterlockSpec? EvaluateCyclicSafetyWatchdog()
     {
         foreach (var rule in _ctx.Project.Interlocks)
