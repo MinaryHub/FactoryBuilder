@@ -18,5 +18,5 @@ Pop-Location
 Write-Host "[3/4] Building L2/L3 .NET 9 Control Framework & Codegen..." -ForegroundColor Cyan
 dotnet build "src/runtime-dotnet/FactoryBuilder.sln" -m:1 --disable-build-servers --configfile "src/runtime-dotnet/NuGet.offline.Config" -p:RestorePackagesPath="src/runtime-dotnet/.packages"
 
-Write-Host "[4/4] Starting FactoryBuilder Studio (+ 3D Layout /layout3d) & BangDB Historian Host on http://127.0.0.1:5180 ..." -ForegroundColor Green
+Write-Host "[4/4] Starting FactoryBuilder Studio & BangDB Historian Host on http://127.0.0.1:5180 ..." -ForegroundColor Green
 & "$RepoRoot/src/runtime-dotnet/FactoryBuilder.Host/bin/Debug/net9.0/FactoryBuilder.Host.exe"

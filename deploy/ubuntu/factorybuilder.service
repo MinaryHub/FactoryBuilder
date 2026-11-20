@@ -19,9 +19,6 @@ Environment="FB_PORT=5180"
 Environment="FB_BANGDB_HOST=127.0.0.1"
 Environment="FB_BANGDB_HTTP_PORT=18080"
 Environment="FB_BANGDB_WIRE_PORT=7432"
-# 3D 레이아웃 모듈 (/layout3d): on | off | remote:<url>
-# 현장 기본값 off — 대상 장비에서 scripts/jitter-bench 수락 기준 통과 후 on 으로 변경
-Environment="FB_LAYOUT3D=off"
 # 엔지니어·관리자 PIN (FB_PIN_ENGINEER / FB_PIN_ADMIN). 설치 스크립트가 무작위 값으로 만든다 (root만 읽기 가능).
 # 기본 PIN을 쓰는 서버에는 다른 PC에서 엔지니어로 로그인할 수 없다. 로그인 없는 원격 접속은 운전자(Operator) 권한이다.
 EnvironmentFile=-/etc/factorybuilder/factorybuilder.env

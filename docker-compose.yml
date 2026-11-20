@@ -14,9 +14,6 @@ services:
       FB_HOST: "0.0.0.0"
       FB_PORT: "5180"
       FB_BANGDB_HOST: "0.0.0.0"
-      # 3D 레이아웃 모듈: on | off | remote:<url>
-      # 현장 기본값 off — 대상 장비에서 scripts/jitter-bench 수락 기준 통과 후 on (docs/PHASE_B_SINGLE_HOST_DESIGN.md 9절)
-      FB_LAYOUT3D: "off"
       # 컨테이너에서는 브라우저 접속이 모두 "다른 PC"로 보여 로그인 없이는 운전자(Operator) 권한이다.
       # 엔지니어로 설계·티칭하려면 .env 파일에 PIN을 정할 것 (기본 PIN으로는 원격 로그인 불가).
       FB_PIN_ENGINEER: "${FB_PIN_ENGINEER:-}"

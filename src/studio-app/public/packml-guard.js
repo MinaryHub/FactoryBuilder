@@ -2,7 +2,6 @@
 // - 현재 PackML 상태에서 서버가 허용하는 명령 버튼만 활성화한다.
 //   서버 측 전이표(FactoryBuilder.Core/PackMl/PackMlStateMachine.cs TryApplyCommand)와 반드시 일치시킬 것.
 // - 상태·명령을 현장 용어(한국어)로 바꾸고, 지금 무엇을 누르면 되는지 한 줄 안내를 만든다.
-// layout-builder-3d/public/packml-guard.js 에 동일 사본이 있다.
 (() => {
   const ALLOWED = {
     Stopped: ['Reset'],

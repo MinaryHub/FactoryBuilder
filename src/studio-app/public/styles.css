@@ -1485,13 +1485,6 @@ body.fb-resizing .node-inspector-drawer {
 }
 
 
-/* ==================== 설계 › 3D 레이아웃 내장 ==================== */
-#tab-layout3d.active { display: flex; }
-.layout3d-frame-wrap { display: flex; flex-direction: column; flex: 1; min-height: 560px; border: 1px solid var(--border); border-radius: 8px; overflow: hidden; background: #050912; }
-.layout3d-frame-bar { display: flex; justify-content: space-between; align-items: center; padding: 5px 10px; background: var(--bg-panel); border-bottom: 1px solid var(--border); font-size: 12px; font-weight: 700; }
-.layout3d-frame { flex: 1; width: 100%; border: 0; min-height: 520px; }
-.layout3d-offline { display: flex; flex-direction: column; gap: 6px; padding: 28px; color: var(--text-muted); font-size: 13px; }
-.layout3d-offline strong { color: var(--accent-amber); }
 
 /* ==================== 시작 가이드 ==================== */
 .start-guide {

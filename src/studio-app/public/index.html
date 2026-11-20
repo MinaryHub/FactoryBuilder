@@ -4,7 +4,7 @@
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <title>FactoryBuilder Studio</title>
-  <link rel="stylesheet" href="/styles.css?v=8" />
+  <link rel="stylesheet" href="/styles.css?v=9" />
 </head>
 <body>
   <header class="topbar">
@@ -85,7 +85,7 @@
   <!-- 2단 내비게이션: 작업 단계(모드) → 세부 화면. 전문 진단 화면은 "고급"에 둔다 -->
   <nav class="tabbar">
     <div class="mode-bar" role="tablist" aria-label="작업 단계">
-      <button class="mode-btn active" data-mode="design" title="설비를 3D로 배치하고, 동작 순서(시퀀스)를 그립니다">✏️ 설계</button>
+      <button class="mode-btn active" data-mode="design" title="설비 동작 순서(시퀀스)를 그리고 코드를 만듭니다">✏️ 설계</button>
       <button class="mode-btn" data-mode="connect" title="축 티칭, I/O 수동 조작, PLC·카메라 등 실제 장비 연결">🔌 연결 · 티칭</button>
       <button class="mode-btn" data-mode="verify" title="출하 전 자동 점검과 신호 파형으로 동작을 확인합니다">🧪 검증</button>
       <button class="mode-btn" data-mode="analyze" title="생산 실적·품질·물류·추적 데이터를 확인합니다">📊 생산·분석</button>
@@ -99,7 +99,6 @@
     </div>
     <div class="subtab-bar">
       <button class="tab-btn active" data-mode="design" data-tab="tab-twin" title="스텝(상태)과 전이 조건으로 설비 동작 순서를 그립니다. PLC의 SFC/스텝 시퀀스와 같은 개념입니다.">동작 순서 (시퀀스)</button>
-      <button class="tab-btn" data-mode="design" data-tab="tab-layout3d" title="설비를 3D로 배치하고, 실제 장비 없이 가상으로 돌려 봅니다">3D 배치 · 가상 시운전</button>
       <button class="tab-btn" data-level="expert" data-mode="design" data-tab="tab-codegen" title="설계를 검사해 제어 코드를 만들고, 이전 버전과 무엇이 바뀌었는지 비교합니다">코드 생성 · 버전 비교</button>
       <button class="tab-btn" data-mode="connect" data-tab="tab-hal" title="축 위치 티칭, 실린더·입출력 수동 조작, 인터락(래더) 규칙">I/O · 티칭 · 인터락</button>
       <button class="tab-btn" data-mode="connect" data-tab="tab-drivers" title="PLC·CNC·필드버스 통신과 상위 시스템(SECS/GEM) 연결">통신 (PLC · 상위 연결)</button>
@@ -168,10 +167,9 @@
             <div class="card-header">
               <div>
                 <h2>유닛 신호 · 기구 상태 <small class="h2-tech">핸드셰이크</small></h2>
-                <span class="subtext">신호 클릭 시 수동 토글 · 가상 설비 형상 및 3D 시뮬레이션은 설계 › 3D 레이아웃에서 수행</span>
+                <span class="subtext">신호를 클릭하면 수동으로 켜고 끕니다 · 가상 운전 중에는 축·실린더 움직임이 여기 표시됩니다</span>
               </div>
               <div style="display:flex;gap:4px;flex-shrink:0;align-items:center;">
-                <button class="btn btn-sm" data-goto-tab="tab-layout3d" style="border-color:#38bdf8;color:#7dd3fc;" title="설계 › 3D 레이아웃 화면으로 이동">🏗️ 3D 레이아웃</button>
               </div>
             </div>
             <div class="handshake-bar" id="handshakeBar"></div>
@@ -215,23 +213,6 @@
     </section>
 
     <!-- TAB 2: Full Hardware, I/O Force Commissioning, IEC 61131-3 Ladder & Interlock CRUD Builder -->
-    <section id="tab-layout3d" class="tab-panel">
-      <div class="layout3d-frame-wrap">
-        <div class="layout3d-frame-bar">
-          <span>🏗️ 3D 레이아웃 빌더 <span class="subtext" id="layout3dUrlText"></span></span>
-          <span style="display:flex;gap:6px;">
-            <button class="btn btn-sm" id="btnReloadLayout3d" title="3D 빌더 다시 불러오기">↻ 새로고침</button>
-            <a class="btn btn-sm" id="layout3dPopoutLink" target="_blank" rel="noopener" style="text-decoration:none;" title="3D 빌더를 별도 창(듀얼 모니터용)으로 열기">⧉ 새 창으로 열기</a>
-          </span>
-        </div>
-        <div id="layout3dOffline" class="layout3d-offline hidden">
-          <strong>3D 레이아웃 빌더(포트 5190)에 연결할 수 없습니다.</strong>
-          <span>FactoryLayoutBuilder.Host 가 실행 중인지 확인한 뒤 ↻ 새로고침을 누르십시오.</span>
-        </div>
-        <iframe id="layout3dFrame" title="3D 레이아웃 빌더" class="layout3d-frame"></iframe>
-      </div>
-    </section>
-
     <section id="tab-hal" class="tab-panel">
       <div class="hal-grid">
         <div class="card">
@@ -1298,9 +1279,9 @@
   </aside>
 
   <script src="/packml-guard.js?v=2"></script>
-  <script src="/glossary.js?v=1"></script>
-  <script src="/app.js?v=9"></script>
-  <script src="/resizer.js?v=2"></script>
-  <script src="/tooltip.js?v=6"></script>
+  <script src="/glossary.js?v=2"></script>
+  <script src="/app.js?v=10"></script>
+  <script src="/resizer.js?v=3"></script>
+  <script src="/tooltip.js?v=7"></script>
 </body>
 </html>

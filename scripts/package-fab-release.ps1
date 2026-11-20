@@ -52,9 +52,6 @@ Copy-Item "templates" -Destination (Join-Path $StageDir "templates") -Recurse -F
 $StudioStageDir = Join-Path $StageDir "src/studio-app"
 New-Item -ItemType Directory -Force -Path $StudioStageDir | Out-Null
 Copy-Item "src/studio-app/public" -Destination (Join-Path $StudioStageDir "public") -Recurse -Force
-$Layout3dStageDir = Join-Path $StageDir "layout-builder-3d"
-New-Item -ItemType Directory -Force -Path $Layout3dStageDir | Out-Null
-Copy-Item "layout-builder-3d/public" -Destination (Join-Path $Layout3dStageDir "public") -Recurse -Force
 New-Item -ItemType Directory -Force -Path (Join-Path $StageDir "data") | Out-Null
 
 $LauncherBat = @"
@@ -87,10 +84,7 @@ $TrackedFiles = @(
     "src/studio-app/public/app.js",
     "src/studio-app/public/hmi.js",
     "src/studio-app/public/resizer.js",
-    "src/studio-app/public/tooltip.js",
-    "layout-builder-3d/public/index.html",
-    "layout-builder-3d/public/app.js",
-    "layout-builder-3d/public/renderer3d.js"
+    "src/studio-app/public/tooltip.js"
 )
 
 $ArtifactHashes = @()

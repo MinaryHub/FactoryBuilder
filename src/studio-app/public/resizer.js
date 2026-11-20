@@ -470,7 +470,7 @@
       const tabId = tabPanel?.id || `grid-${idx}`;
       let defPct = 60.0; // 1.5fr / (1.5fr + 1fr)
       if (grid.classList.contains('twin-tab-grid')) {
-        defPct = 71.5;   // Expanded FSM workbench width now that 3D/2D views live in Layout Builder (:5190)
+        defPct = 71.5;   // Expanded FSM workbench width
       } else if (tabId === 'tab-trace-apc') {
         defPct = 53.3;   // 1.12fr / (1.12fr + 0.98fr)
       } else if (tabId === 'tab-rt-scurve') {

@@ -79,9 +79,6 @@ Copy-Item "templates" -Destination (Join-Path $StageDir "templates") -Recurse -F
 $StudioStageDir = Join-Path $StageDir "src/studio-app"
 New-Item -ItemType Directory -Force -Path $StudioStageDir | Out-Null
 Copy-Item "src/studio-app/public" -Destination (Join-Path $StudioStageDir "public") -Recurse -Force
-$Layout3dStageDir = Join-Path $StageDir "layout-builder-3d"
-New-Item -ItemType Directory -Force -Path $Layout3dStageDir | Out-Null
-Copy-Item "layout-builder-3d/public" -Destination (Join-Path $Layout3dStageDir "public") -Recurse -Force
 New-Item -ItemType Directory -Force -Path (Join-Path $StageDir "data") | Out-Null
 
 Write-Host "[5/6] Generating Cryptographic SHA-256 BUILD_MANIFEST.json (ubuntu-server-x64)..." -ForegroundColor Cyan

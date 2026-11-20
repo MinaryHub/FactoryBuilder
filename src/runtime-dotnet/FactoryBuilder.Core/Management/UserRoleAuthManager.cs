@@ -86,17 +86,6 @@ public sealed class UserRoleAuthManager
         return true;
     }
 
-    /// <summary>
-    /// 같은 프로세스 안의 내장 모듈(예: 3D 레이아웃 빌더)용 세션을 PIN 없이 발급한다.
-    /// HTTP로는 발급할 수 없고, 호스트 코드에서만 호출한다.
-    /// </summary>
-    public AuthSession CreateServiceSession(string displayName, UserRole role)
-    {
-        var session = new AuthSession(Guid.NewGuid().ToString("N"), role, displayName, DateTime.UtcNow);
-        _sessions[session.Token] = session;
-        return session;
-    }
-
     public UserRole ResolveRole(string? tokenHeader, string? roleHintHeader, UserRole defaultIfUnspecified = UserRole.Engineer)
     {
         if (!string.IsNullOrWhiteSpace(tokenHeader) && _sessions.TryGetValue(tokenHeader.Trim(), out var session))

@@ -394,49 +394,6 @@
     activateMode(btn.dataset.mode);
   }
 
-  // ===== 설계 › 3D 레이아웃: 3D 레이아웃 빌더를 Studio 안에 내장 (처음 열 때 로드) =====
-  // 서버 설정 FB_LAYOUT3D 에 따라 같은 호스트(/layout3d/), 원격 주소, 또는 비활성으로 동작한다.
-  let layout3dLoaded = false;
-  async function ensureLayout3dLoaded(force = false) {
-    if (layout3dLoaded && !force) return;
-    const frame = document.getElementById('layout3dFrame');
-    const offline = document.getElementById('layout3dOffline');
-    const showNotice = (title, detail) => {
-      offline.innerHTML = `<strong>${escapeHtml(title)}</strong><span>${escapeHtml(detail)}</span>`;
-      offline.classList.remove('hidden');
-      frame.classList.add('hidden');
-      layout3dLoaded = false;
-    };
-
-    let cfg;
-    try {
-      cfg = await (await fetch('/api/layout3d/config', { cache: 'no-store' })).json();
-    } catch {
-      showNotice('설비 서버에서 3D 모듈 설정을 읽지 못했습니다.', '서버 연결을 확인한 뒤 ↻ 새로고침을 누르십시오.');
-      return;
-    }
-    if (cfg.mode === 'off' || !cfg.url) {
-      showNotice('이 설비에서는 3D 레이아웃 모듈이 꺼져 있습니다.', '설비 서버 설정 FB_LAYOUT3D=off (제어 지터 우선 구성). 엔지니어링 PC에서 사용하십시오.');
-      return;
-    }
-
-    const baseUrl = new URL(cfg.url, location.href).href;
-    document.getElementById('layout3dUrlText').textContent = cfg.mode === 'remote' ? `원격: ${baseUrl}` : '';
-    document.getElementById('layout3dPopoutLink').href = baseUrl;
-    try {
-      await fetch(baseUrl, { mode: 'no-cors', cache: 'no-store' });
-    } catch {
-      showNotice(`3D 레이아웃 빌더(${baseUrl})에 연결할 수 없습니다.`, '원격 3D Host가 실행 중인지 확인한 뒤 ↻ 새로고침을 누르십시오.');
-      return;
-    }
-    offline.classList.add('hidden');
-    frame.classList.remove('hidden');
-    const target = new URL(baseUrl);
-    target.searchParams.set('embed', '1');
-    frame.src = target.href;
-    layout3dLoaded = true;
-  }
-
   // ===== 시작 가이드 =====
   const FAT_PREVIEW_HTML = `<ol class="fat-preview">
             <li><strong>설계 검사</strong> — 시퀀스·신호 이름이 서로 맞는지, 실행 코드를 만들 수 있는지</li>
@@ -449,10 +406,9 @@
 
   const START_GUIDE_STEPS = [
     { key: 'project', title: '프로젝트 고르기', desc: '비슷한 설비 템플릿에서 시작하면 가장 빠릅니다. 위쪽 프로젝트 목록에서 고르거나 [열기]를 누르세요.', go: () => document.getElementById('btnProjectOpen')?.click(), goLabel: '열기' },
-    { key: 'layout', title: '3D로 설비 배치', desc: '스테이션·축·센서를 실제 치수(mm)로 놓습니다. 배치가 곧 가상 설비가 됩니다.', go: () => gotoTab('tab-layout3d') },
     { key: 'sequence', title: '동작 순서 만들기', desc: '상자(스텝) = 한 가지 동작, 화살표 = 다음으로 넘어가는 조건. PLC 스텝 시퀀스와 같은 방식입니다.', go: () => gotoTab('tab-twin') },
     { key: 'hardware', title: '티칭 · I/O 확인', desc: '축 위치를 티칭하고, 실린더·센서를 직접 눌러 배선과 동작을 확인합니다.', go: () => gotoTab('tab-hal') },
-    { key: 'dryrun', title: '가상으로 돌려 보기', desc: '위 운전 바에서 [원점 초기화] → [자동 시작]. 실제 장비 없이 3D 화면에서 동작을 확인합니다.', go: () => gotoTab('tab-layout3d') },
+    { key: 'dryrun', title: '가상으로 돌려 보기', desc: '위 운전 바에서 [원점 초기화] → [자동 시작]. 실제 장비 없이 시퀀스 그림의 현재 스텝과 오른쪽 기구 상태로 동작을 확인합니다.', go: () => gotoTab('tab-twin') },
     { key: 'verify', title: '출하 전 자동 점검 (FAT)', desc: '비상정지·인터락·알람 복구가 제대로 되는지 버튼 한 번으로 시험하고 성적서를 받습니다.', go: () => gotoTab('tab-fat') },
     { key: 'run', title: '현장 운전 화면 (HMI)', desc: '작업자용 터치 화면에서 생산을 시작합니다.', go: () => window.open('/hmi.html', '_blank'), goLabel: '열기' }
   ];
@@ -500,7 +456,6 @@
 
   function bindModeNavigation() {
     document.querySelectorAll('[data-goto-tab]').forEach(b => b.addEventListener('click', () => gotoTab(b.dataset.gotoTab)));
-    document.getElementById('btnReloadLayout3d')?.addEventListener('click', () => ensureLayout3dLoaded(true));
     bindStartGuide();
     document.getElementById('btnViewLevel')?.addEventListener('click', () =>
       setViewLevel(document.body.classList.contains('view-basic') ? 'full' : 'basic'));
@@ -527,7 +482,6 @@
         if (btn.dataset.tab === 'tab-logistics') pollLogisticsIfActive(true);
         if (btn.dataset.tab === 'tab-trace-apc') pollTraceabilityIfActive(true);
         if (btn.dataset.tab === 'tab-rt-scurve') pollRtMotionIfActive(true);
-        if (btn.dataset.tab === 'tab-layout3d') ensureLayout3dLoaded();
       });
     });
     bindModeNavigation();
@@ -570,7 +524,7 @@
       if (res.accepted) {
         studioRole = res.role;
         studioToken = res.token;
-        // 내장 3D 빌더(같은 출처 iframe)가 같은 권한으로 요청할 수 있게 탭 단위로 공유한다
+        // 새로고침해도 로그인이 유지되도록 탭 단위로 보관한다 (탭을 닫으면 사라짐)
         try { sessionStorage.setItem('fb.studio.token', res.token); } catch { /* 저장소 불가 */ }
         showToast(res.message, true);
       } else {
