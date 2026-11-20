@@ -97,7 +97,7 @@ public static class ModbusTcpCodec
     }
 }
 
-public sealed class ModbusTcpFieldDriver : IFieldDriverPlugin, IRealIoDriver
+public sealed class ModbusTcpFieldDriver : IFieldDriverPlugin, IRealIoDriver, IRealRegisterAccess
 {
     private ModbusTcpIoClient? _io;
 
@@ -158,11 +158,12 @@ public sealed class ModbusTcpFieldDriver : IFieldDriverPlugin, IRealIoDriver
     // ---- IRealIoDriver ----
     public string DriverId => Spec.Id;
 
-    public IReadOnlyList<string> ConfigureRealIo(IReadOnlyList<IoPointSpec> points)
+    public IReadOnlyList<string> ConfigureRealIo(EquipmentProject project)
     {
         StopRealIo();
         var problems = new List<string>();
         if (!Spec.Enabled || Spec.UseLoopbackSimulation) return problems;
+        var points = project.IoPoints;
 
         var bindings = new List<ModbusIoBinding>();
         foreach (var p in points.Where(p => string.Equals(p.DriverId, Spec.Id, StringComparison.OrdinalIgnoreCase)))
@@ -180,13 +181,35 @@ public sealed class ModbusTcpFieldDriver : IFieldDriverPlugin, IRealIoDriver
             }
             if (p.Direction is "DI" or "DO") bindings.Add(new ModbusIoBinding(p.Channel, isInput, addr));
         }
-        if (bindings.Count > 0)
+        // PLC 위치결정 축의 목표·현재 위치 레지스터
+        var registers = new List<ModbusRegisterBinding>();
+        foreach (var ax in project.Axes.Where(a => a.Motion is not null && string.Equals(a.Motion.DriverId, Spec.Id, StringComparison.OrdinalIgnoreCase)))
         {
-            _io = new ModbusTcpIoClient(Spec.Endpoint, bindings, Spec.PollIntervalMs);
+            var m = ax.Motion!;
+            var lowFirst = !string.Equals(m.WordOrder, "HighLow", StringComparison.OrdinalIgnoreCase);
+            if (ModbusRegisterAddress.TryParse(m.TargetPosRegister, out var tgt) && tgt.Area == ModbusRegisterArea.Holding)
+                registers.Add(new ModbusRegisterBinding($"axis:{ax.Id}:target", tgt, IsWrite: true, lowFirst));
+            else problems.Add($"{ax.Id}: 목표 위치 레지스터 '{m.TargetPosRegister}'가 올바르지 않습니다 (보유 레지스터 HR:번호).");
+            if (ModbusRegisterAddress.TryParse(m.ActualPosRegister, out var act))
+                registers.Add(new ModbusRegisterBinding($"axis:{ax.Id}:actual", act, IsWrite: false, lowFirst));
+            else problems.Add($"{ax.Id}: 현재 위치 레지스터 '{m.ActualPosRegister}'가 올바르지 않습니다 (HR:번호 또는 IR:번호).");
+        }
+
+        if (bindings.Count > 0 || registers.Count > 0)
+        {
+            _io = new ModbusTcpIoClient(Spec.Endpoint, bindings, Spec.PollIntervalMs, registers: registers);
             _status = "Connecting";
         }
         return problems;
     }
+
+    public bool TryGetRegister(string key, out int value)
+    {
+        value = 0;
+        return _io is not null && _io.TryGetRegister(key, out value);
+    }
+
+    public void SetRegister(string key, int value) => _io?.SetRegister(key, value);
 
     public void StopRealIo()
     {

@@ -54,7 +54,7 @@ public sealed class PackMlStateMachine
             (PackMlState.Idle, PackMlCommand.Start) => PackMlState.Starting,
             (PackMlState.Execute, PackMlCommand.Hold) => PackMlState.Holding,
             (PackMlState.Held, PackMlCommand.Unhold) => PackMlState.Unholding,
-            (PackMlState.Idle or PackMlState.Execute or PackMlState.Held or PackMlState.Starting, PackMlCommand.Stop) => PackMlState.Stopped,
+            (PackMlState.Idle or PackMlState.Execute or PackMlState.Held or PackMlState.Starting or PackMlState.Resetting, PackMlCommand.Stop) => PackMlState.Stopped,
             _ => (PackMlState?)null
         };
 

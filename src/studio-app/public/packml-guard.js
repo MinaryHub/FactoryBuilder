@@ -6,6 +6,7 @@
   const ALLOWED = {
     Stopped: ['Reset'],
     Complete: ['Reset'],
+    Resetting: ['Stop'], // 실장비 원점 복귀를 기다리는 동안 [정지]로 취소할 수 있다
     Idle: ['Start', 'Stop'],
     Starting: ['Stop'],
     Execute: ['Hold', 'Stop'],
@@ -27,7 +28,7 @@
   // tone: ok(초록) / busy(파랑) / warn(노랑) / stop(회색) / err(빨강)
   const STATES = {
     Stopped:   { label: '정지됨',       tone: 'stop', hint: '[원점 초기화]를 눌러 설비를 시작 위치로 보내세요.' },
-    Resetting: { label: '원점 복귀 중', tone: 'busy', hint: '축과 실린더가 시작 위치로 움직이는 중입니다. 잠시 기다리세요.' },
+    Resetting: { label: '원점 복귀 중', tone: 'busy', hint: '축이 원점을 찾고 실린더가 시작 위치로 가는 중입니다. 취소하려면 [정지].' },
     Idle:      { label: '운전 준비 완료', tone: 'ok', hint: '[자동 시작]을 누르면 생산을 시작합니다.' },
     Starting:  { label: '시작 중',      tone: 'busy', hint: '자동 운전으로 들어가는 중입니다.' },
     Execute:   { label: '자동 운전 중', tone: 'ok',   hint: '생산 중입니다. 잠시 멈추려면 [일시정지], 끝내려면 [정지].' },

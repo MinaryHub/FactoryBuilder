@@ -359,6 +359,7 @@ public sealed class EquipmentController : IDisposable
     public TimeSpan RealIoStartupGrace { get; set; } = TimeSpan.FromSeconds(3);
 
     private long _realIoStartedTimestamp;
+    private IReadOnlyList<PlcPositioningAxis> _plcAxes = [];
     private bool _realIoFaultActive;
     public const int AlarmRealIoLost = 8100;
     public const int AlarmAxisNotHomed = 8200;
@@ -403,7 +404,13 @@ public sealed class EquipmentController : IDisposable
             }
         }
 
-        RealIoProblems = Drivers.ConfigureRealIo(Context.Project.IoPoints, RealPlantMode);
+        var problems = Drivers.ConfigureRealIo(Context.Project, RealPlantMode).ToList();
+        _plcAxes = RealPlantMode ? Drivers.BuildPlcAxes(Context.Project, Context.Bus, problems) : [];
+        foreach (var axis in Context.Axes.Values)
+        {
+            axis.MotionProvider = _plcAxes.FirstOrDefault(p => p.AxisId == axis.Spec.Id);
+        }
+        RealIoProblems = problems;
         _realIoStartedTimestamp = System.Diagnostics.Stopwatch.GetTimestamp();
         _realIoFaultActive = false;
         foreach (var problem in RealIoProblems) LogEvent("RealIO", problem);
@@ -734,6 +741,11 @@ public sealed class EquipmentController : IDisposable
         {
             return CommandResult.Rejected(reason ?? "Command rejected.");
         }
+        if (cmd == PackMlCommand.Stop)
+        {
+            // 원점 복귀 중 [정지]: 원점 요청을 거둔다
+            foreach (var ax in Context.Axes.Values) ax.MotionProvider?.CancelHoming();
+        }
 
         _lastRecoveryRefusal = null;
         HandlePackMlTransientImmediate();
@@ -906,7 +918,11 @@ public sealed class EquipmentController : IDisposable
             finally
             {
                 // 스캔이 어느 지점에서 끝나든(중간 return 포함) 최종 출력 상태를 실장비 드라이버에 넘긴다
-                if (RealPlantMode) Drivers.PublishRealOutputs(Context.Bus);
+                if (RealPlantMode)
+                {
+                    foreach (var ax in _plcAxes) ax.UpdateOutputs();
+                    Drivers.PublishRealOutputs(Context.Bus);
+                }
             }
         }
     }
@@ -919,6 +935,20 @@ public sealed class EquipmentController : IDisposable
             if (RealPlantMode)
             {
                 ExchangeRealInputs();
+                foreach (var ax in _plcAxes)
+                {
+                    ax.UpdateFeedback();
+                    if (ax.AlarmActive && !Context.Alarms.ActiveAlarms.Any(x => x.Code == AlarmAxisFault))
+                    {
+                        Context.Alarms.Raise(AlarmAxisFault, $"Axis:{ax.AxisId}", ax.AxisId);
+                        if (PackMl.CurrentState == PackMlState.Execute)
+                        {
+                            PackMl.TryApplyCommand(PackMlCommand.Hold, out _);
+                            HandlePackMlTransientImmediate();
+                        }
+                    }
+                }
+                if (PackMl.CurrentState == PackMlState.Resetting) ContinueRealHoming();
             }
             else if (SimulationEnabled)
             {
@@ -1073,39 +1103,29 @@ public sealed class EquipmentController : IDisposable
                     RefuseRecoveryWhileUnsafe("Reset", resetBlockedBy);
                     break;
                 }
-                // 실장비 모드에서는 가짜 원점을 잡지 않는다: 모션 컨트롤러가 원점 완료를 알려 줘야 한다
-                var unhomed = RealPlantMode ? Context.Axes.Values.Where(a => !a.IsHomed).Select(a => a.Spec.Id).ToList() : new List<string>();
-                if (unhomed.Count > 0)
+                if (RealPlantMode)
                 {
-                    var why = $"축 원점이 잡혀 있지 않습니다: {string.Join(", ", unhomed)}. 서보 드라이브·모션 컨트롤러에서 원점 복귀를 한 뒤 다시 [원점 초기화]를 누르세요.";
-                    Context.Alarms.Raise(AlarmAxisNotHomed, "ResetRefused", string.Join(", ", unhomed));
-                    _lastRecoveryRefusal = why;
-                    PackMl.RevertResetToStopped();
-                    break;
-                }
-                Context.Alarms.ClearAll();
-                Context.ResetSignalsToDefault();
-                if (!RealPlantMode)
-                {
-                    foreach (var axis in Context.Axes.Values)
+                    // 실장비 모드에서는 가짜 원점을 잡지 않는다. 원점 복귀를 지원하는 축(PLC 위치결정)은 원점 요청을 보내고
+                    // 완료될 때까지 Resetting에 머문다(스캔마다 ContinueRealHoming). 지원하지 않는 축이 원점 미완료면 거부한다.
+                    var unhomedAxes = Context.Axes.Values.Where(a => !a.IsHomed).ToList();
+                    var cannotHome = unhomedAxes.Where(a => a.MotionProvider is not { SupportsHoming: true }).Select(a => a.Spec.Id).ToList();
+                    if (cannotHome.Count > 0)
                     {
-                        axis.HomeImmediate(0.0);
+                        var why = $"축 원점이 잡혀 있지 않습니다: {string.Join(", ", cannotHome)}. 이 축은 위치결정 연결(motion)이 없어 원점 복귀를 보낼 수 없습니다. 서보 드라이브·모션 컨트롤러에서 원점을 잡거나 [실장비 연결]에서 축 연결을 설정하세요.";
+                        Context.Alarms.Raise(AlarmAxisNotHomed, "ResetRefused", string.Join(", ", cannotHome));
+                        _lastRecoveryRefusal = why;
+                        PackMl.RevertResetToStopped();
+                        break;
+                    }
+                    if (unhomedAxes.Count > 0)
+                    {
+                        foreach (var a in unhomedAxes) a.MotionProvider!.StartHoming();
+                        _realHomingStartedTimestamp = System.Diagnostics.Stopwatch.GetTimestamp();
+                        LogEvent("Homing", $"원점 복귀 요청: {string.Join(", ", unhomedAxes.Select(a => a.Spec.Id))}");
+                        break; // Resetting 유지
                     }
                 }
-                foreach (var vac in Context.Vacuums.Values)
-                {
-                    vac.AllOff();
-                }
-                foreach (var cyl in Context.Cylinders.Values)
-                {
-                    cyl.ActuateBwd();
-                }
-                foreach (var unit in Units)
-                {
-                    unit.ResetToInitial(resetCounters: true);
-                }
-                SetTowerLampGreen(false);
-                PackMl.CompleteTransientState();
+                FinishReset();
                 break;
 
             case PackMlState.Starting:
@@ -1127,6 +1147,7 @@ public sealed class EquipmentController : IDisposable
                 break;
 
             case PackMlState.Aborting:
+                foreach (var ax in Context.Axes.Values) ax.MotionProvider?.CancelHoming();
                 Context.Bus.TripEStop();
                 SetTowerLampGreen(false);
                 PackMl.CompleteTransientState();
@@ -1141,6 +1162,59 @@ public sealed class EquipmentController : IDisposable
                 Context.Alarms.ClearAll();
                 PackMl.CompleteTransientState();
                 break;
+        }
+    }
+
+    private long _realHomingStartedTimestamp;
+    public const int AlarmHomingTimeout = 8201;
+    public const int AlarmAxisFault = 8202;
+
+    /// <summary>원점 초기화의 나머지 단계 (원점이 모두 잡힌 뒤): 알람·신호 초기화, 가상 원점, 진공·실린더 원위치, 유닛 초기화.</summary>
+    private void FinishReset()
+    {
+        Context.Alarms.ClearAll();
+        Context.ResetSignalsToDefault();
+        if (!RealPlantMode)
+        {
+            foreach (var axis in Context.Axes.Values)
+            {
+                axis.HomeImmediate(0.0);
+            }
+        }
+        foreach (var vac in Context.Vacuums.Values)
+        {
+            vac.AllOff();
+        }
+        foreach (var cyl in Context.Cylinders.Values)
+        {
+            cyl.ActuateBwd();
+        }
+        foreach (var unit in Units)
+        {
+            unit.ResetToInitial(resetCounters: true);
+        }
+        SetTowerLampGreen(false);
+        PackMl.CompleteTransientState();
+    }
+
+    /// <summary>실장비 원점 복귀 진행 확인 (Resetting 중 스캔마다). 모두 끝나면 초기화를 마치고, 제한시간을 넘기면 정지로 되돌린다.</summary>
+    private void ContinueRealHoming()
+    {
+        var pending = Context.Axes.Values.Where(a => !a.IsHomed).ToList();
+        if (pending.Count == 0)
+        {
+            LogEvent("Homing", "모든 축 원점 복귀 완료.");
+            FinishReset();
+            return;
+        }
+        var timeout = _plcAxes.Where(p => pending.Any(a => a.Spec.Id == p.AxisId)).Select(p => p.HomeTimeout).DefaultIfEmpty(TimeSpan.FromSeconds(60)).Max();
+        if (System.Diagnostics.Stopwatch.GetElapsedTime(_realHomingStartedTimestamp) > timeout)
+        {
+            foreach (var a in pending) a.MotionProvider?.CancelHoming();
+            var ids = string.Join(", ", pending.Select(a => a.Spec.Id));
+            Context.Alarms.Raise(AlarmHomingTimeout, "Homing", $"{ids} ({timeout.TotalSeconds:F0}초)");
+            LogEvent("Homing", $"원점 복귀 시간 초과: {ids}");
+            PackMl.RevertResetToStopped();
         }
     }
 

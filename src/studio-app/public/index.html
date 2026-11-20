@@ -4,7 +4,7 @@
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <title>FactoryBuilder Studio</title>
-  <link rel="stylesheet" href="/styles.css?v=10" />
+  <link rel="stylesheet" href="/styles.css?v=11" />
 </head>
 <body>
   <header class="topbar">
@@ -336,6 +336,17 @@
           <table class="data-table real-io-table">
             <thead><tr><th>I/O 이름</th><th>방향·채널</th><th>설명</th><th>드라이버</th><th>주소</th><th>지금 값</th></tr></thead>
             <tbody id="realIoTableBody"></tbody>
+          </table>
+        </div>
+        <div class="real-axis-head">
+          <strong>축 연결 (PLC 위치결정)</strong>
+          <span class="subtext">PLC가 서보를 움직입니다. PC는 [원점 시작]/[이동 시작] 신호와 목표 위치를 보내고, [원점 완료]/[이동 중] 신호와 현재 위치를 받습니다.</span>
+          <button class="btn btn-sm" id="autoAxisSignalsBtn" title="축마다 원점·이동 신호 4개와 위치 레지스터를 빈 채널·주소로 만들어 연결합니다. PLC 프로그램의 주소와 맞춰 고치세요.">축 신호 자동 만들기</button>
+        </div>
+        <div class="real-io-table-wrap">
+          <table class="data-table real-io-table">
+            <thead><tr><th>축</th><th>드라이버</th><th>원점 시작 (DO)</th><th>원점 완료 (DI)</th><th>이동 시작 (DO)</th><th>이동 중 (DI)</th><th>목표 위치</th><th>현재 위치</th><th>단위당 값</th><th>상태</th></tr></thead>
+            <tbody id="realAxisTableBody"></tbody>
           </table>
         </div>
       </div>
@@ -1302,9 +1313,9 @@
     <ol class="start-guide-steps" id="startGuideSteps"></ol>
   </aside>
 
-  <script src="/packml-guard.js?v=2"></script>
-  <script src="/glossary.js?v=3"></script>
-  <script src="/app.js?v=11"></script>
+  <script src="/packml-guard.js?v=3"></script>
+  <script src="/glossary.js?v=4"></script>
+  <script src="/app.js?v=13"></script>
   <script src="/resizer.js?v=3"></script>
   <script src="/tooltip.js?v=7"></script>
 </body>

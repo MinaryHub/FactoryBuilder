@@ -46,7 +46,7 @@ public interface IRealIoDriver
 {
     string DriverId { get; }
     /// <summary>프로젝트 I/O 중 이 드라이버에 매핑된 점으로 통신을 시작한다. 주소 문제를 돌려준다.</summary>
-    IReadOnlyList<string> ConfigureRealIo(IReadOnlyList<IoPointSpec> points);
+    IReadOnlyList<string> ConfigureRealIo(EquipmentProject project);
     void StopRealIo();
     RealIoInputs ReadInputs();
     void PublishOutputs(ulong doMask);
@@ -142,7 +142,7 @@ public sealed class FieldDriverManager : IDisposable
     }
 
     /// <summary>실장비 모드면 매핑된 드라이버의 통신을 시작하고, 아니면 멈춘다. 설정 문제 목록을 돌려준다.</summary>
-    public IReadOnlyList<string> ConfigureRealIo(IReadOnlyList<IoPointSpec> points, bool realMode)
+    public IReadOnlyList<string> ConfigureRealIo(EquipmentProject project, bool realMode)
     {
         lock (_sync)
         {
@@ -150,11 +150,53 @@ public sealed class FieldDriverManager : IDisposable
             foreach (var (drv, _) in _entries)
             {
                 if (drv is not IRealIoDriver io) continue;
-                if (realMode) problems.AddRange(io.ConfigureRealIo(points));
+                if (realMode) problems.AddRange(io.ConfigureRealIo(project));
                 else io.StopRealIo();
             }
             return problems;
         }
+    }
+
+    /// <summary>motion 설정이 있는 축마다 PLC 위치결정 축을 만든다 (실장비 모드 전용). 설정 문제는 problems에 쌓는다.</summary>
+    public IReadOnlyList<PlcPositioningAxis> BuildPlcAxes(EquipmentProject project, Core.Hal.IProcessImageBus bus, List<string> problems)
+    {
+        var result = new List<PlcPositioningAxis>();
+        var io = project.IoPoints.ToDictionary(p => p.Id, StringComparer.OrdinalIgnoreCase);
+        lock (_sync)
+        {
+            foreach (var ax in project.Axes.Where(a => a.Motion is not null))
+            {
+                var m = ax.Motion!;
+                var drv = _entries.Select(e => e.Driver).FirstOrDefault(d => string.Equals(d.Spec.Id, m.DriverId, StringComparison.OrdinalIgnoreCase));
+                if (drv is not IRealRegisterAccess regs)
+                {
+                    problems.Add($"{ax.Id}: 위치결정 드라이버 '{m.DriverId}'가 없거나 레지스터를 지원하지 않습니다 (현재 Modbus TCP).");
+                    continue;
+                }
+                int? Ch(string? id, string dir, string label, bool required)
+                {
+                    if (string.IsNullOrWhiteSpace(id))
+                    {
+                        if (required) problems.Add($"{ax.Id}: '{label}' 신호가 지정되지 않았습니다.");
+                        return null;
+                    }
+                    if (!io.TryGetValue(id, out var p) || p.Direction != dir)
+                    {
+                        problems.Add($"{ax.Id}: '{label}' 신호 '{id}'가 {dir} I/O에 없습니다.");
+                        return null;
+                    }
+                    return p.Channel;
+                }
+                var hs = Ch(m.HomeStartDo, "DO", "원점 시작", true);
+                var hd = Ch(m.HomeDoneDi, "DI", "원점 완료", true);
+                var ms = Ch(m.MoveStartDo, "DO", "이동 시작", true);
+                var bz = Ch(m.BusyDi, "DI", "이동 중", true);
+                var al = Ch(m.AlarmDi, "DI", "축 알람", false);
+                if (hs is null || hd is null || ms is null || bz is null) continue;
+                result.Add(new PlcPositioningAxis(ax, bus, regs, hs.Value, hd.Value, ms.Value, bz.Value, al));
+            }
+        }
+        return result;
     }
 
     /// <summary>

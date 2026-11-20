@@ -32,6 +32,36 @@ public readonly record struct ModbusAddress(ModbusArea Area, int Offset)
     public override string ToString() => $"{(Area == ModbusArea.Coil ? "COIL" : "DI")}:{Offset}";
 }
 
+public enum ModbusRegisterArea
+{
+    Holding, // FC03 읽기 / FC10 쓰기
+    Input    // FC04 읽기 전용
+}
+
+public readonly record struct ModbusRegisterAddress(ModbusRegisterArea Area, int Offset)
+{
+    /// <summary>"HR:200" → 보유 레지스터 200, "IR:300" → 입력 레지스터 300.</summary>
+    public static bool TryParse(string? text, out ModbusRegisterAddress address)
+    {
+        address = default;
+        if (string.IsNullOrWhiteSpace(text)) return false;
+        var parts = text.Trim().Split(':', 2);
+        if (parts.Length != 2 || !int.TryParse(parts[1], out var offset) || offset < 0 || offset > 65534) return false;
+        var area = parts[0].Trim().ToUpperInvariant() switch
+        {
+            "HR" or "HOLDING" => ModbusRegisterArea.Holding,
+            "IR" or "INPUTREG" => ModbusRegisterArea.Input,
+            _ => (ModbusRegisterArea?)null
+        };
+        if (area is null) return false;
+        address = new ModbusRegisterAddress(area.Value, offset);
+        return true;
+    }
+}
+
+/// <summary>32비트 레지스터 값 하나 (두 워드). Key로 주고받는다. 쓰기는 보유 레지스터만 가능.</summary>
+public sealed record ModbusRegisterBinding(string Key, ModbusRegisterAddress Address, bool IsWrite, bool LowWordFirst = true);
+
 /// <summary>프로세스 이미지 채널 ↔ Modbus 주소 연결 하나.</summary>
 public readonly record struct ModbusIoBinding(int Channel, bool IsInput, ModbusAddress Address);
 
@@ -52,6 +82,10 @@ public sealed class ModbusTcpIoClient : IDisposable
     private readonly int _ioTimeoutMs;
     private readonly ModbusIoBinding[] _inputs;
     private readonly ModbusIoBinding[] _outputs;
+    private readonly ModbusRegisterBinding[] _registerReads;
+    private readonly ModbusRegisterBinding[] _registerWrites;
+    private readonly Dictionary<string, int> _registerValues = new(StringComparer.Ordinal);
+    private readonly Dictionary<string, int> _desiredRegisters = new(StringComparer.Ordinal);
     private readonly Thread _thread;
     private readonly CancellationTokenSource _cts = new();
     private readonly Lock _sync = new();
@@ -70,8 +104,16 @@ public sealed class ModbusTcpIoClient : IDisposable
     public string LastError { get; private set; } = "";
 
     /// <param name="endpoint">"host:port" 또는 "host:port/unitId" (unitId 기본 1)</param>
-    public ModbusTcpIoClient(string endpoint, IEnumerable<ModbusIoBinding> bindings, int pollMs = 20, int ioTimeoutMs = 300)
+    public ModbusTcpIoClient(string endpoint, IEnumerable<ModbusIoBinding> bindings, int pollMs = 20, int ioTimeoutMs = 300,
+        IEnumerable<ModbusRegisterBinding>? registers = null)
     {
+        var regs = (registers ?? []).ToList();
+        if (regs.Any(r => r.IsWrite && r.Address.Area != ModbusRegisterArea.Holding))
+        {
+            throw new ArgumentException("쓰기 레지스터는 보유 레지스터(HR)만 쓸 수 있습니다.");
+        }
+        _registerReads = regs.Where(r => !r.IsWrite).ToArray();
+        _registerWrites = regs.Where(r => r.IsWrite).ToArray();
         (_host, _port, _unitId) = ParseEndpoint(endpoint);
         _pollMs = Math.Clamp(pollMs, 5, 1000);
         _ioTimeoutMs = Math.Clamp(ioTimeoutMs, 50, 5000);
@@ -124,6 +166,18 @@ public sealed class ModbusTcpIoClient : IDisposable
 
     public IReadOnlyList<ModbusIoBinding> InputBindings => _inputs;
 
+    /// <summary>마지막으로 읽은 32비트 레지스터 값.</summary>
+    public bool TryGetRegister(string key, out int value)
+    {
+        lock (_sync) return _registerValues.TryGetValue(key, out value);
+    }
+
+    /// <summary>다음 통신 주기에 쓸 32비트 레지스터 값.</summary>
+    public void SetRegister(string key, int value)
+    {
+        lock (_sync) _desiredRegisters[key] = value;
+    }
+
     private void Run()
     {
         var token = _cts.Token;
@@ -134,10 +188,13 @@ public sealed class ModbusTcpIoClient : IDisposable
             {
                 EnsureConnected();
                 var mask = ReadInputs();
-                WriteOutputs();
+                var regs = ReadRegisters();
+                WriteRegisters(); // 목표 위치를 먼저 쓰고
+                WriteOutputs();   // 그다음 시작 코일을 쓴다 (PLC가 새 목표로 움직이도록)
                 lock (_sync)
                 {
                     _inputMask = mask;
+                    foreach (var (k, v) in regs) _registerValues[k] = v;
                     _lastGoodTimestamp = Stopwatch.GetTimestamp();
                 }
                 Status = "Connected";
@@ -200,6 +257,63 @@ public sealed class ModbusTcpIoClient : IDisposable
             }
         }
         return mask;
+    }
+
+    private Dictionary<string, int> ReadRegisters()
+    {
+        var values = new Dictionary<string, int>(StringComparer.Ordinal);
+        foreach (var area in new[] { ModbusRegisterArea.Holding, ModbusRegisterArea.Input })
+        {
+            var group = _registerReads.Where(r => r.Address.Area == area).ToArray();
+            var offsets = group.SelectMany(r => new[] { r.Address.Offset, r.Address.Offset + 1 });
+            foreach (var (start, count) in ContiguousRanges(offsets).Select(r => (r.Start, Math.Min(r.Count, 120))))
+            {
+                var words = ReadWords(area == ModbusRegisterArea.Holding ? (byte)0x03 : (byte)0x04, start, count);
+                foreach (var r in group)
+                {
+                    var i = r.Address.Offset - start;
+                    if (i < 0 || i + 1 >= count) continue;
+                    values[r.Key] = Combine(words[i], words[i + 1], r.LowWordFirst);
+                }
+            }
+        }
+        return values;
+    }
+
+    private void WriteRegisters()
+    {
+        if (_registerWrites.Length == 0) return;
+        Dictionary<string, int> desired;
+        lock (_sync) desired = new Dictionary<string, int>(_desiredRegisters);
+        foreach (var r in _registerWrites)
+        {
+            if (!desired.TryGetValue(r.Key, out var v)) continue; // 아직 정하지 않은 값은 쓰지 않는다
+            var (w0, w1) = Split(v, r.LowWordFirst);
+            var pdu = new byte[] { 0x10, (byte)(r.Address.Offset >> 8), (byte)r.Address.Offset, 0, 2, 4,
+                (byte)(w0 >> 8), (byte)w0, (byte)(w1 >> 8), (byte)w1 };
+            Transact(pdu);
+        }
+    }
+
+    private ushort[] ReadWords(byte function, int start, int count)
+    {
+        var pdu = new byte[] { function, (byte)(start >> 8), (byte)start, (byte)(count >> 8), (byte)count };
+        var resp = Transact(pdu);
+        if (resp.Length < 2 + count * 2 || resp[1] < count * 2) throw new InvalidDataException($"FC{function:X2} 응답 길이가 맞지 않습니다.");
+        var words = new ushort[count];
+        for (var i = 0; i < count; i++) words[i] = (ushort)((resp[2 + i * 2] << 8) | resp[3 + i * 2]);
+        return words;
+    }
+
+    /// <summary>두 16비트 워드 → 부호 있는 32비트.</summary>
+    public static int Combine(ushort first, ushort second, bool lowWordFirst) =>
+        lowWordFirst ? (int)((uint)second << 16 | first) : (int)((uint)first << 16 | second);
+
+    public static (ushort First, ushort Second) Split(int value, bool lowWordFirst)
+    {
+        var lo = (ushort)(value & 0xFFFF);
+        var hi = (ushort)((uint)value >> 16);
+        return lowWordFirst ? (lo, hi) : (hi, lo);
     }
 
     private void WriteOutputs()

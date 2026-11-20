@@ -1693,6 +1693,7 @@ var batteryProject = EquipmentProject.LoadFromFile(batteryPath);
     var outputReached = WaitUntil(() => { ctrl.StepCycle(10.0); return server.Coils[fwdDo.Channel]; }, 3000);
     Assert(act.Accepted && outputReached, $"Output must reach the Modbus server coil {fwdDo.Channel}.");
 
+    if (ctrl.PackMl.CurrentState == PackMlState.Aborted) ctrl.SendPackMlCommand(PackMlCommand.Clear);
     var reset = ctrl.SendPackMlCommand(PackMlCommand.Reset);
     Assert(!reset.Accepted && reset.Message.Contains("원점") && ctrl.PackMl.CurrentState == PackMlState.Stopped,
         $"Reset must be refused while axes are not homed in real mode: {reset.Message} / {ctrl.PackMl.CurrentState}");
@@ -1742,7 +1743,100 @@ var batteryProject = EquipmentProject.LoadFromFile(batteryPath);
     passed++;
 }
 
-Console.WriteLine($"\nALL {passed}/65 FACTORYBUILDER v1.9 VERIFICATION TESTS PASSED SUCCESSFULLY.");
+// Test 66: PLC 위치결정 축 — 원점 초기화가 PLC 원점 복귀를 기다렸다 끝나고, 이동은 목표 레지스터·시작 신호로 PLC에 전달된다
+{
+    (EquipmentProject proj, FakeModbusServer srv, List<FakeModbusServer.AxisEmu> emus) BuildPlcAxisProject(bool homingWorks, int homeTimeoutMs)
+    {
+        var srv = new FakeModbusServer();
+        var proj = EquipmentProject.LoadFromFile(samplePath);
+        proj.Equipment.PlantMode = "Real";
+        proj.FieldDrivers.RemoveAll(d => d.Protocol.Contains("Modbus", StringComparison.OrdinalIgnoreCase));
+        proj.FieldDrivers.Add(new FieldDriverSpec { Id = "PLC1", Name = "PLC", Protocol = "ModbusTcp", Endpoint = $"127.0.0.1:{srv.Port}", Enabled = true, UseLoopbackSimulation = false, PollIntervalMs = 10 });
+        var emus = new List<FakeModbusServer.AxisEmu>();
+        var n = 0;
+        foreach (var ax in proj.Axes)
+        {
+            int di0 = 40 + n * 2, do0 = 40 + n * 2, hr = 100 + n * 2, ir = 200 + n * 2;
+            proj.IoPoints.Add(new IoPointSpec { Id = $"DO_{ax.Id}_Home", Direction = "DO", Channel = do0, Description = "원점 시작" });
+            proj.IoPoints.Add(new IoPointSpec { Id = $"DO_{ax.Id}_Move", Direction = "DO", Channel = do0 + 1, Description = "이동 시작" });
+            proj.IoPoints.Add(new IoPointSpec { Id = $"DI_{ax.Id}_HomeDone", Direction = "DI", Channel = di0, Description = "원점 완료" });
+            proj.IoPoints.Add(new IoPointSpec { Id = $"DI_{ax.Id}_Busy", Direction = "DI", Channel = di0 + 1, Description = "이동 중" });
+            ax.Motion = new AxisMotionSpec
+            {
+                DriverId = "PLC1", HomeStartDo = $"DO_{ax.Id}_Home", HomeDoneDi = $"DI_{ax.Id}_HomeDone",
+                MoveStartDo = $"DO_{ax.Id}_Move", BusyDi = $"DI_{ax.Id}_Busy",
+                TargetPosRegister = $"HR:{hr}", ActualPosRegister = $"IR:{ir}", CountsPerUnit = 1000, HomeTimeoutMs = homeTimeoutMs
+            };
+            var emu = new FakeModbusServer.AxisEmu { HomeStartCoil = do0, HomeDoneDi = di0, MoveStartCoil = do0 + 1, BusyDi = di0 + 1, TargetHr = hr, ActualIr = ir, HomingWorks = homingWorks };
+            emus.Add(emu);
+            srv.EmulateAxis(emu);
+            n++;
+        }
+        foreach (var io in proj.IoPoints.Where(p => p.Direction is "DI" or "DO"))
+        {
+            io.DriverId = "PLC1";
+            io.Address = io.Direction == "DI" ? $"DI:{io.Channel}" : $"COIL:{io.Channel}";
+        }
+        srv.DiscreteInputs[proj.IoPoints.First(p => p.Id == "DI_EmoOk").Channel] = true;
+        srv.DiscreteInputs[proj.IoPoints.First(p => p.Id == "DI_SafetyDoorClosed").Channel] = true;
+        return (proj, srv, emus);
+    }
+
+    var (proj, srv, emus) = BuildPlcAxisProject(homingWorks: true, homeTimeoutMs: 5000);
+    var axisIssues = ProjectValidatorAndCodegen.Validate(proj).Where(i => i.Code.StartsWith("VAL_REAL", StringComparison.Ordinal) && i.Severity == "Error").ToList();
+    Assert(axisIssues.Count == 0, $"PLC axis project must validate: {string.Join(" | ", axisIssues.Select(i => i.Message))}");
+    using (srv)
+    {
+        using var bus = NativeRustProcessImageBus.CreatePreferred();
+        using var ctrl = new EquipmentController(proj, bus);
+        ctrl.RealIoStartupGrace = TimeSpan.Zero;
+        Assert(ctrl.RealIoProblems.Count == 0 && ctrl.Context.Axes.Values.All(a => a.MotionProvider is not null),
+            $"All axes must get a PLC motion provider: {string.Join(" | ", ctrl.RealIoProblems)}");
+        WaitUntil(() => { ctrl.StepCycle(10.0); return bus.ReadDi(proj.IoPoints.First(p => p.Id == "DI_EmoOk").Channel); }, 3000);
+        // 통신이 붙기 전 입력이 OFF라 비상정지로 시작한다 → 입력 정상 후 [알람 해제]
+        if (ctrl.PackMl.CurrentState == PackMlState.Aborted) ctrl.SendPackMlCommand(PackMlCommand.Clear);
+        Assert(ctrl.PackMl.CurrentState == PackMlState.Stopped, $"Precondition: Stopped after Clear (state={ctrl.PackMl.CurrentState}).");
+
+        var r = ctrl.SendPackMlCommand(PackMlCommand.Reset);
+        Assert(r.Accepted && ctrl.PackMl.CurrentState == PackMlState.Resetting, $"Reset must wait for PLC homing (state={ctrl.PackMl.CurrentState}, msg={r.Message}).");
+        var homeCoil = emus[0].HomeStartCoil;
+        Assert(WaitUntil(() => { ctrl.StepCycle(10.0); return srv.Coils[homeCoil]; }, 2000), "Home start request must reach the PLC.");
+        Assert(WaitUntil(() => { ctrl.StepCycle(10.0); return ctrl.PackMl.CurrentState == PackMlState.Idle; }, 5000),
+            $"Reset must finish once the PLC reports all axes homed (state={ctrl.PackMl.CurrentState}).");
+        Assert(WaitUntil(() => { ctrl.StepCycle(10.0); return !srv.Coils[homeCoil]; }, 2000), "Home start request must drop after home done.");
+
+        var axX = ctrl.Context.Axes["Axis_X"];
+        var pos = proj.Axes.First(a => a.Id == "Axis_X").Positions.Last();
+        var mv = axX.MoveNamed(pos.Id);
+        Assert(mv.Accepted, $"Homed PLC axis must accept motion: {mv.Message}");
+        ctrl.StepCycle(10.0);
+        Assert(!axX.IsInNamedPosition(pos.Id), "Axis must not report in-position before the PLC has moved.");
+        Assert(WaitUntil(() => { ctrl.StepCycle(10.0); return axX.IsInNamedPosition(pos.Id); }, 3000),
+            $"Axis must reach {pos.Id} via PLC (actual={axX.ActualPos}, target={pos.Target}).");
+        var hrValue = FactoryBuilder.Drivers.Protocols.ModbusTcpIoClient.Combine(srv.HoldingRegisters[emus[0].TargetHr], srv.HoldingRegisters[emus[0].TargetHr + 1], true);
+        Assert(hrValue == (int)Math.Round(pos.Target * 1000), $"Target register must hold {pos.Target * 1000} counts (got {hrValue}).");
+        Assert(!srv.Coils[emus[0].MoveStartCoil], "Move start request must drop after the PLC acknowledged.");
+    }
+
+    var (proj2, srv2, _) = BuildPlcAxisProject(homingWorks: false, homeTimeoutMs: 1000);
+    using (srv2)
+    {
+        using var bus2 = NativeRustProcessImageBus.CreatePreferred();
+        using var ctrl2 = new EquipmentController(proj2, bus2);
+        ctrl2.RealIoStartupGrace = TimeSpan.Zero;
+        WaitUntil(() => { ctrl2.StepCycle(10.0); return bus2.ReadDi(proj2.IoPoints.First(p => p.Id == "DI_EmoOk").Channel); }, 3000);
+        if (ctrl2.PackMl.CurrentState == PackMlState.Aborted) ctrl2.SendPackMlCommand(PackMlCommand.Clear);
+        ctrl2.SendPackMlCommand(PackMlCommand.Reset);
+        Assert(WaitUntil(() => { ctrl2.StepCycle(10.0); return ctrl2.PackMl.CurrentState == PackMlState.Stopped; }, 4000)
+               && ctrl2.Context.Alarms.ActiveAlarms.Any(a => a.Code == EquipmentController.AlarmHomingTimeout),
+            $"Homing that never completes must time out to Stopped with #{EquipmentController.AlarmHomingTimeout} (state={ctrl2.PackMl.CurrentState}).");
+        Assert(WaitUntil(() => { ctrl2.StepCycle(10.0); return !srv2.Coils[40]; }, 2000), "Home request must be withdrawn after timeout.");
+    }
+    Console.WriteLine("[PASS] Test 66: PLC positioning axes — Reset waits for PLC homing, moves go through target register/start handshake, homing timeout.");
+    passed++;
+}
+
+Console.WriteLine($"\nALL {passed}/66 FACTORYBUILDER v1.9 VERIFICATION TESTS PASSED SUCCESSFULLY.");
 
 static bool WaitUntil(Func<bool> condition, int timeoutMs)
 {

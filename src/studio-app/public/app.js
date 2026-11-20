@@ -3512,7 +3512,80 @@
       markDirty(true, `I/O 주소 변경 (${project.ioPoints[+inp.dataset.rioAddr].id})`, `rioAddr:${inp.dataset.rioAddr}`);
       renderRealIoNotice();
     }));
+    renderRealAxisMapping();
     renderRealIoNotice();
+  }
+
+  // 축 ↔ PLC 위치결정 연결 (axes[].motion)
+  const AXIS_SIGNAL_FIELDS = [
+    { key: 'homeStartDo', dir: 'DO' }, { key: 'homeDoneDi', dir: 'DI' },
+    { key: 'moveStartDo', dir: 'DO' }, { key: 'busyDi', dir: 'DI' }
+  ];
+  function renderRealAxisMapping() {
+    const body = document.getElementById('realAxisTableBody');
+    if (!body || !project) return;
+    const drivers = project.fieldDrivers || [];
+    const ioOpts = dir => (project.ioPoints || []).filter(p => p.direction === dir).map(p => p.id);
+    body.innerHTML = (project.axes || []).map((ax, i) => {
+      const m = ax.motion || {};
+      const sel = f => `<td><select class="inline-input mono" data-rax="${i}" data-rax-key="${f.key}">
+          <option value="">—</option>${ioOpts(f.dir).map(id => `<option value="${escapeHtml(id)}" ${id === m[f.key] ? 'selected' : ''}>${escapeHtml(id)}</option>`).join('')}</select></td>`;
+      return `<tr>
+        <td class="mono">${escapeHtml(ax.id)}</td>
+        <td><select class="inline-input" data-rax="${i}" data-rax-key="driverId"><option value="">— 연결 안 함 —</option>${drivers.map(d => `<option value="${escapeHtml(d.id)}" ${d.id === m.driverId ? 'selected' : ''}>${escapeHtml(d.id)}</option>`).join('')}</select></td>
+        ${AXIS_SIGNAL_FIELDS.map(sel).join('')}
+        <td><input class="inline-input mono" data-rax="${i}" data-rax-key="targetPosRegister" value="${escapeHtml(m.targetPosRegister || '')}" placeholder="HR:100" /></td>
+        <td><input class="inline-input mono" data-rax="${i}" data-rax-key="actualPosRegister" value="${escapeHtml(m.actualPosRegister || '')}" placeholder="IR:200" /></td>
+        <td><input class="inline-input mono" type="number" min="1" data-rax="${i}" data-rax-key="countsPerUnit" value="${m.countsPerUnit ?? 1000}" title="위치 1${escapeHtml(ax.unit || 'mm')}당 PLC 값 (예: 0.001${escapeHtml(ax.unit || 'mm')} 단위면 1000)" /></td>
+        <td class="mono" data-rax-live="${escapeHtml(ax.id)}">-</td>
+      </tr>`;
+    }).join('') || '<tr><td colspan="10" class="subtext">축이 없습니다.</td></tr>';
+    body.querySelectorAll('[data-rax]').forEach(el => el.addEventListener('change', () => {
+      const ax = project.axes[+el.dataset.rax];
+      const key = el.dataset.raxKey;
+      if (key === 'driverId' && !el.value) { ax.motion = null; renderRealAxisMapping(); }
+      else {
+        ax.motion = ax.motion || { countsPerUnit: 1000, wordOrder: 'LowHigh', homeTimeoutMs: 60000 };
+        ax.motion[key] = key === 'countsPerUnit' ? (parseFloat(el.value) || 1000) : (el.value.trim() || '');
+      }
+      markDirty(true, `축 연결 변경 (${ax.id}.${key})`);
+      renderRealIoNotice();
+    }));
+  }
+
+  function autoCreateAxisSignals() {
+    if (!project) return;
+    project.fieldDrivers = project.fieldDrivers || [];
+    const drv = project.fieldDrivers.find(d => /modbus/i.test(d.protocol));
+    if (!drv) { showToast('Modbus TCP 드라이버가 없습니다. 먼저 [자동 주소 채우기]나 [+ 드라이버 추가]로 만드세요.', false); return; }
+    const nextCh = dir => { const used = new Set(project.ioPoints.filter(p => p.direction === dir).map(p => p.channel)); let c = 0; while (used.has(c)) c++; return c; };
+    let created = 0;
+    (project.axes || []).forEach((ax, n) => {
+      if (ax.motion?.driverId) return;
+      const add = (suffix, dir, desc) => {
+        const id = `${dir}_${ax.id}_${suffix}`;
+        if (!project.ioPoints.some(p => p.id === id)) {
+          const ch = nextCh(dir);
+          if (ch > 63) return id;
+          project.ioPoints.push({ id, direction: dir, channel: ch, description: `${ax.id} ${desc}`, defaultSimValue: 0, driverId: drv.id, address: dir === 'DI' ? `DI:${ch}` : `COIL:${ch}` });
+          created++;
+        }
+        return id;
+      };
+      ax.motion = {
+        driverId: drv.id,
+        homeStartDo: add('HomeReq', 'DO', '원점 시작 요청'),
+        homeDoneDi: add('HomeDone', 'DI', '원점 완료'),
+        moveStartDo: add('MoveReq', 'DO', '이동 시작 요청'),
+        busyDi: add('Busy', 'DI', '이동 중'),
+        targetPosRegister: `HR:${100 + n * 2}`,
+        actualPosRegister: `IR:${200 + n * 2}`,
+        countsPerUnit: 1000, wordOrder: 'LowHigh', homeTimeoutMs: 60000
+      };
+    });
+    markDirty(true, `축 신호 자동 만들기 (${created}점)`);
+    renderRealIoMapping();
+    showToast(`축 신호 ${created}점과 위치 레지스터를 만들었습니다. 채널·주소·레지스터 번호(HR:100~, IR:200~)를 PLC 프로그램과 꼭 맞추세요.`, 'warn');
   }
 
   // 저장 전에 화면에서 바로 보이는 실장비 설정 문제 (서버 검증과 같은 규칙의 요약)
@@ -3529,6 +3602,13 @@
       else if (!d.enabled || d.useLoopbackSimulation) issues.push(`${p.id}: 드라이버 '${d.id}'가 꺼져 있거나 가상(Loopback) 모드`);
       else if (!(p.direction === 'DI' ? /^(DI|COIL):\d{1,5}$/i : /^COIL:\d{1,5}$/i).test(p.address)) issues.push(`${p.id}: 주소 '${p.address}' 형식 오류`);
     }
+    for (const ax of project.axes || []) {
+      const m = ax.motion;
+      if (!m || !m.driverId) { issues.push(`축 ${ax.id}: 위치결정 연결 없음 → [원점 초기화] 불가`); continue; }
+      for (const f of AXIS_SIGNAL_FIELDS) if (!m[f.key]) issues.push(`축 ${ax.id}: ${f.key} 신호 없음`);
+      if (!/^HR:\d{1,5}$/i.test(m.targetPosRegister || '')) issues.push(`축 ${ax.id}: 목표 위치는 HR:번호`);
+      if (!/^(HR|IR):\d{1,5}$/i.test(m.actualPosRegister || '')) issues.push(`축 ${ax.id}: 현재 위치는 HR:번호 또는 IR:번호`);
+    }
     return issues;
   }
 
@@ -3538,9 +3618,6 @@
     const issues = realIoClientIssues();
     const serverProblems = telemetry?.realPlantMode ? (telemetry.realIoProblems || []) : [];
     const lines = [...issues, ...serverProblems];
-    if (project.equipment.plantMode === 'Real' && (project.axes || []).length) {
-      lines.push('축: 실장비에서는 가짜 원점을 잡지 않습니다. 모션 컨트롤러가 원점 완료를 알려 줘야 [원점 초기화]와 축 이동이 됩니다.');
-    }
     box.classList.toggle('hidden', lines.length === 0);
     box.innerHTML = lines.length
       ? `<strong>${issues.length ? `⚠ 실장비로 저장하기 전에 고칠 것 ${issues.length}건` : 'ℹ 확인'}</strong><ul>${lines.slice(0, 12).map(l => `<li>${escapeHtml(l)}</li>`).join('')}</ul>${lines.length > 12 ? `<div class="subtext">외 ${lines.length - 12}건</div>` : ''}`
@@ -3548,6 +3625,10 @@
   }
 
   function renderRealIoLiveValues() {
+    for (const ax of telemetry?.axes || []) {
+      const td = document.querySelector(`[data-rax-live="${CSS.escape(ax.id)}"]`);
+      if (td) td.textContent = `${ax.isHomed ? '원점 OK' : '원점 없음'} · ${Number(ax.actualPos).toFixed(2)}`;
+    }
     const states = new Map((telemetry?.ioStates || []).map(i => [i.id, i.value]));
     document.querySelectorAll('[data-rio-live]').forEach(td => {
       const v = states.get(td.dataset.rioLive);
@@ -3566,6 +3647,7 @@
         ? '실장비 모드로 바꿨습니다. 모든 입출력의 드라이버·주소를 확인한 뒤 [정지] 상태에서 [💾 저장]하세요. 저장하면 가상 설비가 꺼지고 출력이 실제 장비로 나갑니다.'
         : '가상 설비 모드로 바꿨습니다. [💾 저장]하면 실제 장비와의 입출력이 멈추고 가상 설비가 센서 값을 만듭니다.', 'warn');
     });
+    document.getElementById('autoAxisSignalsBtn')?.addEventListener('click', autoCreateAxisSignals);
     document.getElementById('autoMapIoBtn')?.addEventListener('click', () => {
       if (!project) return;
       project.fieldDrivers = project.fieldDrivers || [];

@@ -9,6 +9,17 @@ public sealed record CommandResult(bool Accepted, string Message, int? AlarmCode
     public static CommandResult Rejected(string msg, int? alarmCode = null) => new(false, msg, alarmCode);
 }
 
+/// <summary>실장비에서 축을 실제로 움직이는 쪽 (예: PLC 위치결정 축). 피드백은 프로세스 이미지 축 슬롯으로 돌려준다.</summary>
+public interface IAxisMotionProvider
+{
+    bool SupportsHoming { get; }
+    bool HomingInProgress { get; }
+    CommandResult StartMove(double target, double velocity);
+    void Stop();
+    void StartHoming();
+    void CancelHoming();
+}
+
 public sealed class ServoAxisDevice
 {
     private readonly IProcessImageBus _bus;
@@ -35,8 +46,15 @@ public sealed class ServoAxisDevice
     public bool IsBusy => Snapshot.IsBusy;
     public bool IsHomed => Snapshot.IsHomed;
 
+    /// <summary>실장비 모드에서 이 축을 움직이는 쪽. null이면 프로세스 이미지(가상 설비)만 움직인다.</summary>
+    public IAxisMotionProvider? MotionProvider { get; set; }
+
     public void HomeImmediate(double homePos = 0.0) => _bus.SetAxisHomed(Spec.AxisIndex, homePos);
-    public void Stop() => _bus.StopAxis(Spec.AxisIndex);
+    public void Stop()
+    {
+        _bus.StopAxis(Spec.AxisIndex);
+        MotionProvider?.Stop();
+    }
 
     public bool IsInNamedPosition(string posId)
     {
@@ -77,6 +95,11 @@ public sealed class ServoAxisDevice
 
         var clampedVel = Math.Clamp(Math.Abs(velocity), 1.0, Spec.MaxVelocity);
         var ok = _bus.CommandAxisMove(Spec.AxisIndex, target, clampedVel, Spec.MaxAccel);
+        if (ok && MotionProvider is not null)
+        {
+            var sent = MotionProvider.StartMove(target, clampedVel);
+            if (!sent.Accepted) return sent;
+        }
         return ok
             ? CommandResult.Ok($"{Spec.Id} 이동 중 → {target:F2}{Spec.Unit} (속도 {clampedVel:F0}{Spec.Unit}/s)")
             : CommandResult.Rejected($"{Spec.Id} 이동 거부: 비상정지가 걸려 있습니다. 원인을 없앤 뒤 [알람 해제]를 누르세요.");

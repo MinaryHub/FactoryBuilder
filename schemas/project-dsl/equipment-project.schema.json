@@ -96,6 +96,24 @@
                 "description": { "type": "string" }
               }
             }
+          },
+          "motion": {
+            "type": ["object", "null"],
+            "description": "실장비 PLC 위치결정 연결 (Modbus TCP). 신호는 ioPoints 이름, 레지스터는 HR:n / IR:n (32비트)",
+            "required": ["driverId", "homeStartDo", "homeDoneDi", "moveStartDo", "busyDi", "targetPosRegister", "actualPosRegister"],
+            "properties": {
+              "driverId": { "type": "string" },
+              "homeStartDo": { "type": "string" },
+              "homeDoneDi": { "type": "string" },
+              "moveStartDo": { "type": "string" },
+              "busyDi": { "type": "string" },
+              "alarmDi": { "type": ["string", "null"] },
+              "targetPosRegister": { "type": "string", "pattern": "^(HR|hr):[0-9]{1,5}$" },
+              "actualPosRegister": { "type": "string", "pattern": "^(HR|IR|hr|ir):[0-9]{1,5}$" },
+              "countsPerUnit": { "type": "number", "exclusiveMinimum": 0, "default": 1000 },
+              "wordOrder": { "type": "string", "enum": ["LowHigh", "HighLow"], "default": "LowHigh" },
+              "homeTimeoutMs": { "type": "integer", "minimum": 1000, "default": 60000 }
+            }
           }
         }
       }

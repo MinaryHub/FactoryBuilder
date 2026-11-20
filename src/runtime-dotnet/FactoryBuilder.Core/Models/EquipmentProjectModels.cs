@@ -114,6 +114,37 @@ public sealed class AxisSpec
     public double MaxAccel { get; set; } = 5000.0;
     public double InPositionWindow { get; set; } = 0.05;
     public List<TeachingPositionSpec> Positions { get; set; } = [];
+
+    /// <summary>실장비 모드에서 이 축을 움직이는 PLC 위치결정 연결. 없으면 실장비에서 원점·이동을 할 수 없다.</summary>
+    public AxisMotionSpec? Motion { get; set; }
+}
+
+/// <summary>
+/// PLC 위치결정 축 연결 (Modbus TCP). PC는 요청 신호와 목표 위치를 보내고, PLC가 서보를 움직인 뒤 완료·현재 위치를 돌려준다.
+/// 신호(…Do/…Di)는 ioPoints의 이름, 레지스터는 "HR:번호"(보유 레지스터) / "IR:번호"(입력 레지스터) 이다.
+/// </summary>
+public sealed class AxisMotionSpec
+{
+    public string DriverId { get; set; } = "";
+    /// <summary>원점 복귀 요청 (PC→PLC, 완료될 때까지 ON 유지)</summary>
+    public string HomeStartDo { get; set; } = "";
+    /// <summary>원점 완료 (PLC→PC)</summary>
+    public string HomeDoneDi { get; set; } = "";
+    /// <summary>이동 시작 요청 (PC→PLC, PLC가 '이동 중'을 켤 때까지 ON 유지)</summary>
+    public string MoveStartDo { get; set; } = "";
+    /// <summary>이동 중 (PLC→PC)</summary>
+    public string BusyDi { get; set; } = "";
+    /// <summary>축 알람 (PLC→PC, 선택)</summary>
+    public string? AlarmDi { get; set; }
+    /// <summary>목표 위치 레지스터 (PC→PLC, 32비트)</summary>
+    public string TargetPosRegister { get; set; } = "";
+    /// <summary>현재 위치 레지스터 (PLC→PC, 32비트)</summary>
+    public string ActualPosRegister { get; set; } = "";
+    /// <summary>위치 1단위(mm·deg)당 PLC 값. 예: 0.001mm 단위면 1000</summary>
+    public double CountsPerUnit { get; set; } = 1000;
+    /// <summary>32비트 값의 워드 순서. LowHigh(하위 워드 먼저, MELSEC·LS 기본) | HighLow</summary>
+    public string WordOrder { get; set; } = "LowHigh";
+    public int HomeTimeoutMs { get; set; } = 60000;
 }
 
 public sealed class TeachingPositionSpec

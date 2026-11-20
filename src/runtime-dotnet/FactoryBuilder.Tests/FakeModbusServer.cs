@@ -9,6 +9,55 @@ public sealed class FakeModbusServer : IDisposable
     private readonly List<TcpClient> _clients = [];
     public bool[] DiscreteInputs { get; } = new bool[256];
     public bool[] Coils { get; } = new bool[256];
+    public ushort[] HoldingRegisters { get; } = new ushort[256];
+    public ushort[] InputRegisters { get; } = new ushort[256];
+    private readonly List<AxisEmu> _axes = [];
+
+    /// <summary>PLC 위치결정 축 흉내: 원점 시작 코일 → (지연) 원점 완료, 이동 시작 코일 ↑ → 이동 중 → (지연) 현재 위치 = 목표.</summary>
+    public sealed class AxisEmu
+    {
+        public int HomeStartCoil, HomeDoneDi, MoveStartCoil, BusyDi, TargetHr, ActualIr;
+        public int DelayMs = 80;
+        public bool HomingWorks = true;
+        internal bool LastMove;
+        internal DateTime? HomeAt, MoveAt;
+    }
+
+    public void EmulateAxis(AxisEmu axis)
+    {
+        lock (_axes) _axes.Add(axis);
+        if (_axes.Count == 1) _ = Task.Run(AxisLoop);
+    }
+
+    private async Task AxisLoop()
+    {
+        while (!_cts.IsCancellationRequested)
+        {
+            lock (_axes)
+            {
+                foreach (var a in _axes)
+                {
+                    var now = DateTime.UtcNow;
+                    if (Coils[a.HomeStartCoil] && !DiscreteInputs[a.HomeDoneDi] && a.HomingWorks)
+                    {
+                        a.HomeAt ??= now.AddMilliseconds(a.DelayMs);
+                        if (now >= a.HomeAt) { DiscreteInputs[a.HomeDoneDi] = true; InputRegisters[a.ActualIr] = 0; InputRegisters[a.ActualIr + 1] = 0; a.HomeAt = null; }
+                    }
+                    var move = Coils[a.MoveStartCoil];
+                    if (move && !a.LastMove) { DiscreteInputs[a.BusyDi] = true; a.MoveAt = now.AddMilliseconds(a.DelayMs); }
+                    a.LastMove = move;
+                    if (a.MoveAt is { } t && now >= t)
+                    {
+                        InputRegisters[a.ActualIr] = HoldingRegisters[a.TargetHr];
+                        InputRegisters[a.ActualIr + 1] = HoldingRegisters[a.TargetHr + 1];
+                        DiscreteInputs[a.BusyDi] = false;
+                        a.MoveAt = null;
+                    }
+                }
+            }
+            try { await Task.Delay(5, _cts.Token); } catch { return; }
+        }
+    }
     public int Port { get; }
 
     public FakeModbusServer()
@@ -52,6 +101,18 @@ public sealed class FakeModbusServer : IDisposable
                     resp = new byte[2 + bc];
                     resp[0] = fc; resp[1] = (byte)bc;
                     for (var i = 0; i < qty; i++) if (src[start + i]) resp[2 + i / 8] |= (byte)(1 << (i % 8));
+                }
+                else if (fc is 0x03 or 0x04)
+                {
+                    var src = fc == 0x03 ? HoldingRegisters : InputRegisters;
+                    resp = new byte[2 + qty * 2];
+                    resp[0] = fc; resp[1] = (byte)(qty * 2);
+                    for (var i = 0; i < qty; i++) { resp[2 + i * 2] = (byte)(src[start + i] >> 8); resp[3 + i * 2] = (byte)src[start + i]; }
+                }
+                else if (fc == 0x10)
+                {
+                    for (var i = 0; i < qty; i++) HoldingRegisters[start + i] = (ushort)((pdu[6 + i * 2] << 8) | pdu[7 + i * 2]);
+                    resp = new byte[] { fc, pdu[1], pdu[2], pdu[3], pdu[4] };
                 }
                 else if (fc == 0x0F)
                 {

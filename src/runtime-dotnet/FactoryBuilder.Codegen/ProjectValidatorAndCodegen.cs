@@ -230,10 +230,42 @@ public static class ProjectValidatorAndCodegen
             }
         }
 
-        if (project.Axes.Count > 0)
+        var ioById = project.IoPoints.ToDictionary(p => p.Id, StringComparer.OrdinalIgnoreCase);
+        foreach (var ax in project.Axes)
         {
-            issues.Add(new("Warning", "VAL_REAL_AXIS_HOMING", "axes",
-                "실장비 모드에서는 가짜 원점을 잡지 않습니다. 모션 드라이버가 축의 원점 완료를 알려 줘야 [원점 초기화]·축 이동이 됩니다."));
+            var path = $"axes.{ax.Id}.motion";
+            var m = ax.Motion;
+            if (m is null)
+            {
+                issues.Add(new("Warning", "VAL_REAL_AXIS_NO_MOTION", $"axes.{ax.Id}",
+                    $"실장비 모드인데 축 '{ax.Id}'에 위치결정 연결(motion)이 없습니다. 원점 복귀·이동 명령을 PLC로 보낼 수 없어 [원점 초기화]가 거부됩니다."));
+                continue;
+            }
+            if (!drivers.TryGetValue(m.DriverId ?? "", out var md) || !RealIoProtocols.Contains(md.Protocol) || !md.Enabled || md.UseLoopbackSimulation)
+            {
+                issues.Add(new("Error", "VAL_REAL_AXIS_DRIVER", path, $"축 '{ax.Id}'의 위치결정 드라이버 '{m.DriverId}'가 없거나, 켜진 실장비 Modbus TCP 드라이버가 아닙니다."));
+            }
+            void Sig(string? id, string dir, string label, bool required)
+            {
+                if (string.IsNullOrWhiteSpace(id))
+                {
+                    if (required) issues.Add(new("Error", "VAL_REAL_AXIS_SIGNAL", path, $"축 '{ax.Id}': '{label}' 신호를 지정하세요."));
+                    return;
+                }
+                if (!ioById.TryGetValue(id, out var io) || io.Direction != dir)
+                    issues.Add(new("Error", "VAL_REAL_AXIS_SIGNAL", path, $"축 '{ax.Id}': '{label}' 신호 '{id}'가 {dir} I/O에 없습니다."));
+            }
+            Sig(m.HomeStartDo, "DO", "원점 시작", true);
+            Sig(m.HomeDoneDi, "DI", "원점 완료", true);
+            Sig(m.MoveStartDo, "DO", "이동 시작", true);
+            Sig(m.BusyDi, "DI", "이동 중", true);
+            Sig(m.AlarmDi, "DI", "축 알람", false);
+            if (!System.Text.RegularExpressions.Regex.IsMatch((m.TargetPosRegister ?? "").Trim(), @"^HR:\d{1,5}$", System.Text.RegularExpressions.RegexOptions.IgnoreCase))
+                issues.Add(new("Error", "VAL_REAL_AXIS_REGISTER", path, $"축 '{ax.Id}': 목표 위치 레지스터 '{m.TargetPosRegister}'는 HR:번호(보유 레지스터)여야 합니다."));
+            if (!System.Text.RegularExpressions.Regex.IsMatch((m.ActualPosRegister ?? "").Trim(), @"^(HR|IR):\d{1,5}$", System.Text.RegularExpressions.RegexOptions.IgnoreCase))
+                issues.Add(new("Error", "VAL_REAL_AXIS_REGISTER", path, $"축 '{ax.Id}': 현재 위치 레지스터 '{m.ActualPosRegister}'는 HR:번호 또는 IR:번호여야 합니다."));
+            if (m.CountsPerUnit <= 0)
+                issues.Add(new("Error", "VAL_REAL_AXIS_SCALE", path, $"축 '{ax.Id}': 단위당 값(countsPerUnit)은 0보다 커야 합니다."));
         }
         foreach (var drv in project.FieldDrivers.Where(d => d.Enabled && d.UseLoopbackSimulation))
         {
