@@ -1614,3 +1614,4 @@ body.view-basic [data-level="expert"] { display: none !important; }
 .pm-hint { font-size: 11.5px; color: var(--text-muted); line-height: 1.5; margin-bottom: 8px; }
 .pm-advanced { margin-top: 6px; }
 .pm-advanced summary { font-size: 11.5px; color: #94a3b8; cursor: pointer; }
+.sim-chip { color: #c4b5fd; border-color: #6d28d9; background: rgba(109, 40, 217, 0.15); }

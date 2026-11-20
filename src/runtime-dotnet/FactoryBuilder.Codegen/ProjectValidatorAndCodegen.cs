@@ -84,7 +84,19 @@ public static class ProjectValidatorAndCodegen
             {
                 issues.Add(new("Warning", "VAL_INTLK_ALARM", $"interlocks.{intlk.Id}", $"인터락 알람 코드 {intlk.AlarmCode}가 알람 테이블에 없습니다."));
             }
+            foreach (var bad in FindUnknownSymbols(intlk.GuardExpression, project))
+            {
+                issues.Add(new("Warning", "VAL_EXPR_SYMBOL", $"interlocks.{intlk.Id}", $"인터락 조건 '{intlk.GuardExpression}'의 '{bad}'를 찾을 수 없습니다. 이름 오타이면 조건이 항상 거짓이 됩니다."));
+            }
         }
+        if (!project.Interlocks.Any(i => i.EmergencyAbort))
+        {
+            issues.Add(new("Warning", "VAL_NO_ESTOP_INTERLOCK", "interlocks",
+                "비상정지 감시 인터락(EmergencyAbort)이 없습니다. EMO·안전문 입력을 감시하는 규칙이 없으면 비상정지 해제 시 원인을 확인할 수 없습니다."));
+        }
+
+        var axesById = project.Axes.ToDictionary(a => a.Id, StringComparer.OrdinalIgnoreCase);
+        var deviceKinds = project.Devices.ToDictionary(d => d.Id, d => d.Kind, StringComparer.OrdinalIgnoreCase);
 
         var unitIds = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
         foreach (var unit in project.Units)
@@ -103,13 +115,37 @@ public static class ProjectValidatorAndCodegen
             var reachable = new HashSet<string>(StringComparer.OrdinalIgnoreCase) { unit.InitialStateId };
             foreach (var st in unit.States)
             {
-                if (st.Action.Command == "SetSignal" && !signalIds.Contains(st.Action.Target))
+                if (st.Action.Command == "SetSignal" && !signalIds.Contains(st.Action.Target ?? ""))
                 {
                     issues.Add(new("Error", "VAL_MISSING_SIGNAL", $"units.{unit.Id}.{st.Id}", $"존재하지 않는 핸드셰이크 신호 '{st.Action.Target}'를 참조합니다."));
                 }
 
+                // 스텝 동작 대상: 이름이 틀리면 실행 시점에야 거부되어 시퀀스가 멈춘다
+                var path = $"units.{unit.Id}.{st.Id}";
+                switch (st.Action.Command)
+                {
+                    case "MoveAxisNamed":
+                        if (!axesById.TryGetValue(st.Action.Target ?? "", out var ax))
+                            issues.Add(new("Error", "VAL_MISSING_AXIS", path, $"스텝 '{st.Id}': 축 '{st.Action.Target}'가 없습니다."));
+                        else if (!ax.Positions.Any(p => p.Id.Equals(st.Action.Argument, StringComparison.OrdinalIgnoreCase)))
+                            issues.Add(new("Error", "VAL_MISSING_POSITION", path, $"스텝 '{st.Id}': 축 '{ax.Id}'에 포지션 '{st.Action.Argument}'가 없습니다."));
+                        break;
+                    case "CylinderActuate":
+                        if (!deviceKinds.TryGetValue(st.Action.Target ?? "", out var ck) || !ck.Contains("Cylinder", StringComparison.OrdinalIgnoreCase))
+                            issues.Add(new("Error", "VAL_MISSING_DEVICE", path, $"스텝 '{st.Id}': 실린더 '{st.Action.Target}'가 없습니다."));
+                        break;
+                    case "VacuumActuate":
+                        if (!deviceKinds.TryGetValue(st.Action.Target ?? "", out var vk) || !vk.Contains("Vacuum", StringComparison.OrdinalIgnoreCase))
+                            issues.Add(new("Error", "VAL_MISSING_DEVICE", path, $"스텝 '{st.Id}': 진공 패드 '{st.Action.Target}'가 없습니다."));
+                        break;
+                }
+
                 foreach (var tr in st.Transitions)
                 {
+                    foreach (var bad in FindUnknownSymbols(tr.Condition, project))
+                    {
+                        issues.Add(new("Warning", "VAL_EXPR_SYMBOL", path, $"스텝 '{st.Id}' → '{tr.ToStateId}' 조건의 '{bad}'를 찾을 수 없습니다. 이름 오타이면 조건이 항상 거짓이 되어 여기서 멈춥니다."));
+                    }
                     if (!stateSet.Contains(tr.ToStateId))
                     {
                         issues.Add(new("Error", "VAL_BAD_TRANSITION", $"units.{unit.Id}.{st.Id}", $"전이 대상 상태 '{tr.ToStateId}'가 존재하지 않습니다."));
@@ -131,6 +167,89 @@ public static class ProjectValidatorAndCodegen
         }
 
         return issues;
+    }
+
+    /// <summary>
+    /// 조건식에서 프로젝트에 없는 이름을 찾는다. 문법은
+    /// FactoryBuilder.Core/Safety/InterlockAndExpressionEngine.cs EquipmentExpressionEvaluator 와 같다.
+    /// (평가기는 모르는 이름을 조용히 false/0 으로 처리하므로 저장 단계에서 알려 준다.)
+    /// </summary>
+    public static IReadOnlyList<string> FindUnknownSymbols(string? expression, EquipmentProject project)
+    {
+        var unknown = new List<string>();
+        if (string.IsNullOrWhiteSpace(expression)) return unknown;
+
+        var io = project.IoPoints.Select(x => x.Id).ToHashSet(StringComparer.OrdinalIgnoreCase);
+        var signals = project.HandshakeSignals.Select(x => x.Id).ToHashSet(StringComparer.OrdinalIgnoreCase);
+        var axes = project.Axes.ToDictionary(a => a.Id, StringComparer.OrdinalIgnoreCase);
+        var devices = project.Devices.Select(d => d.Id).ToHashSet(StringComparer.OrdinalIgnoreCase);
+        var recipeKeys = project.Recipes.SelectMany(r => r.Parameters.Keys).ToHashSet(StringComparer.OrdinalIgnoreCase);
+        string[] keywords = ["true", "false", "StepDwellCompleted", "CustomHookCompleted"];
+        string[] ops = ["<=", ">=", "==", "!=", "<", ">"];
+
+        void CheckValueToken(string token)
+        {
+            token = token.Trim();
+            if (token.Length == 0 || double.TryParse(token, System.Globalization.NumberStyles.Float, System.Globalization.CultureInfo.InvariantCulture, out _)) return;
+            if (token.EndsWith(".ActualPos", StringComparison.OrdinalIgnoreCase))
+            {
+                var axId = token[..^10].Trim();
+                if (!axes.ContainsKey(axId)) unknown.Add(axId);
+                return;
+            }
+            if (token.StartsWith("Recipe.", StringComparison.OrdinalIgnoreCase))
+            {
+                // 목표 수량처럼 레시피에 없어도 기본값이 쓰이는 키가 있어 레시피 키는 경고하지 않는다
+                if (recipeKeys.Count > 0 && !recipeKeys.Contains(token[7..].Trim())) unknown.Add(token);
+                return;
+            }
+            var sym = token.StartsWith("Signal.", StringComparison.OrdinalIgnoreCase) ? token[7..].Trim() : token;
+            if (!signals.Contains(sym) && !io.Contains(sym)) unknown.Add(token);
+        }
+
+        void CheckAtom(string atom)
+        {
+            atom = atom.Trim();
+            while (atom.StartsWith('!')) atom = atom[1..].Trim();
+            if (atom.Length == 0 || keywords.Any(k => k.Equals(atom, StringComparison.OrdinalIgnoreCase))) return;
+
+            var inPos = atom.IndexOf(".InPos(", StringComparison.OrdinalIgnoreCase);
+            if (inPos > 0 && atom.EndsWith(')'))
+            {
+                var axId = atom[..inPos].Trim();
+                var posId = atom[(inPos + 7)..^1].Trim();
+                if (!axes.TryGetValue(axId, out var ax)) unknown.Add(axId);
+                else if (!ax.Positions.Any(p => p.Id.Equals(posId, StringComparison.OrdinalIgnoreCase))) unknown.Add($"{axId}.{posId}");
+                return;
+            }
+            foreach (var suffix in new[] { ".IsFwd", ".IsBwd", ".IsVacuumOk" })
+            {
+                if (atom.EndsWith(suffix, StringComparison.OrdinalIgnoreCase))
+                {
+                    var devId = atom[..^suffix.Length].Trim();
+                    if (!devices.Contains(devId)) unknown.Add(devId);
+                    return;
+                }
+            }
+            foreach (var op in ops)
+            {
+                var idx = atom.IndexOf(op, StringComparison.Ordinal);
+                if (idx > 0)
+                {
+                    CheckValueToken(atom[..idx]);
+                    CheckValueToken(atom[(idx + op.Length)..]);
+                    return;
+                }
+            }
+            CheckValueToken(atom);
+        }
+
+        foreach (var orPart in expression.Split("||", StringSplitOptions.TrimEntries | StringSplitOptions.RemoveEmptyEntries))
+        foreach (var andPart in orPart.Split("&&", StringSplitOptions.TrimEntries | StringSplitOptions.RemoveEmptyEntries))
+        {
+            CheckAtom(andPart);
+        }
+        return unknown.Distinct(StringComparer.OrdinalIgnoreCase).ToList();
     }
 
     public static List<GeneratedSourceFile> GenerateCSharpFiles(EquipmentProject project)

@@ -25,7 +25,11 @@ public sealed class EquipmentRuntimeContext
     public IReadOnlyDictionary<string, VacuumPadDevice> Vacuums { get; }
     public InterlockEngine Interlocks { get; }
 
-    public EquipmentRuntimeContext(EquipmentProject project, IProcessImageBus bus)
+    /// <param name="initializeOutputs">
+    /// false면 출력(DO)을 프로젝트 기본값으로 다시 쓰지 않는다. 운전 중 설비에서 프로젝트를 다시 읽을 때
+    /// 밸브·솔레노이드가 예기치 않게 움직이지 않도록 핫리로드에서 사용한다.
+    /// </param>
+    public EquipmentRuntimeContext(EquipmentProject project, IProcessImageBus bus, bool initializeOutputs = true)
     {
         Project = project;
         Bus = bus;
@@ -53,23 +57,23 @@ public sealed class EquipmentRuntimeContext
             }
             else if (dev.Kind.Equals("VacuumPad", StringComparison.OrdinalIgnoreCase))
             {
-                vacs[dev.Id] = new VacuumPadDevice(dev, IoBySymbol, bus);
+                vacs[dev.Id] = new VacuumPadDevice(dev, IoBySymbol, bus, Interlocks.CheckCommandAllowed);
             }
         }
         Cylinders = cyls;
         Vacuums = vacs;
 
-        InitializeDefaultIo();
+        InitializeDefaultIo(initializeOutputs);
         ResetSignalsToDefault();
     }
 
-    public void InitializeDefaultIo()
+    public void InitializeDefaultIo(bool includeOutputs = true)
     {
         foreach (var io in Project.IoPoints)
         {
             var isHigh = io.DefaultSimValue >= 0.5;
             if (io.Direction == "DI") Bus.WriteDi(io.Channel, isHigh);
-            else if (io.Direction == "DO") Bus.WriteDo(io.Channel, isHigh);
+            else if (io.Direction == "DO" && includeOutputs) Bus.WriteDo(io.Channel, isHigh);
         }
     }
 

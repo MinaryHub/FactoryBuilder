@@ -440,15 +440,41 @@ public sealed class EquipmentController : IDisposable
         }
     }
 
+    /// <summary>
+    /// 프로젝트를 다시 읽어도(저장·열기·복원) 안전한 상태: 설비가 움직이지 않는 상태만 허용한다.
+    /// 운전·일시정지·전이 중에 시퀀스를 바꾸면 사이클 중간에서 멈추거나 출력이 바뀐다.
+    /// </summary>
+    public static readonly IReadOnlySet<PackMlState> ReloadAllowedStates = new HashSet<PackMlState>
+    {
+        PackMlState.Stopped, PackMlState.Idle, PackMlState.Complete, PackMlState.Aborted
+    };
+
+    public bool CanReloadProject(out string reason)
+    {
+        var state = PackMl.CurrentState;
+        if (ReloadAllowedStates.Contains(state))
+        {
+            reason = "";
+            return true;
+        }
+        reason = $"설비가 움직이는 중({state})에는 프로젝트를 저장·전환할 수 없습니다. [정지]를 누른 뒤 다시 시도하세요. 편집 내용은 화면에 그대로 남아 있습니다.";
+        return false;
+    }
+
     public void ReloadProject(EquipmentProject updatedProject)
     {
         lock (_sync)
         {
+            if (!CanReloadProject(out var reason))
+            {
+                throw new InvalidOperationException(reason);
+            }
             PackMl.TryApplyCommand(PackMlCommand.Stop, out _);
-            Context.Bus.ClearEStop();
+            // 비상정지 래치는 유지한다. 저장으로 비상정지가 풀리면 안 된다(해제는 원인 제거 후 Clear/Reset으로만).
             ScriptCompiler.ResetAndUnloadCache();
-            Context = new EquipmentRuntimeContext(updatedProject, Context.Bus);
-            Simulator = new VirtualPlantSimulator(Context);
+            // 출력(DO)은 현재 상태 그대로 둔다. 다시 읽는다고 밸브가 움직이면 안 된다.
+            Context = new EquipmentRuntimeContext(updatedProject, Context.Bus, initializeOutputs: false);
+            Simulator = new VirtualPlantSimulator(Context, initializeOutputs: false);
             Vision.SwitchEquipment(updatedProject.Equipment.Id);
             Analytics.EnsureBaselineSeedIfEmpty(updatedProject.Equipment.Id);
             WaferMap.ResetMap(updatedProject.Equipment.Id, updatedProject.Equipment.Domain);
@@ -736,8 +762,7 @@ public sealed class EquipmentController : IDisposable
                 }
                 else if (primaryCmd.Value == PackMlCommand.Reset && PackMl.CurrentState == PackMlState.Aborted)
                 {
-                    Context.Alarms.ClearAll();
-                    Context.Bus.ClearEStop();
+                    // Clearing 처리에서 안전 조건을 확인한 뒤에만 비상정지를 푼다
                     PackMl.TryApplyCommand(PackMlCommand.Clear, out _);
                     HandlePackMlTransientImmediate();
                 }
@@ -841,7 +866,8 @@ public sealed class EquipmentController : IDisposable
             TraceBuffer.CaptureCycle(Context, Simulator, PackMl.CurrentState.ToString(), dtMs);
 
             // Step L1 Real-Time Scan Jitter Histogram & Hardware Watchdog Petter (/dev/watchdog)
-            var (_, jitterExceeded, jitterMsg) = RtMonitor.StepScanAndKickWatchdog(Context.Project.Equipment.FastScanCycleMs);
+            // 이 함수는 시퀀스 주기(dtMs)마다 불린다 — 예전에는 고속 주기(2ms)와 비교해 늘 초과였고, 그 값을 가짜로 바꿔 보여 줬다
+            var (_, jitterExceeded, jitterMsg) = RtMonitor.StepScanAndKickWatchdog(dtMs);
             if (jitterExceeded && !string.IsNullOrWhiteSpace(jitterMsg))
             {
                 Context.Alarms.Raise(7001, "HAL.RTWatchdog", jitterMsg);
@@ -914,9 +940,11 @@ public sealed class EquipmentController : IDisposable
         switch (PackMl.CurrentState)
         {
             case PackMlState.Resetting:
-                if (!Simulator.Faults.EmoPressed && !Simulator.Faults.SafetyDoorOpen)
+                // 비상정지 원인(EMO·안전문 등)이 실제 입력에 남아 있으면 리셋하지 않고 비상정지 상태로 되돌린다.
+                if (!TryClearEStopSafely(out var resetBlockedBy))
                 {
-                    Context.Bus.ClearEStop();
+                    RefuseRecoveryWhileUnsafe("Reset", resetBlockedBy);
+                    break;
                 }
                 Context.Alarms.ClearAll();
                 Context.ResetSignalsToDefault();
@@ -965,14 +993,45 @@ public sealed class EquipmentController : IDisposable
                 break;
 
             case PackMlState.Clearing:
-                if (!Simulator.Faults.EmoPressed && !Simulator.Faults.SafetyDoorOpen)
+                if (!TryClearEStopSafely(out var clearBlockedBy))
                 {
-                    Context.Bus.ClearEStop();
+                    RefuseRecoveryWhileUnsafe("Clear", clearBlockedBy);
+                    break;
                 }
                 Context.Alarms.ClearAll();
                 PackMl.CompleteTransientState();
                 break;
         }
+    }
+
+    /// <summary>
+    /// 비상정지 래치는 프로젝트의 비상정지 인터락(EmergencyAbort=true) 조건이 모두 정상일 때만 푼다.
+    /// 조건은 실제 입력(DI_EmoOk, DI_SafetyDoorClosed 등)을 본다. 가상 설비에서는 시뮬레이터가 같은 입력을 쓴다.
+    /// 소프트웨어 래치는 하드웨어 안전 회로를 대신하지 않는다 — 감시·표시용이다.
+    /// </summary>
+    public bool TryClearEStopSafely(out string blockedBy)
+    {
+        var unsafeRules = Context.Project.Interlocks
+            .Where(r => r.EmergencyAbort && !EquipmentExpressionEvaluator.EvaluateBoolean(r.GuardExpression, Context))
+            .ToList();
+        if (unsafeRules.Count > 0)
+        {
+            blockedBy = string.Join(", ", unsafeRules.Select(r => $"{r.Name} ({r.GuardExpression})"));
+            return false;
+        }
+        blockedBy = "";
+        Context.Bus.ClearEStop();
+        return true;
+    }
+
+    private void RefuseRecoveryWhileUnsafe(string command, string blockedBy)
+    {
+        var rule = Context.Project.Interlocks.First(r => r.EmergencyAbort && !EquipmentExpressionEvaluator.EvaluateBoolean(r.GuardExpression, Context));
+        Context.Alarms.Raise(rule.AlarmCode, $"{command}Refused", $"비상정지 원인이 남아 있어 {command}을(를) 거부했습니다: {blockedBy}");
+        AuditStore.Append("RecoveryRefused", command, blockedBy);
+        LogEvent("Safety", $"{command} refused: {blockedBy}");
+        PackMl.TryApplyCommand(PackMlCommand.Abort, out _);
+        HandlePackMlTransientImmediate();
     }
 
     private void OnAlarmRaised(ActiveAlarmEntry alm)

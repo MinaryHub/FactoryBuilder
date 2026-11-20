@@ -662,8 +662,10 @@ var batteryProject = EquipmentProject.LoadFromFile(batteryPath);
         var lots = ctrl.Analytics.Historian.QueryRecentLots(project.Equipment.Id, 5);
         var csv = ctrl.Analytics.Historian.ExportSpcSamplesCsv(project.Equipment.Id, 100);
 
-        Assert(ctrl.Analytics.Historian.IsBangDbActive && spcRows >= 29 && lotRows == 1 && lots[0].CompletedQty == 5 && csv.Contains("ServoTorquePct", StringComparison.Ordinal),
-            $"Expected >=29 SPC rows & 1 Lot summary row in BangDB, got spc={spcRows}, lot={lotRows}.");
+        // 데모용 기준 샘플(24개)은 FB_SEED_DEMO_DATA=1 일 때만 들어가므로, 실제 생산 5개분만 기대한다
+        var seeded = Environment.GetEnvironmentVariable("FB_SEED_DEMO_DATA") == "1" ? 24 : 0;
+        Assert(ctrl.Analytics.Historian.IsBangDbActive && spcRows >= 5 + seeded && lotRows == 1 && lots[0].CompletedQty == 5 && csv.Contains("ServoTorquePct", StringComparison.Ordinal),
+            $"Expected >={5 + seeded} SPC rows & 1 Lot summary row in BangDB, got spc={spcRows}, lot={lotRows}.");
         Console.WriteLine($"[PASS] Test 34: End-to-End Lot BangDB Historian ({spcRows} SPC rows, {lotRows} Lot summary, Cpk={lots[0].VisionCpk:F2}) verified.");
         passed++;
     }
@@ -1537,7 +1539,94 @@ var batteryProject = EquipmentProject.LoadFromFile(batteryPath);
     }
 }
 
-Console.WriteLine($"\nALL {passed}/59 FACTORYBUILDER v1.9 VERIFICATION TESTS PASSED SUCCESSFULLY.");
+// Test 60: 운전 중 핫리로드 거부 · 정지 상태 핫리로드는 비상정지 래치와 출력을 유지
+{
+    using var bus = NativeRustProcessImageBus.CreatePreferred();
+    using var ctrl = new EquipmentController(project, bus);
+    ctrl.SendPackMlCommand(PackMlCommand.Reset);
+    ctrl.SendPackMlCommand(PackMlCommand.Start);
+    for (var i = 0; i < 20; i++) ctrl.StepCycle(10.0);
+    Assert(ctrl.PackMl.CurrentState == PackMlState.Execute, "Precondition: Execute.");
+    Assert(!ctrl.CanReloadProject(out var why) && why.Length > 0, "Reload must be refused while executing.");
+    var threw = false;
+    try { ctrl.ReloadProject(project); } catch (InvalidOperationException) { threw = true; }
+    Assert(threw && ctrl.PackMl.CurrentState == PackMlState.Execute, "ReloadProject must throw and leave Execute untouched.");
+
+    // 비상정지 → 저장해도 래치가 유지되어야 한다
+    ctrl.Simulator.Faults.EmoPressed = true;
+    ctrl.StepCycle(10.0);
+    Assert(ctrl.PackMl.CurrentState == PackMlState.Aborted && bus.IsEStopLatched, "Precondition: Aborted with E-Stop latched.");
+    var doBefore = bus.ReadDoMask();
+    ctrl.ReloadProject(project);
+    Assert(bus.IsEStopLatched, "Hot reload must NOT clear the E-Stop latch.");
+    Assert(bus.ReadDoMask() == doBefore, "Hot reload must NOT rewrite outputs.");
+    Console.WriteLine("[PASS] Test 60: Hot reload refused while running; reload keeps E-Stop latch and outputs.");
+    passed++;
+}
+
+// Test 61: 비상정지 원인이 남아 있으면 Clear/Reset 거부 → 원인 제거 후 정상 복구
+{
+    using var bus = NativeRustProcessImageBus.CreatePreferred();
+    using var ctrl = new EquipmentController(project, bus);
+    ctrl.SendPackMlCommand(PackMlCommand.Reset);
+    ctrl.SendPackMlCommand(PackMlCommand.Start);
+    for (var i = 0; i < 10; i++) ctrl.StepCycle(10.0);
+    ctrl.Simulator.Faults.EmoPressed = true;
+    ctrl.StepCycle(10.0);
+    Assert(ctrl.PackMl.CurrentState == PackMlState.Aborted, "Precondition: Aborted.");
+
+    ctrl.SendPackMlCommand(PackMlCommand.Clear);
+    Assert(ctrl.PackMl.CurrentState == PackMlState.Aborted && bus.IsEStopLatched,
+        "Clear must be refused (stay Aborted, latch kept) while EMO input is still not OK.");
+
+    ctrl.Simulator.Faults.EmoPressed = false;
+    ctrl.StepCycle(10.0);
+    ctrl.SendPackMlCommand(PackMlCommand.Clear);
+    Assert(ctrl.PackMl.CurrentState == PackMlState.Stopped && !bus.IsEStopLatched, "Clear must succeed once EMO input is OK.");
+    ctrl.SendPackMlCommand(PackMlCommand.Reset);
+    Assert(ctrl.PackMl.CurrentState == PackMlState.Idle, "Reset must reach Idle when safety inputs are healthy.");
+    Console.WriteLine("[PASS] Test 61: E-Stop recovery gated on real emergency interlock inputs.");
+    passed++;
+}
+
+// Test 62: 검증기 — 조건식 이름 오타·없는 축/포지션 감지, 기본 템플릿은 깨끗해야 한다
+{
+    foreach (var tpl in new[] { "semi-pick-and-place", "inline-conveyor-cell" })
+    {
+        var tp = EquipmentProject.LoadFromFile(Path.Combine(repoRoot, "templates", tpl, "project.json"));
+        var tIssues = ProjectValidatorAndCodegen.Validate(tp);
+        var bad = tIssues.Where(i => i.Code is "VAL_EXPR_SYMBOL" or "VAL_MISSING_AXIS" or "VAL_MISSING_POSITION" or "VAL_MISSING_DEVICE" or "VAL_NO_ESTOP_INTERLOCK").ToList();
+        Assert(bad.Count == 0, $"Template '{tpl}' must have no symbol issues: {string.Join(" | ", bad.Select(b => b.Message))}");
+    }
+
+    var broken = EquipmentProject.LoadFromFile(samplePath);
+    var st0 = broken.Units[0].States.First(s => s.Transitions.Count > 0);
+    st0.Transitions[0].Condition = "DI_StageClampFwdd == 1 && Axis_Z.InPos(Pos_Nowhere)";
+    var moveState = broken.Units.SelectMany(u => u.States).First(s => s.Action.Command == "MoveAxisNamed");
+    moveState.Action.Argument = "Pos_Typo";
+    var issues = ProjectValidatorAndCodegen.Validate(broken);
+    Assert(issues.Any(i => i.Code == "VAL_EXPR_SYMBOL" && i.Message.Contains("DI_StageClampFwdd")), "Unknown IO symbol must be reported.");
+    Assert(issues.Any(i => i.Code == "VAL_EXPR_SYMBOL" && i.Message.Contains("Pos_Nowhere")), "Unknown position in InPos must be reported.");
+    Assert(issues.Any(i => i.Code == "VAL_MISSING_POSITION" && i.Severity == "Error"), "Missing move position must be an error.");
+    Console.WriteLine("[PASS] Test 62: Validator catches expression symbol typos and missing move targets; templates clean.");
+    passed++;
+}
+
+// Test 63: 스텝 스크립트 위험 API 차단 · 템플릿 스크립트는 그대로 컴파일
+{
+    using var compiler = new RoslynScriptCompiler();
+    var evil = compiler.VerifyOnly("System.IO.File.WriteAllText(\"/tmp/x\", \"y\"); return ScriptResult.Ok();");
+    Assert(!evil.Succeeded && evil.Diagnostics.Any(d => d.Code == "FB_SCRIPT_FORBIDDEN"), "File IO in a step script must be rejected.");
+    var evil2 = compiler.VerifyOnly("var t = typeof(string).Assembly; return ScriptResult.Ok();");
+    Assert(!evil2.Succeeded, "Reflection in a step script must be rejected.");
+    var tplScript = project.Units.SelectMany(u => u.States).Select(s => s.Action.ScriptPreview).First(x => !string.IsNullOrWhiteSpace(x));
+    var okRep = compiler.VerifyOnly(tplScript!);
+    Assert(okRep.Succeeded, $"Template step script must still compile: {string.Join(" | ", okRep.Diagnostics.Select(d => d.Message))}");
+    Console.WriteLine("[PASS] Test 63: Step scripts reject file/reflection APIs; template script compiles.");
+    passed++;
+}
+
+Console.WriteLine($"\nALL {passed}/63 FACTORYBUILDER v1.9 VERIFICATION TESTS PASSED SUCCESSFULLY.");
 
 static string? FindRepoRoot(string startDir)
 {

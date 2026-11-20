@@ -118,6 +118,10 @@ public sealed class DoubleActingCylinderDevice
 
     public CommandResult ActuateBwd()
     {
+        // 후진도 인터락 대상이다 (예: 워크가 걸린 상태에서 클램프 후진 금지). 규칙이 없으면 그대로 허용된다.
+        var guard = _interlockGuard(Spec.Id, "ActuateBwd");
+        if (!guard.Accepted) return guard;
+
         _bus.WriteDo(_fwdDoCh, false);
         return _bus.WriteDo(_bwdDoCh, true)
             ? CommandResult.Ok($"{Spec.Id} 후진")
@@ -131,16 +135,19 @@ public sealed class VacuumPadDevice
     private readonly int _suctionDoCh;
     private readonly int _blowDoCh;
     private readonly int _vacDiCh;
+    private readonly Func<string, string, CommandResult> _interlockGuard;
 
     public DeviceSpec Spec { get; }
 
     public VacuumPadDevice(
         DeviceSpec spec,
         IReadOnlyDictionary<string, IoPointSpec> ioMap,
-        IProcessImageBus bus)
+        IProcessImageBus bus,
+        Func<string, string, CommandResult>? interlockGuard = null)
     {
         Spec = spec;
         _bus = bus;
+        _interlockGuard = interlockGuard ?? ((_, _) => CommandResult.Ok());
         _suctionDoCh = ioMap[spec.Bindings["suctionDo"]].Channel;
         _blowDoCh = ioMap[spec.Bindings["blowDo"]].Channel;
         _vacDiCh = ioMap[spec.Bindings["vacSensorDi"]].Channel;
@@ -158,6 +165,10 @@ public sealed class VacuumPadDevice
 
     public CommandResult ReleaseWithBlow()
     {
+        // 흡착 해제(파기)는 자재 낙하로 이어질 수 있어 인터락 대상이다. 규칙이 없으면 그대로 허용된다.
+        var guard = _interlockGuard(Spec.Id, "Release");
+        if (!guard.Accepted) return guard;
+
         _bus.WriteDo(_suctionDoCh, false);
         _bus.WriteDo(_blowDoCh, true);
         return CommandResult.Ok($"{Spec.Id} 흡착 해제 (파기)");

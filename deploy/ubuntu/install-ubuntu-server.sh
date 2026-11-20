@@ -87,6 +87,24 @@ cp -rf "${BUNDLE_ROOT}/deploy/ubuntu/"* "${INSTALL_DIR}/deploy/ubuntu/"
 chown -R "${SERVICE_USER}:${SERVICE_USER}" "${INSTALL_DIR}"
 
 echo "=== [4/6] Registering systemd Service (factorybuilder.service) ==="
+# 엔지니어·관리자 PIN: 처음 설치할 때만 무작위로 만들고, 이미 있으면 그대로 둔다
+ENV_DIR="/etc/factorybuilder"
+ENV_FILE="${ENV_DIR}/factorybuilder.env"
+NEW_PINS="0"
+if [[ ! -f "${ENV_FILE}" ]]; then
+  mkdir -p "${ENV_DIR}"
+  ENG_PIN="$(tr -dc '0-9' </dev/urandom | head -c 6)"
+  ADM_PIN="$(tr -dc '0-9' </dev/urandom | head -c 8)"
+  umask 077
+  cat >"${ENV_FILE}" <<ENVEOF
+# FactoryBuilder 보안 설정 (root 전용). 변경 후: sudo systemctl restart factorybuilder
+FB_PIN_ENGINEER=${ENG_PIN}
+FB_PIN_ADMIN=${ADM_PIN}
+ENVEOF
+  chmod 600 "${ENV_FILE}"
+  NEW_PINS="1"
+fi
+
 sed -e "s|FB_HOST=0.0.0.0|FB_HOST=${BIND_HOST}|g" \
     -e "s|FB_PORT=5180|FB_PORT=${PORT}|g" \
     -e "s|FB_LAYOUT3D=off|FB_LAYOUT3D=${LAYOUT3D}|g" \
@@ -98,7 +116,6 @@ systemctl enable --now factorybuilder.service
 echo "=== [5/6] Configuring UFW Firewall Rules (if active) ==="
 if command -v ufw >/dev/null 2>&1 && ufw status | grep -q "Status: active"; then
   ufw allow "${PORT}/tcp" comment "FactoryBuilder Studio & Touch HMI" || true
-  ufw allow 18080/tcp comment "BangDB Historian Web Console" || true
 fi
 
 if [[ "${WITH_KIOSK}" == "1" ]]; then
@@ -110,6 +127,11 @@ else
 fi
 
 SERVER_IP="$(hostname -I 2>/dev/null | awk '{print $1}')"
+if [[ "${NEW_PINS}" == "1" ]]; then
+  echo ""
+  echo " [보안] 엔지니어 PIN: ${ENG_PIN}   관리자 PIN: ${ADM_PIN}"
+  echo "        이 화면에서 한 번만 보여 줍니다. 보관 위치: ${ENV_FILE} (root 전용)"
+fi
 echo ""
 echo "=============================================================================="
 echo " FactoryBuilder Ubuntu Server Daemon Installed & Running!"

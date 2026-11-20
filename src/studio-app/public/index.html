@@ -4,7 +4,7 @@
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <title>FactoryBuilder Studio</title>
-  <link rel="stylesheet" href="/styles.css?v=7" />
+  <link rel="stylesheet" href="/styles.css?v=8" />
 </head>
 <body>
   <header class="topbar">
@@ -50,6 +50,7 @@
       <span class="term-q" data-term="PackML" title="운전 상태란?">?</span>
       <span class="packml-pill state-stopped" id="packMlBadge" title="설비 운전 상태 (PackML 표준 상태)">연결 대기</span>
       <span class="run-chip" title="비상정지 회로 상태">비상정지 <strong class="badge-ok" id="estopBadge">정상</strong></span>
+      <span class="run-chip sim-chip" id="simChip" title="가상 설비가 센서·축 응답을 만들어 내는 중입니다. 화면의 센서 값·응답시간·품질 데이터는 실제 장비 측정값이 아닙니다.">🧪 가상 설비</span>
       <span class="run-chip" title="이번 생산(LOT)에서 만든 수량 / 목표 수량">생산 <strong class="mono" id="lotCountVal">0 / 0개</strong></span>
     </div>
     <select id="recipeSelect" class="recipe-select" title="생산 조건(레시피): 제품별 속도·대기시간·허용오차 묶음"></select>
@@ -1298,7 +1299,7 @@
 
   <script src="/packml-guard.js?v=2"></script>
   <script src="/glossary.js?v=1"></script>
-  <script src="/app.js?v=8"></script>
+  <script src="/app.js?v=9"></script>
   <script src="/resizer.js?v=2"></script>
   <script src="/tooltip.js?v=6"></script>
 </body>

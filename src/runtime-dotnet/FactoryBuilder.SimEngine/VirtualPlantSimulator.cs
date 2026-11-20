@@ -24,20 +24,21 @@ public sealed class VirtualPlantSimulator
 
     public SimFaultState Faults { get; } = new();
 
-    public VirtualPlantSimulator(EquipmentRuntimeContext ctx)
+    /// <param name="initializeOutputs">false면 출력(DO)은 건드리지 않는다 (핫리로드용).</param>
+    public VirtualPlantSimulator(EquipmentRuntimeContext ctx, bool initializeOutputs = true)
     {
         _ctx = ctx;
-        ResetPlantState();
+        ResetPlantState(initializeOutputs);
     }
 
-    public void ResetPlantState()
+    public void ResetPlantState(bool initializeOutputs = true)
     {
         foreach (var dev in _ctx.Project.Devices)
         {
             if (dev.Kind == "DoubleActingCylinder") _cylStroke[dev.Id] = 0.0;
             else if (dev.Kind == "VacuumPad") _vacLevel[dev.Id] = 0.0;
         }
-        _ctx.InitializeDefaultIo();
+        _ctx.InitializeDefaultIo(initializeOutputs);
     }
 
     /// <summary>

@@ -111,6 +111,12 @@ public sealed class RoslynScriptCompiler : IDisposable
         var sw = Stopwatch.StartNew();
         using var peStream = new MemoryStream();
         var compilation = CreateCompilation(scriptBody);
+        var forbidden = FindForbiddenApiUsage(compilation);
+        if (forbidden.Count > 0)
+        {
+            sw.Stop();
+            return new ScriptCompileReport(false, Math.Round(sw.Elapsed.TotalMilliseconds, 2), forbidden);
+        }
         var emitResult = compilation.Emit(peStream);
         sw.Stop();
 
@@ -136,6 +142,12 @@ public sealed class RoslynScriptCompiler : IDisposable
             var sw = Stopwatch.StartNew();
             using var peStream = new MemoryStream();
             var compilation = CreateCompilation(scriptBody);
+            var forbidden = FindForbiddenApiUsage(compilation);
+            if (forbidden.Count > 0)
+            {
+                sw.Stop();
+                return (null, new ScriptCompileReport(false, Math.Round(sw.Elapsed.TotalMilliseconds, 2), forbidden));
+            }
             var emitResult = compilation.Emit(peStream);
             sw.Stop();
 
@@ -207,6 +219,68 @@ public sealed class RoslynScriptCompiler : IDisposable
             options: new CSharpCompilationOptions(
                 OutputKind.DynamicallyLinkedLibrary,
                 optimizationLevel: OptimizationLevel.Release));
+    }
+
+    // 스텝 스크립트는 설비 제어 프로세스 안에서 그대로 실행된다(.NET에는 프로세스 내 격리 수단이 없다).
+    // 그래서 설비 제어에 필요 없는 위험 API(파일·네트워크·프로세스·리플렉션·네이티브 호출·스레드)는 컴파일 단계에서 막는다.
+    // 완전한 샌드박스는 아니며, 스크립트 무한 루프는 막지 못한다 — 엔지니어 권한으로만 저장할 수 있다.
+    private static readonly string[] ForbiddenNamespacePrefixes =
+    [
+        "System.IO", "System.Net", "System.Diagnostics", "System.Reflection", "System.Runtime",
+        "System.Threading", "System.Security", "System.Web", "Microsoft", "System.Resources", "System.Data"
+    ];
+    private static readonly HashSet<string> ForbiddenTypes = new(StringComparer.Ordinal)
+    {
+        "System.Environment", "System.AppDomain", "System.Activator", "System.GC", "System.Type", "System.Console"
+    };
+
+    private static List<ScriptDiagnosticItem> FindForbiddenApiUsage(CSharpCompilation compilation)
+    {
+        var found = new List<ScriptDiagnosticItem>();
+        var tree = compilation.SyntaxTrees[0];
+        var model = compilation.GetSemanticModel(tree);
+        var root = tree.GetRoot();
+        var userBody = root.DescendantNodes().OfType<Microsoft.CodeAnalysis.CSharp.Syntax.MethodDeclarationSyntax>()
+            .FirstOrDefault(m => m.Identifier.Text == "Execute")?.Body;
+        if (userBody is null) return found;
+
+        void Add(SyntaxNode node, string what)
+        {
+            var span = node.GetLocation().GetMappedLineSpan();
+            if (found.Any(f => f.Message.Contains(what, StringComparison.Ordinal))) return;
+            found.Add(new ScriptDiagnosticItem("Error", "FB_SCRIPT_FORBIDDEN",
+                span.StartLinePosition.Line + 1, span.StartLinePosition.Character + 1,
+                $"스텝 스크립트에서는 '{what}'를 사용할 수 없습니다 (파일·네트워크·프로세스·리플렉션 등 설비 제어에 필요 없는 API는 안전을 위해 막혀 있습니다)."));
+        }
+
+        foreach (var node in userBody.DescendantNodesAndSelf())
+        {
+            if (node is Microsoft.CodeAnalysis.CSharp.Syntax.UnsafeStatementSyntax or Microsoft.CodeAnalysis.CSharp.Syntax.FixedStatementSyntax)
+            {
+                Add(node, "unsafe");
+                continue;
+            }
+            if (node is not (Microsoft.CodeAnalysis.CSharp.Syntax.SimpleNameSyntax or Microsoft.CodeAnalysis.CSharp.Syntax.ObjectCreationExpressionSyntax)) continue;
+
+            var symbol = model.GetSymbolInfo(node).Symbol ?? model.GetTypeInfo(node).Type;
+            if (symbol is null) continue;
+            var type = symbol as ITypeSymbol ?? symbol.ContainingType;
+            var ns = (type?.ContainingNamespace ?? symbol.ContainingNamespace)?.ToDisplayString() ?? "";
+            var typeName = type?.ToDisplayString() ?? "";
+            if (ForbiddenTypes.Contains(typeName))
+            {
+                Add(node, typeName);
+            }
+            else if (ForbiddenNamespacePrefixes.Any(p => ns == p || ns.StartsWith(p + ".", StringComparison.Ordinal)))
+            {
+                Add(node, string.IsNullOrEmpty(typeName) ? ns : typeName);
+            }
+            else if (symbol is IMethodSymbol { Name: "GetType" } )
+            {
+                Add(node, "GetType()");
+            }
+        }
+        return found;
     }
 
     private static List<ScriptDiagnosticItem> ExtractDiagnostics(IEnumerable<Diagnostic> diagnostics)

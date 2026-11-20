@@ -7,8 +7,9 @@ services:
     restart: unless-stopped
     ports:
       - "5180:5180"
-      - "18080:18080"
-      - "7432:7432"
+      # BangDB 콘솔(18080)·와이어(7432)는 인증이 없으므로 호스트 안에서만 연다
+      - "127.0.0.1:18080:18080"
+      - "127.0.0.1:7432:7432"
     environment:
       FB_HOST: "0.0.0.0"
       FB_PORT: "5180"
@@ -16,6 +17,10 @@ services:
       # 3D 레이아웃 모듈: on | off | remote:<url>
       # 현장 기본값 off — 대상 장비에서 scripts/jitter-bench 수락 기준 통과 후 on (docs/PHASE_B_SINGLE_HOST_DESIGN.md 9절)
       FB_LAYOUT3D: "off"
+      # 컨테이너에서는 브라우저 접속이 모두 "다른 PC"로 보여 로그인 없이는 운전자(Operator) 권한이다.
+      # 엔지니어로 설계·티칭하려면 .env 파일에 PIN을 정할 것 (기본 PIN으로는 원격 로그인 불가).
+      FB_PIN_ENGINEER: "${FB_PIN_ENGINEER:-}"
+      FB_PIN_ADMIN: "${FB_PIN_ADMIN:-}"
     cap_add:
       - NET_RAW
       - SYS_NICE

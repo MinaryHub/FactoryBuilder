@@ -323,6 +323,22 @@
 
   // 2단 내비게이션: 모드 선택 시 해당 모드의 세부 탭만 보이고, 모드별 마지막 탭을 기억한다
   const lastTabByMode = {};
+  // 서버가 보는 실제 권한과 화면의 권한 선택을 맞춘다. 다른 PC에서 로그인 없이 접속하면 운전자(Operator)다.
+  async function syncEffectiveRole() {
+    try {
+      const who = await (await fetch('/api/auth/whoami')).json();
+      if (studioToken) return;
+      const sel = document.getElementById('studioRoleSelect');
+      if (who.role === 'Operator') {
+        studioRole = 'Operator';
+        if (sel) sel.value = 'Operator';
+        showToast(who.local
+          ? '이 서버는 이 PC에서도 로그인을 요구하도록 설정되어 있습니다. 설정을 바꾸려면 권한을 Engineer로 바꾸고 PIN을 입력하세요.'
+          : '다른 PC에서 접속해 운전자(Operator) 권한입니다. 설계·티칭을 바꾸려면 위 권한을 Engineer로 바꾸고 PIN을 입력하세요.', 'warn');
+      }
+    } catch { /* 서버 연결 전이면 무시 */ }
+  }
+
   function storageGet(k) { try { return localStorage.getItem(k); } catch { return null; } }
   function storageSet(k, v) { try { localStorage.setItem(k, v); } catch { /* 저장 불가 환경 무시 */ } }
 
@@ -526,6 +542,7 @@
     document.getElementById('runFatSuiteBtn').addEventListener('click', runFatQualificationSuite);
 
     // RBAC Role Switcher in Studio
+    syncEffectiveRole();
     document.getElementById('studioRoleSelect')?.addEventListener('change', async e => {
       const target = e.target.value;
       if (target === 'Operator') {
@@ -4196,7 +4213,7 @@
     const base = window.PackMlGuard.hint(telemetry.packMlState, { estopLatched: telemetry.estopLatched, alarm });
     // 편집 내용은 저장(핫리로드)해야 운전에 반영된다 — 모르면 "고쳤는데 그대로"에서 막힌다
     el.textContent = isDirty && !alarm && !telemetry.estopLatched
-      ? `${base}  ·  ✏ 고친 내용은 [💾 저장]을 눌러야 운전에 반영됩니다.`
+      ? `${base}  ·  ✏ 고친 내용은 ${['Stopped', 'Idle', 'Complete', 'Aborted'].includes(telemetry.packMlState) ? '[💾 저장]을 누르면' : '[정지] 후 [💾 저장]하면'} 반영됩니다.`
       : base;
     const tone = alarm || telemetry.estopLatched ? 'err' : window.PackMlGuard.stateTone(telemetry.packMlState);
     document.getElementById('runHint').dataset.tone = tone;
@@ -4244,6 +4261,8 @@
     const hal = telemetry.halBackend || '';
     document.getElementById('halBackendBadge').textContent = /rust|native/i.test(hal) ? '고속(네이티브)' : '표준';
     document.getElementById('halChip').title = `I/O 처리 엔진: ${hal}`;
+    const simChip = document.getElementById('simChip');
+    if (simChip) simChip.classList.toggle('hidden', telemetry.simulationEnabled === false);
     const targetLot = telemetry.recipeParams?.TargetLotQuantity || 0;
     document.getElementById('lotCountVal').textContent = targetLot > 0
       ? `${telemetry.productionCount} / ${targetLot}개`

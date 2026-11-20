@@ -243,6 +243,9 @@ public sealed class FdcAnalyticsService
 
     public void EnsureBaselineSeedIfEmpty(string equipmentId)
     {
+        // 임의로 만든 기준 샘플을 실제 품질 DB에 넣으면 Cpk·관리한계가 가짜 값으로 계산된다.
+        // 데모 화면용으로만 FB_SEED_DEMO_DATA=1 일 때 넣는다 (현장 설비에서는 켜지 말 것).
+        if (Environment.GetEnvironmentVariable("FB_SEED_DEMO_DATA") != "1") return;
         var existing = _db.QueryRecentSpcSamples(equipmentId, 5);
         if (existing.Count > 0) return;
 

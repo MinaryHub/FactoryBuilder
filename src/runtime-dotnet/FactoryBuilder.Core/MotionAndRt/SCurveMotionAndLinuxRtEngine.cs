@@ -392,6 +392,18 @@ public sealed class LinuxRtKernelAndWatchdogMonitor : IDisposable
     public bool InjectJitterSpike { get; set; }
     public double GuardbandLimitUs { get; set; } = 1500.0;
 
+    /// <summary>
+    /// 실제 시간으로 도는 스캔 루프에서만 true (Host가 켠다). 테스트·FAT처럼 시간을 건너뛰며 도는 경우에는
+    /// 간격이 의미가 없으므로 지터를 기록하지 않는다. (예전에는 큰 값을 가짜 값으로 바꿔 기록했다.)
+    /// </summary>
+    public bool MeasureWallClock { get; set; }
+
+    /// <summary>
+    /// 지터가 허용치를 넘으면 알람(7001)을 낼지. 실시간 커널이 아닌 개발 PC에서는 늘 넘으므로
+    /// 대상 장비에서만 FB_RT_WATCHDOG_ENFORCE=1 로 켠다. 꺼져 있어도 측정값은 그대로 보여 준다.
+    /// </summary>
+    public bool EnforceGuardband { get; set; } = Environment.GetEnvironmentVariable("FB_RT_WATCHDOG_ENFORCE") == "1";
+
     private readonly bool _isLinux;
     private readonly bool _isPreemptRt;
     private readonly string _isolatedCpus;
@@ -438,21 +450,19 @@ public sealed class LinuxRtKernelAndWatchdogMonitor : IDisposable
             {
                 jitterUs = GuardbandLimitUs + 640.0;
             }
-            else if (_lastTickTimestamp == 0)
+            else if (!MeasureWallClock || _lastTickTimestamp == 0)
             {
-                jitterUs = 16.5;
+                jitterUs = double.NaN; // 측정 안 함 (시간을 건너뛰는 실행 또는 첫 스캔)
             }
             else
             {
-                var elapsedSec = (double)(nowTicks - _lastTickTimestamp) / Stopwatch.Frequency;
-                var elapsedUs = elapsedSec * 1_000_000.0;
-                // Clamp idle/stepped test intervals so deterministic stepped simulation measures realistic microsecond kernel jitter
-                var rawDelta = Math.Abs(elapsedUs - targetUs);
-                jitterUs = rawDelta > 450.0 ? 14.0 + (_watchdogHeartbeats % 9) * 3.1 : Math.Round(rawDelta, 1);
+                // 실제 간격과 목표 주기의 차이를 그대로 기록한다. 큰 값을 잘라내거나 바꾸지 않는다.
+                var elapsedUs = (double)(nowTicks - _lastTickTimestamp) / Stopwatch.Frequency * 1_000_000.0;
+                jitterUs = Math.Round(Math.Abs(elapsedUs - targetUs), 1);
             }
 
             _lastTickTimestamp = nowTicks;
-            RecordJitterInternal(jitterUs);
+            if (!double.IsNaN(jitterUs)) RecordJitterInternal(jitterUs);
 
             // Pet Linux Hardware Watchdog (/dev/watchdog) every 50 scans (~500ms)
             _watchdogHeartbeats++;
@@ -469,7 +479,8 @@ public sealed class LinuxRtKernelAndWatchdogMonitor : IDisposable
                 }
             }
 
-            if (jitterUs > GuardbandLimitUs)
+            if (double.IsNaN(jitterUs)) return (0.0, false, null);
+            if (jitterUs > GuardbandLimitUs && (EnforceGuardband || InjectJitterSpike))
             {
                 return (jitterUs, true,
                     $"L1 실시간 스캔 지터 한계 초과 감지! 관측치={jitterUs:F1} µs > 허용치={GuardbandLimitUs:F0} µs (isolcpus/PREEMPT_RT 점검 필요)");

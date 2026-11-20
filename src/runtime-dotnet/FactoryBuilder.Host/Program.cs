@@ -102,8 +102,21 @@ void EnsureBaselineSnapshot(EquipmentProject proj)
 }
 EnsureBaselineSnapshot(initialProject);
 
+// 로그인 토큰이 없는 요청의 권한: 이 PC(루프백)에서 온 요청만 엔지니어로 신뢰하고, 네트워크에서 온 요청은 운전자(Operator)로 본다.
+// 설비 PC 앞에서 Studio를 바로 쓰는 흐름은 그대로 두고, 같은 네트워크의 다른 PC가 로그인 없이 설정을 바꾸지 못하게 한다.
+// FB_TRUST_LOOPBACK=0 이면 이 PC에서도 로그인(PIN)이 필요하다. 리버스 프록시 뒤에서는 프록시가 루프백이므로 0으로 둘 것.
+var trustLoopback = Environment.GetEnvironmentVariable("FB_TRUST_LOOPBACK") != "0";
+bool IsLocalRequest(HttpRequest req) =>
+    req.HttpContext.Connection.RemoteIpAddress is { } ip && System.Net.IPAddress.IsLoopback(ip);
+
 UserRole ResolveCallerRole(HttpRequest req) =>
-    authManager.ResolveRole(req.Headers["X-FB-Token"].FirstOrDefault(), req.Headers["X-FB-Role"].FirstOrDefault());
+    authManager.ResolveRole(
+        req.Headers["X-FB-Token"].FirstOrDefault(),
+        req.Headers["X-FB-Role"].FirstOrDefault(),
+        trustLoopback && IsLocalRequest(req) ? UserRole.Engineer : UserRole.Operator);
+
+// PIN 무차별 대입 방지: 접속 주소별로 5회 연속 실패하면 1분간 로그인을 막는다
+var loginFailures = new System.Collections.Concurrent.ConcurrentDictionary<string, (int Count, DateTime LockedUntil)>();
 
 IResult? CheckRoleGuard(HttpRequest req, UserRole minimumRole, string operationName)
 {
@@ -120,6 +133,8 @@ IResult? CheckRoleGuard(HttpRequest req, UserRole minimumRole, string operationN
 using var loopCts = new CancellationTokenSource();
 // 실제 스캔 간격·실행 시간 계측 (가공 없음). /api/diagnostics/scan-timing 으로 조회
 var scanProbe = new ScanTimingProbe(targetPeriodMs: 10.0);
+// 실제 시간으로 도는 루프이므로 RT 진단 지터를 실측한다 (테스트·FAT 같은 단계 실행에서는 측정하지 않음)
+controller.RtMonitor.MeasureWallClock = true;
 var runtimeLoop = Task.Run(async () =>
 {
     using var timer = new PeriodicTimer(TimeSpan.FromMilliseconds(10));
@@ -132,8 +147,9 @@ var runtimeLoop = Task.Run(async () =>
 }, loopCts.Token);
 
 app.MapGet("/api/diagnostics/scan-timing", () => Results.Json(scanProbe.GetReport(), EquipmentProject.JsonOptions));
-app.MapPost("/api/diagnostics/scan-timing/reset", () =>
+app.MapPost("/api/diagnostics/scan-timing/reset", (HttpRequest req) =>
 {
+    if (CheckRoleGuard(req, UserRole.Engineer, "ResetScanTiming") is { } denied) return denied;
     scanProbe.Reset();
     return Results.Json(new { accepted = true, message = "스캔 타이밍 계측을 초기화했습니다." });
 });
@@ -154,6 +170,7 @@ object BuildTelemetrySnapshot()
         activeProjectKey,
         activeProjectSource,
         halBackend = ctx.Bus.BackendName,
+        simulationEnabled = controller.SimulationEnabled,
         scanCount = ctx.Bus.ScanCount,
         estopLatched = ctx.Bus.IsEStopLatched,
         packMlState = controller.PackMl.CurrentState.ToString(),
@@ -270,9 +287,42 @@ app.MapGet("/api/templates", () =>
     }, EquipmentProject.JsonOptions);
 });
 
-app.MapPost("/api/auth/login", (AuthLoginDto dto) =>
+app.MapGet("/api/auth/whoami", (HttpRequest req) => Results.Json(new
 {
+    role = ResolveCallerRole(req).ToString(),
+    local = IsLocalRequest(req),
+    trustLoopback,
+    defaultPins = authManager.UsingDefaultEngineerPin || authManager.UsingDefaultAdminPin
+}, EquipmentProject.JsonOptions));
+
+app.MapPost("/api/auth/login", (HttpRequest req, AuthLoginDto dto) =>
+{
+    var clientKey = req.HttpContext.Connection.RemoteIpAddress?.ToString() ?? "unknown";
+    if (loginFailures.TryGetValue(clientKey, out var fail) && fail.LockedUntil > DateTime.UtcNow)
+    {
+        var wait = (int)Math.Ceiling((fail.LockedUntil - DateTime.UtcNow).TotalSeconds);
+        return Results.Json(new { accepted = false, message = $"PIN을 여러 번 틀려 잠시 잠겼습니다. {wait}초 뒤에 다시 시도하세요." }, EquipmentProject.JsonOptions, statusCode: 429);
+    }
+
+    var wantsPrivileged = Enum.TryParse<UserRole>(dto.Role, true, out var wanted) && wanted != UserRole.Operator;
+    var defaultPinForRole = wanted == UserRole.Admin ? authManager.UsingDefaultAdminPin : authManager.UsingDefaultEngineerPin;
+    if (wantsPrivileged && defaultPinForRole && !IsLocalRequest(req))
+    {
+        var refused = "이 서버는 아직 기본 PIN을 쓰고 있어 다른 PC에서는 엔지니어·관리자로 로그인할 수 없습니다. 서버에 FB_PIN_ENGINEER / FB_PIN_ADMIN 환경변수를 설정한 뒤 다시 시작하세요.";
+        controller.AuditStore.Append("AuthRefusedDefaultPin", dto.Role, clientKey);
+        return Results.Json(new { accepted = false, message = refused }, EquipmentProject.JsonOptions, statusCode: 403);
+    }
+
     var ok = authManager.TryAuthenticate(dto.Role, dto.Pin, out var session, out var msg);
+    if (!ok)
+    {
+        var count = (loginFailures.TryGetValue(clientKey, out var f) ? f.Count : 0) + 1;
+        loginFailures[clientKey] = count >= 5 ? (0, DateTime.UtcNow.AddMinutes(1)) : (count, DateTime.MinValue);
+    }
+    else
+    {
+        loginFailures.TryRemove(clientKey, out _);
+    }
     if (ok && session is not null)
     {
         controller.AuditStore.Append("AuthLogin", session.Role.ToString(), msg);
@@ -290,8 +340,31 @@ app.MapPost("/api/auth/login", (AuthLoginDto dto) =>
     return Results.Json(new { accepted = false, message = msg }, EquipmentProject.JsonOptions, statusCode: 401);
 });
 
+// 수동 조작(축 이동·실린더·진공·강제 출력)은 자동 운전 중에는 막는다. 시퀀스와 수동 명령이 같은 출력을 다투면
+// 예측할 수 없는 동작이 된다. 일시정지(Held)·정지·비상정지 후 상태에서는 복구 작업을 위해 허용한다.
+IResult? CheckManualAllowed(string operationName)
+{
+    var state = controller.PackMl.CurrentState;
+    if (state is PackMlState.Stopped or PackMlState.Idle or PackMlState.Held or PackMlState.Complete or PackMlState.Aborted)
+    {
+        return null;
+    }
+    var msg = $"자동 운전 중({state})에는 수동 조작을 할 수 없습니다. [일시정지] 또는 [정지]를 누른 뒤 사용하세요.";
+    controller.AuditStore.Append("ManualBlocked", operationName, msg);
+    return Results.Json(new { accepted = false, message = msg }, EquipmentProject.JsonOptions, statusCode: 409);
+}
+
+// 설비가 움직이는 중이면 프로젝트 저장·전환·복원을 거부한다 (EquipmentController.CanReloadProject)
+IResult? CheckReloadAllowed(string operationName)
+{
+    if (controller.CanReloadProject(out var reason)) return null;
+    controller.AuditStore.Append("ReloadBlocked", operationName, reason);
+    return Results.Json(new { accepted = false, message = reason }, EquipmentProject.JsonOptions, statusCode: 409);
+}
+
 IResult ActivateAndReloadProject(EquipmentProject loaded, string source, string slug, string targetPath, string auditAction, string successMessage)
 {
+    if (CheckReloadAllowed(auditAction) is { } busy) return busy;
     activeProjectSource = source;
     activeTemplateId = slug;
     activeProjectKey = $"{source}:{slug}";
@@ -351,6 +424,7 @@ app.MapGet("/api/projects", () =>
 app.MapPost("/api/projects/open", (HttpRequest req, ProjectOpenDto dto) =>
 {
     if (CheckRoleGuard(req, UserRole.Engineer, "OpenProject") is { } denied) return denied;
+    if (CheckReloadAllowed("OpenProject") is { } busy) return busy;
     if (string.IsNullOrWhiteSpace(dto.ProjectKey))
     {
         return Results.BadRequest(new { accepted = false, message = "열어볼 프로젝트를 선택하십시오." });
@@ -374,6 +448,7 @@ app.MapPost("/api/projects/open", (HttpRequest req, ProjectOpenDto dto) =>
 app.MapPost("/api/projects/create", (HttpRequest req, ProjectCreateDto dto) =>
 {
     if (CheckRoleGuard(req, UserRole.Engineer, "CreateProject") is { } denied) return denied;
+    if (CheckReloadAllowed("CreateProject") is { } busy) return busy;
 
     var eqId = ProjectWorkspaceManager.SanitizeEquipmentId(dto.EquipmentId, "NewEquip_Cell01");
     var slug = ProjectWorkspaceManager.SanitizeSlug(string.IsNullOrWhiteSpace(dto.Slug) ? eqId : dto.Slug, "new-equip-cell01");
@@ -429,6 +504,7 @@ app.MapPost("/api/projects/create", (HttpRequest req, ProjectCreateDto dto) =>
 app.MapPost("/api/projects/save-as", (HttpRequest req, ProjectSaveAsDto dto) =>
 {
     if (CheckRoleGuard(req, UserRole.Engineer, "SaveProjectAs") is { } denied) return denied;
+    if (CheckReloadAllowed("SaveProjectAs") is { } busy) return busy;
 
     var baseProj = dto.Project ?? controller.Context.Project;
     var eqId = ProjectWorkspaceManager.SanitizeEquipmentId(
@@ -462,6 +538,7 @@ app.MapPost("/api/projects/save-as", (HttpRequest req, ProjectSaveAsDto dto) =>
 app.MapPost("/api/projects/import", (HttpRequest req, ProjectImportDto dto) =>
 {
     if (CheckRoleGuard(req, UserRole.Engineer, "ImportProject") is { } denied) return denied;
+    if (CheckReloadAllowed("ImportProject") is { } busy) return busy;
     if (dto.Project is null)
     {
         return Results.BadRequest(new { accepted = false, message = "가져올 프로젝트 JSON 데이터가 비어 있습니다." });
@@ -534,6 +611,7 @@ app.MapGet("/api/project", () => Results.Json(controller.Context.Project, Equipm
 app.MapPut("/api/project", async (HttpRequest req) =>
 {
     if (CheckRoleGuard(req, UserRole.Engineer, "SaveProject") is { } denied) return denied;
+    if (CheckReloadAllowed("SaveProject") is { } busy) return busy;
     var updated = await JsonSerializer.DeserializeAsync<EquipmentProject>(req.Body, EquipmentProject.JsonOptions);
     if (updated is null) return Results.BadRequest(new { accepted = false, message = "Invalid project payload." });
 
@@ -593,6 +671,7 @@ app.MapPost("/api/snapshots/diff", (SnapshotDiffDto dto) =>
 app.MapPost("/api/snapshots/restore", (HttpRequest req, SnapshotRestoreDto dto) =>
 {
     if (CheckRoleGuard(req, UserRole.Engineer, "RestoreSnapshot") is { } denied) return denied;
+    if (CheckReloadAllowed("RestoreSnapshot") is { } busy) return busy;
     var equipId = controller.Context.Project.Equipment.Id;
     var loaded = snapshotStore.LoadSnapshot(equipId, dto.SnapshotId);
     if (loaded is null)
@@ -824,8 +903,9 @@ app.MapGet("/api/trace/export.csv", () =>
     return Results.File(Encoding.UTF8.GetBytes(csv), "text/csv; charset=utf-8", "motion_oscilloscope_100hz.csv");
 });
 
-app.MapPost("/api/scenarios/run", () =>
+app.MapPost("/api/scenarios/run", (HttpRequest req) =>
 {
+    if (CheckRoleGuard(req, UserRole.Engineer, "RunFatSuite") is { } denied) return denied;
     var currentProj = controller.Context.Project;
     var codegen = ProjectValidatorAndCodegen.ValidateAndGenerate(currentProj);
     var fatReport = ScenarioQualificationRunner.RunFullSuite(currentProj, codegen.IsValid, codegen.GeneratedFiles.Count);
@@ -857,14 +937,16 @@ app.MapPost("/api/codegen/preview", () =>
     return Results.Json(report, EquipmentProject.JsonOptions);
 });
 
-app.MapPost("/api/script/compile", (ScriptCompileRequestDto dto) =>
+app.MapPost("/api/script/compile", (HttpRequest req, ScriptCompileRequestDto dto) =>
 {
+    if (CheckRoleGuard(req, UserRole.Engineer, "CompileScript") is { } denied) return denied;
     var report = controller.ScriptCompiler.VerifyOnly(dto.ScriptCode ?? "");
     return Results.Json(report, EquipmentProject.JsonOptions);
 });
 
-app.MapPost("/api/drivers/secsgem", (SecsGemTriggerDto dto) =>
+app.MapPost("/api/drivers/secsgem", (HttpRequest req, SecsGemTriggerDto dto) =>
 {
+    if (CheckRoleGuard(req, UserRole.Engineer, "ConfigureSecsGem") is { } denied) return denied;
     var ok = controller.Drivers.TriggerManualGemMessage(
         dto.MessageKind,
         controller.Context.Recipes.ActiveRecipe.Id,
@@ -874,8 +956,9 @@ app.MapPost("/api/drivers/secsgem", (SecsGemTriggerDto dto) =>
     return Results.Json(new { accepted = ok, message = ok ? $"SECS/GEM {dto.MessageKind} transmitted." : "SECS/GEM driver unavailable." });
 });
 
-app.MapPost("/api/drivers/secsgem/control-state", (GemControlStateDto dto) =>
+app.MapPost("/api/drivers/secsgem/control-state", (HttpRequest req, GemControlStateDto dto) =>
 {
+    if (CheckRoleGuard(req, UserRole.Engineer, "SetGemControlState") is { } denied) return denied;
     if (!Enum.TryParse<GemControlState>(dto.State, ignoreCase: true, out var parsed))
     {
         return Results.BadRequest(new { accepted = false, message = $"Unknown GEM ControlState '{dto.State}'." });
@@ -929,8 +1012,9 @@ app.MapPost("/api/production/wafermap/toggle-skip", (WaferDieSkipDto dto) =>
     return Results.Json(new { accepted = ok, waferMap = controller.WaferMap.GetSnapshot() }, EquipmentProject.JsonOptions);
 });
 
-app.MapPost("/api/production/wafermap/reset", () =>
+app.MapPost("/api/production/wafermap/reset", (HttpRequest req) =>
 {
+    if (CheckRoleGuard(req, UserRole.Engineer, "ResetWaferMap") is { } denied) return denied;
     var eq = controller.Context.Project.Equipment;
     controller.WaferMap.ResetMap(eq.Id, eq.Domain);
     controller.AuditStore.Append("WaferMapReset", eq.Id, "Initialized new SEMI E142 substrate map.");
@@ -949,8 +1033,9 @@ app.MapGet("/api/production/wafermap/export.xml", () =>
 app.MapGet("/api/production/oee", () =>
     Results.Json(controller.OeeTracker.GetSnapshot(controller.Context.Alarms.ActiveAlarms), EquipmentProject.JsonOptions));
 
-app.MapPost("/api/production/oee/reset", () =>
+app.MapPost("/api/production/oee/reset", (HttpRequest req) =>
 {
+    if (CheckRoleGuard(req, UserRole.Engineer, "ResetOee") is { } denied) return denied;
     controller.OeeTracker.ResetShiftCounters(zeroBaseline: false);
     controller.AuditStore.Append("OeeShiftReset", controller.Context.Project.Equipment.Id, "Reset SEMI E10 shift OEE/MTBF/MTTR counters.");
     return Results.Json(new { accepted = true, oee = controller.OeeTracker.GetSnapshot(controller.Context.Alarms.ActiveAlarms) }, EquipmentProject.JsonOptions);
@@ -966,6 +1051,7 @@ app.MapGet("/api/diagnostics/commissioning", () => Results.Json(new
 app.MapPost("/api/diagnostics/io-force", (HttpRequest req, IoForceRequestDto dto) =>
 {
     if (CheckRoleGuard(req, UserRole.Engineer, "IoForceOverride") is { } denied) return denied;
+    if (dto.ForcedValue is not null && CheckManualAllowed("IoForceOverride") is { } busy) return busy;
     var res = controller.Commissioning.SetForce(controller.Context, dto.IoId, dto.ForcedValue);
     if (res.Accepted)
     {
@@ -1015,8 +1101,9 @@ app.MapPost("/api/logistics/e84/handoff", (E84HandoffRequestDto dto) =>
     }, EquipmentProject.JsonOptions);
 });
 
-app.MapPost("/api/logistics/e84/signal", (E84ManualSignalDto dto) =>
+app.MapPost("/api/logistics/e84/signal", (HttpRequest req, E84ManualSignalDto dto) =>
 {
+    if (CheckRoleGuard(req, UserRole.Engineer, "E84Signal") is { } denied) return denied;
     var (accepted, msg) = controller.E84Port.SetManualSignal(dto.SignalName, dto.Value);
     return Results.Json(new
     {
@@ -1026,8 +1113,9 @@ app.MapPost("/api/logistics/e84/signal", (E84ManualSignalDto dto) =>
     }, EquipmentProject.JsonOptions);
 });
 
-app.MapPost("/api/logistics/e84/config", (E84ConfigDto dto) =>
+app.MapPost("/api/logistics/e84/config", (HttpRequest req, E84ConfigDto dto) =>
 {
+    if (CheckRoleGuard(req, UserRole.Engineer, "E84Config") is { } denied) return denied;
     string msg = "E84 설정 업데이트 완료.";
     bool accepted = true;
 
@@ -1069,8 +1157,9 @@ app.MapPost("/api/logistics/e84/config", (E84ConfigDto dto) =>
     }, EquipmentProject.JsonOptions);
 });
 
-app.MapPost("/api/logistics/fleet/command", (FleetCommandDto dto) =>
+app.MapPost("/api/logistics/fleet/command", (HttpRequest req, FleetCommandDto dto) =>
 {
+    if (CheckRoleGuard(req, UserRole.Engineer, "FleetCommand") is { } denied) return denied;
     var (accepted, msg) = controller.DispatchFleetCommand(dto.Command, dto.TargetCellId, dto.RecipeId);
     return Results.Json(new
     {
@@ -1093,8 +1182,9 @@ app.MapGet("/api/traceability/dashboard", (string? query) =>
     }, EquipmentProject.JsonOptions);
 });
 
-app.MapPost("/api/traceability/rfid/scan", (RfidScanRequestDto dto) =>
+app.MapPost("/api/traceability/rfid/scan", (HttpRequest req, RfidScanRequestDto dto) =>
 {
+    if (CheckRoleGuard(req, UserRole.Engineer, "RfidScan") is { } denied) return denied;
     var (tag, hostRes) = controller.ScanCarrierRfidAndVerify(dto.CarrierId, dto.InjectCrossSlot, dto.AutoHostProceed);
     var ok = hostRes?.Accepted ?? !tag.HasCrossSlotFault;
     return Results.Json(new
@@ -1106,8 +1196,9 @@ app.MapPost("/api/traceability/rfid/scan", (RfidScanRequestDto dto) =>
     }, EquipmentProject.JsonOptions);
 });
 
-app.MapPost("/api/traceability/s3f17", (HostCarrierActionDto dto) =>
+app.MapPost("/api/traceability/s3f17", (HttpRequest req, HostCarrierActionDto dto) =>
 {
+    if (CheckRoleGuard(req, UserRole.Engineer, "S3F17") is { } denied) return denied;
     var res = controller.ExecuteHostCarrierActionS3F17(dto.CarrierAction, dto.CarrierId, dto.SlotMap);
     return Results.Json(new
     {
@@ -1125,8 +1216,9 @@ app.MapGet("/api/traceability/genealogy/export.csv", () =>
     return Results.File(Encoding.UTF8.GetBytes(csv), "text/csv; charset=utf-8", $"unit_genealogy_edhr_{eqId}.csv");
 });
 
-app.MapPost("/api/traceability/r2r/config", (R2RConfigDto dto) =>
+app.MapPost("/api/traceability/r2r/config", (HttpRequest req, R2RConfigDto dto) =>
 {
+    if (CheckRoleGuard(req, UserRole.Engineer, "R2rConfig") is { } denied) return denied;
     var r2r = controller.R2RController;
     if (dto.Enabled.HasValue) r2r.Enabled = dto.Enabled.Value;
     if (dto.InjectThermalDrift.HasValue) r2r.InjectThermalDrift = dto.InjectThermalDrift.Value;
@@ -1211,6 +1303,7 @@ app.MapPost("/api/command/packml", (PackMlCommandDto dto) =>
 app.MapPost("/api/command/manual", (HttpRequest req, ManualCommandDto dto) =>
 {
     if (CheckRoleGuard(req, UserRole.Engineer, "ManualDeviceJog") is { } denied) return denied;
+    if (CheckManualAllowed("ManualDeviceJog") is { } busy) return busy;
     var ctx = controller.Context;
     var res = dto.Kind switch
     {
@@ -1232,8 +1325,9 @@ app.MapPost("/api/command/manual", (HttpRequest req, ManualCommandDto dto) =>
     return Results.Json(res, EquipmentProject.JsonOptions);
 });
 
-app.MapPost("/api/command/signal", (SignalToggleDto dto) =>
+app.MapPost("/api/command/signal", (HttpRequest req, SignalToggleDto dto) =>
 {
+    if (CheckRoleGuard(req, UserRole.Engineer, "ForceHandshakeSignal") is { } denied) return denied;
     var ok = controller.Context.WriteSignal(dto.SignalId, dto.Value);
     if (ok) controller.LogEvent("Signal", $"Handshake signal '{dto.SignalId}' manually set to {dto.Value}");
     return Results.Json(new { accepted = ok, message = ok ? $"{dto.SignalId} = {dto.Value}" : "Signal not found." });
@@ -1250,20 +1344,23 @@ app.MapPost("/api/command/recipe", (RecipeSelectDto dto) =>
     return Results.Json(new { accepted = ok, message = ok ? $"Active recipe: {dto.RecipeId}" : "Recipe not found." });
 });
 
-app.MapPost("/api/debug/mode", (DebugModeDto dto) =>
+app.MapPost("/api/debug/mode", (HttpRequest req, DebugModeDto dto) =>
 {
+    if (CheckRoleGuard(req, UserRole.Engineer, "DebugMode") is { } denied) return denied;
     controller.SetSingleStepMode(dto.SingleStep);
     return Results.Json(new { accepted = true, singleStepMode = controller.SingleStepMode });
 });
 
-app.MapPost("/api/debug/step", (DebugStepDto dto) =>
+app.MapPost("/api/debug/step", (HttpRequest req, DebugStepDto dto) =>
 {
+    if (CheckRoleGuard(req, UserRole.Engineer, "DebugStep") is { } denied) return denied;
     controller.StepNext(dto.UnitId);
     return Results.Json(new { accepted = true });
 });
 
-app.MapPost("/api/debug/breakpoint", (BreakpointDto dto) =>
+app.MapPost("/api/debug/breakpoint", (HttpRequest req, BreakpointDto dto) =>
 {
+    if (CheckRoleGuard(req, UserRole.Engineer, "DebugBreakpoint") is { } denied) return denied;
     var added = controller.ToggleBreakpoint(dto.UnitId, dto.StateId);
     return Results.Json(new { accepted = true, breakpointActive = added });
 });
@@ -1317,7 +1414,7 @@ app.MapGet("/api/rt-motion/dashboard", (double? startPos, double? targetPos, dou
     var a = maxAccel ?? 6000.0;
     var j = maxJerk ?? 60000.0;
     var scurve = SevenSegmentSCurvePlanner.GenerateProfile(s0, s1, v, a, j, 140);
-    var rt = controller.RtMonitor.GetSnapshot(controller.Context.Project.Equipment.FastScanCycleMs);
+    var rt = controller.RtMonitor.GetSnapshot(controller.Context.Project.Equipment.SequenceScanCycleMs);
     return Results.Json(new
     {
         rtKernel = rt,
@@ -1334,8 +1431,9 @@ app.MapGet("/api/rt-motion/dashboard", (double? startPos, double? targetPos, dou
     }, EquipmentProject.JsonOptions);
 });
 
-app.MapPost("/api/rt-motion/scurve", (SCurveComputeDto dto) =>
+app.MapPost("/api/rt-motion/scurve", (HttpRequest req, SCurveComputeDto dto) =>
 {
+    if (CheckRoleGuard(req, UserRole.Engineer, "RtScurve") is { } denied) return denied;
     var profile = SevenSegmentSCurvePlanner.GenerateProfile(
         dto.StartPos,
         dto.TargetPos,
@@ -1346,8 +1444,9 @@ app.MapPost("/api/rt-motion/scurve", (SCurveComputeDto dto) =>
     return Results.Json(profile, EquipmentProject.JsonOptions);
 });
 
-app.MapPost("/api/rt-motion/watchdog", (RtWatchdogConfigDto dto) =>
+app.MapPost("/api/rt-motion/watchdog", (HttpRequest req, RtWatchdogConfigDto dto) =>
 {
+    if (CheckRoleGuard(req, UserRole.Engineer, "RtWatchdog") is { } denied) return denied;
     if (dto.GuardbandLimitUs.HasValue)
     {
         controller.RtMonitor.GuardbandLimitUs = Math.Clamp(dto.GuardbandLimitUs.Value, 200.0, 20000.0);
@@ -1368,7 +1467,7 @@ app.MapPost("/api/rt-motion/watchdog", (RtWatchdogConfigDto dto) =>
     {
         controller.RtMonitor.ResetStats();
     }
-    var snap = controller.RtMonitor.GetSnapshot(controller.Context.Project.Equipment.FastScanCycleMs);
+    var snap = controller.RtMonitor.GetSnapshot(controller.Context.Project.Equipment.SequenceScanCycleMs);
     return Results.Json(new
     {
         accepted = true,

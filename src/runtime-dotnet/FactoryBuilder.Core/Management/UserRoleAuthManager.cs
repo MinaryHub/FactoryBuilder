@@ -26,9 +26,17 @@ public sealed class UserRoleAuthManager
 
     public UserRoleAuthManager()
     {
-        _engineerPin = Environment.GetEnvironmentVariable("FB_PIN_ENGINEER") ?? "1234";
-        _adminPin = Environment.GetEnvironmentVariable("FB_PIN_ADMIN") ?? "9999";
+        var eng = Environment.GetEnvironmentVariable("FB_PIN_ENGINEER");
+        var adm = Environment.GetEnvironmentVariable("FB_PIN_ADMIN");
+        UsingDefaultEngineerPin = string.IsNullOrWhiteSpace(eng);
+        UsingDefaultAdminPin = string.IsNullOrWhiteSpace(adm);
+        _engineerPin = UsingDefaultEngineerPin ? "1234" : eng!.Trim();
+        _adminPin = UsingDefaultAdminPin ? "9999" : adm!.Trim();
     }
+
+    /// <summary>환경변수로 PIN을 정하지 않아 공개된 기본값(1234/9999)을 쓰는 중인지. 원격 로그인 차단에 쓴다.</summary>
+    public bool UsingDefaultEngineerPin { get; }
+    public bool UsingDefaultAdminPin { get; }
 
     public bool TryAuthenticate(string roleName, string? pin, out AuthSession? session, out string message)
     {
