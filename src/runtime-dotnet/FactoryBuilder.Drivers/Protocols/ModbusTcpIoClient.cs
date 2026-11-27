@@ -65,9 +65,12 @@ public sealed record ModbusRegisterBinding(string Key, ModbusRegisterAddress Add
 /// <summary>프로세스 이미지 채널 ↔ Modbus 주소 연결 하나.</summary>
 public readonly record struct ModbusIoBinding(int Channel, bool IsInput, ModbusAddress Address);
 
+/// <summary>아날로그 채널(AI/AO) ↔ 16비트 Modbus 레지스터 연결 하나 (공학값 = 원시값 / Scale + Offset).</summary>
+public readonly record struct ModbusAnalogBinding(int Channel, bool IsInput, ModbusRegisterAddress Address, double Scale, double Offset);
+
 /// <summary>
-/// 실장비용 Modbus TCP 입출력 클라이언트.
-/// - 연결을 유지하는 전용 스레드에서 주기적으로 입력을 읽고(FC01/FC02) 출력을 쓴다(FC0F).
+/// 실장비용 Modbus TCP 입출력 클라이언트 (최대 256 DI/DO + 32 AI/AO + 32비트 축 레지스터).
+/// - 연결을 유지하는 전용 스레드에서 주기적으로 입력을 읽고(FC01/02/03/04) 출력을 쓴다(FC0F/10).
 /// - 제어 스캔 루프는 네트워크를 기다리지 않는다: 최신 입력 스냅샷을 가져가고, 원하는 출력을 넘겨 줄 뿐이다.
 /// - 한 번이라도 통신에 실패하면 연결을 닫고 다시 연결한다. 마지막 성공 시각으로 통신 끊김을 판단한다.
 /// </summary>
@@ -82,17 +85,23 @@ public sealed class ModbusTcpIoClient : IDisposable
     private readonly int _ioTimeoutMs;
     private readonly ModbusIoBinding[] _inputs;
     private readonly ModbusIoBinding[] _outputs;
+    private readonly ModbusAnalogBinding[] _analogInputs;
+    private readonly ModbusAnalogBinding[] _analogOutputs;
     private readonly ModbusRegisterBinding[] _registerReads;
     private readonly ModbusRegisterBinding[] _registerWrites;
     private readonly Dictionary<string, int> _registerValues = new(StringComparer.Ordinal);
     private readonly Dictionary<string, int> _desiredRegisters = new(StringComparer.Ordinal);
+    private readonly Dictionary<string, int> _lastWrittenRegisters = new(StringComparer.Ordinal);
+    private readonly Dictionary<int, double> _analogInputValues = [];
+    private readonly Dictionary<int, double> _desiredAnalogOutputs = [];
+    private readonly Dictionary<int, short> _lastWrittenAnalogOutputs = [];
     private readonly Thread _thread;
     private readonly CancellationTokenSource _cts = new();
     private readonly Lock _sync = new();
 
-    private ulong _inputMask;
+    private Core.Hal.DigitalBankSnapshot _inputBanks = Core.Hal.DigitalBankSnapshot.Empty;
     private long _lastGoodTimestamp;
-    private ulong _desiredOutputMask;
+    private Core.Hal.DigitalBankSnapshot _desiredOutputBanks = Core.Hal.DigitalBankSnapshot.Empty;
     private ushort _transactionId;
     private TcpClient? _client;
     private NetworkStream? _stream;
@@ -105,7 +114,7 @@ public sealed class ModbusTcpIoClient : IDisposable
 
     /// <param name="endpoint">"host:port" 또는 "host:port/unitId" (unitId 기본 1)</param>
     public ModbusTcpIoClient(string endpoint, IEnumerable<ModbusIoBinding> bindings, int pollMs = 20, int ioTimeoutMs = 300,
-        IEnumerable<ModbusRegisterBinding>? registers = null)
+        IEnumerable<ModbusRegisterBinding>? registers = null, IEnumerable<ModbusAnalogBinding>? analogBindings = null)
     {
         var regs = (registers ?? []).ToList();
         if (regs.Any(r => r.IsWrite && r.Address.Area != ModbusRegisterArea.Holding))
@@ -114,6 +123,15 @@ public sealed class ModbusTcpIoClient : IDisposable
         }
         _registerReads = regs.Where(r => !r.IsWrite).ToArray();
         _registerWrites = regs.Where(r => r.IsWrite).ToArray();
+
+        var analogs = (analogBindings ?? []).ToList();
+        if (analogs.Any(a => !a.IsInput && a.Address.Area != ModbusRegisterArea.Holding))
+        {
+            throw new ArgumentException("아날로그 출력(AO)은 보유 레지스터(HR)만 쓸 수 있습니다.");
+        }
+        _analogInputs = analogs.Where(a => a.IsInput).ToArray();
+        _analogOutputs = analogs.Where(a => !a.IsInput).ToArray();
+
         (_host, _port, _unitId) = ParseEndpoint(endpoint);
         _pollMs = Math.Clamp(pollMs, 5, 1000);
         _ioTimeoutMs = Math.Clamp(ioTimeoutMs, 50, 5000);
@@ -145,15 +163,38 @@ public sealed class ModbusTcpIoClient : IDisposable
         return (host, port, unit);
     }
 
-    /// <summary>제어 스캔이 원하는 출력 상태를 넘긴다 (채널 비트마스크). 다음 통신 주기에 쓰인다.</summary>
-    public void SetDesiredOutputs(ulong doMask) => Interlocked.Exchange(ref _desiredOutputMask, doMask);
+    /// <summary>제어 스캔이 원하는 출력 상태를 넘긴다 (하위 64채널 비트마스크 호환용).</summary>
+    public void SetDesiredOutputs(ulong doMask) =>
+        SetDesiredOutputs(new Core.Hal.DigitalBankSnapshot(doMask, 0, 0, 0), null);
 
-    /// <summary>최신 입력 스냅샷과 마지막 성공 이후 경과 시간. 한 번도 성공하지 못했으면 false.</summary>
-    public bool TryGetInputs(out ulong inputMask, out TimeSpan age)
+    /// <summary>제어 스캔이 원하는 출력 상태(256비트 + 아날로그 AO)를 넘긴다. 다음 통신 주기에 레지스터와 함께 원자적으로 쓰인다.</summary>
+    public void SetDesiredOutputs(Core.Hal.DigitalBankSnapshot doBanks, IReadOnlyDictionary<int, double>? analogOutputs = null)
     {
         lock (_sync)
         {
-            inputMask = _inputMask;
+            _desiredOutputBanks = doBanks;
+            if (analogOutputs is not null)
+            {
+                foreach (var (ch, val) in analogOutputs) _desiredAnalogOutputs[ch] = val;
+            }
+        }
+    }
+
+    /// <summary>최신 입력 스냅샷(하위 64채널 호환용)과 마지막 성공 이후 경과 시간.</summary>
+    public bool TryGetInputs(out ulong inputMask, out TimeSpan age)
+    {
+        var ok = TryGetInputBanks(out var banks, out _, out age);
+        inputMask = banks.B0;
+        return ok;
+    }
+
+    /// <summary>최신 256채널 입력 뱅크와 아날로그 AI 스냅샷.</summary>
+    public bool TryGetInputBanks(out Core.Hal.DigitalBankSnapshot banks, out Dictionary<int, double> aiValues, out TimeSpan age)
+    {
+        lock (_sync)
+        {
+            banks = _inputBanks;
+            aiValues = new Dictionary<int, double>(_analogInputValues);
             if (_lastGoodTimestamp == 0)
             {
                 age = TimeSpan.MaxValue;
@@ -165,6 +206,7 @@ public sealed class ModbusTcpIoClient : IDisposable
     }
 
     public IReadOnlyList<ModbusIoBinding> InputBindings => _inputs;
+    public IReadOnlyList<ModbusAnalogBinding> AnalogInputBindings => _analogInputs;
 
     /// <summary>마지막으로 읽은 32비트 레지스터 값.</summary>
     public bool TryGetRegister(string key, out int value)
@@ -187,13 +229,27 @@ public sealed class ModbusTcpIoClient : IDisposable
             try
             {
                 EnsureConnected();
-                var mask = ReadInputs();
-                var regs = ReadRegisters();
-                WriteRegisters(); // 목표 위치를 먼저 쓰고
-                WriteOutputs();   // 그다음 시작 코일을 쓴다 (PLC가 새 목표로 움직이도록)
+                var inBanks = ReadInputs();
+                var (regs, aiVals) = ReadRegistersAndAnalogs();
+
+                // 레지스터(목표 위치/속도·아날로그 AO)와 출력 코일(MoveStart 등)을 한 번의 락으로 원자적으로 스냅샷한다.
+                Core.Hal.DigitalBankSnapshot desiredBanks;
+                Dictionary<string, int> desiredRegs;
+                Dictionary<int, double> desiredAo;
                 lock (_sync)
                 {
-                    _inputMask = mask;
+                    desiredBanks = _desiredOutputBanks;
+                    desiredRegs = new Dictionary<string, int>(_desiredRegisters, StringComparer.Ordinal);
+                    desiredAo = new Dictionary<int, double>(_desiredAnalogOutputs);
+                }
+                WriteRegistersAndAnalogs(desiredRegs, desiredAo); // 목표 위치/속도·AO 먼저 쓰고
+                WriteOutputs(desiredBanks);                       // 그다음 시작 코일을 쓴다
+
+                lock (_sync)
+                {
+                    _inputBanks = inBanks;
+                    _analogInputValues.Clear();
+                    foreach (var (ch, v) in aiVals) _analogInputValues[ch] = v;
                     foreach (var (k, v) in regs) _registerValues[k] = v;
                     _lastGoodTimestamp = Stopwatch.GetTimestamp();
                 }
@@ -201,14 +257,12 @@ public sealed class ModbusTcpIoClient : IDisposable
             }
             catch (Exception ex)
             {
-                // 통신 스레드는 어떤 예외로도 죽으면 안 된다 (처리되지 않은 예외는 서버 프로세스 전체를 내린다).
-                // 연결 거부는 Task.Wait 에서 AggregateException 으로 감싸져 온다.
                 var root = ex is AggregateException agg ? agg.Flatten().InnerException ?? ex : ex;
                 Errors++;
                 LastError = root.Message;
                 Status = "Disconnected";
                 CloseConnection();
-                if (token.WaitHandle.WaitOne(Math.Max(_pollMs, 200))) break; // 재연결 간격
+                if (token.WaitHandle.WaitOne(Math.Max(_pollMs, 200))) break;
                 continue;
             }
 
@@ -238,11 +292,13 @@ public sealed class ModbusTcpIoClient : IDisposable
         try { _client?.Dispose(); } catch { /* 이미 닫힘 */ }
         _stream = null;
         _client = null;
+        _lastWrittenRegisters.Clear();
+        _lastWrittenAnalogOutputs.Clear();
     }
 
-    private ulong ReadInputs()
+    private Core.Hal.DigitalBankSnapshot ReadInputs()
     {
-        ulong mask = 0;
+        var banks = Core.Hal.DigitalBankSnapshot.Empty;
         foreach (var area in new[] { ModbusArea.DiscreteInput, ModbusArea.Coil })
         {
             var group = _inputs.Where(b => b.Address.Area == area).ToArray();
@@ -252,21 +308,24 @@ public sealed class ModbusTcpIoClient : IDisposable
                 foreach (var b in group)
                 {
                     var idx = b.Address.Offset - start;
-                    if (idx >= 0 && idx < count && bits[idx]) mask |= 1UL << b.Channel;
+                    if (idx >= 0 && idx < count && bits[idx]) banks = banks.WithBit(b.Channel, true);
                 }
             }
         }
-        return mask;
+        return banks;
     }
 
-    private Dictionary<string, int> ReadRegisters()
+    private (Dictionary<string, int> Regs, Dictionary<int, double> Ai) ReadRegistersAndAnalogs()
     {
         var values = new Dictionary<string, int>(StringComparer.Ordinal);
+        var aiValues = new Dictionary<int, double>();
         foreach (var area in new[] { ModbusRegisterArea.Holding, ModbusRegisterArea.Input })
         {
             var group = _registerReads.Where(r => r.Address.Area == area).ToArray();
-            var offsets = group.SelectMany(r => new[] { r.Address.Offset, r.Address.Offset + 1 });
-            foreach (var (start, count) in ContiguousRanges(offsets).Select(r => (r.Start, Math.Min(r.Count, 120))))
+            var aiGrp = _analogInputs.Where(a => a.Address.Area == area).ToArray();
+            var offsets = group.SelectMany(r => new[] { r.Address.Offset, r.Address.Offset + 1 })
+                .Concat(aiGrp.Select(a => a.Address.Offset));
+            foreach (var (start, count) in ContiguousRanges(offsets, maxSpan: 120))
             {
                 var words = ReadWords(area == ModbusRegisterArea.Holding ? (byte)0x03 : (byte)0x04, start, count);
                 foreach (var r in group)
@@ -275,23 +334,42 @@ public sealed class ModbusTcpIoClient : IDisposable
                     if (i < 0 || i + 1 >= count) continue;
                     values[r.Key] = Combine(words[i], words[i + 1], r.LowWordFirst);
                 }
+                foreach (var a in aiGrp)
+                {
+                    var i = a.Address.Offset - start;
+                    if (i < 0 || i >= count) continue;
+                    var raw = (short)words[i];
+                    var scale = Math.Abs(a.Scale) > 1e-12 ? a.Scale : 1.0;
+                    aiValues[a.Channel] = raw / scale + a.Offset;
+                }
             }
         }
-        return values;
+        return (values, aiValues);
     }
 
-    private void WriteRegisters()
+    private void WriteRegistersAndAnalogs(Dictionary<string, int> desired, Dictionary<int, double> desiredAo)
     {
-        if (_registerWrites.Length == 0) return;
-        Dictionary<string, int> desired;
-        lock (_sync) desired = new Dictionary<string, int>(_desiredRegisters);
         foreach (var r in _registerWrites)
         {
-            if (!desired.TryGetValue(r.Key, out var v)) continue; // 아직 정하지 않은 값은 쓰지 않는다
+            if (!desired.TryGetValue(r.Key, out var v)) continue;
+            if (_lastWrittenRegisters.TryGetValue(r.Key, out var prev) && prev == v) continue;
             var (w0, w1) = Split(v, r.LowWordFirst);
             var pdu = new byte[] { 0x10, (byte)(r.Address.Offset >> 8), (byte)r.Address.Offset, 0, 2, 4,
                 (byte)(w0 >> 8), (byte)w0, (byte)(w1 >> 8), (byte)w1 };
             Transact(pdu);
+            _lastWrittenRegisters[r.Key] = v;
+        }
+
+        foreach (var ao in _analogOutputs)
+        {
+            if (!desiredAo.TryGetValue(ao.Channel, out var engVal)) continue;
+            var scale = Math.Abs(ao.Scale) > 1e-12 ? ao.Scale : 1.0;
+            var raw = (short)Math.Clamp(Math.Round((engVal - ao.Offset) * scale), short.MinValue, short.MaxValue);
+            if (_lastWrittenAnalogOutputs.TryGetValue(ao.Channel, out var prevRaw) && prevRaw == raw) continue;
+            var u = (ushort)raw;
+            var pdu = new byte[] { 0x10, (byte)(ao.Address.Offset >> 8), (byte)ao.Address.Offset, 0, 1, 2, (byte)(u >> 8), (byte)u };
+            Transact(pdu);
+            _lastWrittenAnalogOutputs[ao.Channel] = raw;
         }
     }
 
@@ -316,33 +394,32 @@ public sealed class ModbusTcpIoClient : IDisposable
         return lowWordFirst ? (lo, hi) : (hi, lo);
     }
 
-    private void WriteOutputs()
+    private void WriteOutputs(Core.Hal.DigitalBankSnapshot desired)
     {
         if (_outputs.Length == 0) return;
-        var desired = Interlocked.Read(ref _desiredOutputMask);
-        // 매핑된 코일이 연속된 구간만 쓴다 (사이의 매핑되지 않은 코일을 0으로 덮어쓰지 않도록)
         foreach (var (start, count) in ContiguousRanges(_outputs.Select(b => b.Address.Offset)))
         {
             var bits = new bool[count];
             foreach (var o in _outputs)
             {
                 var idx = o.Address.Offset - start;
-                if (idx >= 0 && idx < count) bits[idx] = ((desired >> o.Channel) & 1UL) != 0;
+                if (idx >= 0 && idx < count) bits[idx] = desired.GetBit(o.Channel);
             }
             WriteCoils(start, bits);
         }
     }
 
     /// <summary>오프셋 목록을 연속 구간(start, count)으로 묶는다.</summary>
-    public static IEnumerable<(int Start, int Count)> ContiguousRanges(IEnumerable<int> offsets)
+    public static IEnumerable<(int Start, int Count)> ContiguousRanges(IEnumerable<int> offsets, int maxSpan = MaxBitsPerRequest)
     {
+        var limit = Math.Max(1, maxSpan);
         var sorted = offsets.Distinct().OrderBy(x => x).ToList();
         var i = 0;
         while (i < sorted.Count)
         {
             var start = sorted[i];
             var end = start;
-            while (i + 1 < sorted.Count && sorted[i + 1] == end + 1 && end + 1 - start < MaxBitsPerRequest)
+            while (i + 1 < sorted.Count && sorted[i + 1] == end + 1 && end + 1 - start < limit)
             {
                 end = sorted[++i];
             }

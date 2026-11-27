@@ -385,8 +385,8 @@ public sealed class LinuxRtKernelAndWatchdogMonitor : IDisposable
 
     private long _lastTickTimestamp;
     private long _watchdogHeartbeats;
-    private double _lastJitterUs = 14.2;
-    private double _maxJitterUs = 38.5;
+    private double _lastJitterUs;
+    private double _maxJitterUs;
     private FileStream? _hwWatchdogStream;
 
     public bool InjectJitterSpike { get; set; }
@@ -424,17 +424,6 @@ public sealed class LinuxRtKernelAndWatchdogMonitor : IDisposable
             {
                 _hwWatchdogStream = null;
             }
-        }
-
-        SeedBaselineJitter();
-    }
-
-    private void SeedBaselineJitter()
-    {
-        for (var i = 0; i < 40; i++)
-        {
-            var synthetic = 11.0 + (i % 7) * 3.8;
-            RecordJitterInternal(synthetic);
         }
     }
 
@@ -496,9 +485,10 @@ public sealed class LinuxRtKernelAndWatchdogMonitor : IDisposable
         {
             _jitterSamplesUs.Clear();
             Array.Clear(_bucketCounts);
+            _lastJitterUs = 0;
             _maxJitterUs = 0;
+            _lastTickTimestamp = 0;
             InjectJitterSpike = false;
-            SeedBaselineJitter();
         }
     }
 

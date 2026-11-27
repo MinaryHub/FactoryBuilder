@@ -36,6 +36,8 @@ public static class ProjectValidatorAndCodegen
         var ioIds = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
         var diChannels = new HashSet<int>();
         var doChannels = new HashSet<int>();
+        var aiChannels = new HashSet<int>();
+        var aoChannels = new HashSet<int>();
 
         foreach (var io in project.IoPoints)
         {
@@ -43,13 +45,25 @@ public static class ProjectValidatorAndCodegen
             {
                 issues.Add(new("Error", "VAL_DUP_IO_ID", $"ioPoints.{io.Id}", $"중복된 I/O 심볼 ID입니다: '{io.Id}'"));
             }
-            if (io.Direction == "DI" && !diChannels.Add(io.Channel))
+            if (io.Direction == "DI")
             {
-                issues.Add(new("Error", "VAL_DUP_DI_CH", $"ioPoints.{io.Id}", $"DI 채널 {io.Channel}번이 중복 할당되었습니다."));
+                if (io.Channel is < 0 or >= 256) issues.Add(new("Error", "VAL_IO_RANGE", $"ioPoints.{io.Id}", $"DI 채널 {io.Channel}은 0~255 범위여야 합니다."));
+                else if (!diChannels.Add(io.Channel)) issues.Add(new("Error", "VAL_DUP_DI_CH", $"ioPoints.{io.Id}", $"DI 채널 {io.Channel}번이 중복 할당되었습니다."));
             }
-            if (io.Direction == "DO" && !doChannels.Add(io.Channel))
+            else if (io.Direction == "DO")
             {
-                issues.Add(new("Error", "VAL_DUP_DO_CH", $"ioPoints.{io.Id}", $"DO 채널 {io.Channel}번이 중복 할당되었습니다."));
+                if (io.Channel is < 0 or >= 256) issues.Add(new("Error", "VAL_IO_RANGE", $"ioPoints.{io.Id}", $"DO 채널 {io.Channel}은 0~255 범위여야 합니다."));
+                else if (!doChannels.Add(io.Channel)) issues.Add(new("Error", "VAL_DUP_DO_CH", $"ioPoints.{io.Id}", $"DO 채널 {io.Channel}번이 중복 할당되었습니다."));
+            }
+            else if (io.Direction == "AI")
+            {
+                if (io.Channel is < 0 or >= 32) issues.Add(new("Error", "VAL_IO_RANGE", $"ioPoints.{io.Id}", $"AI 채널 {io.Channel}은 0~31 범위여야 합니다."));
+                else if (!aiChannels.Add(io.Channel)) issues.Add(new("Error", "VAL_DUP_AI_CH", $"ioPoints.{io.Id}", $"AI 채널 {io.Channel}번이 중복 할당되었습니다."));
+            }
+            else if (io.Direction == "AO")
+            {
+                if (io.Channel is < 0 or >= 32) issues.Add(new("Error", "VAL_IO_RANGE", $"ioPoints.{io.Id}", $"AO 채널 {io.Channel}은 0~31 범위여야 합니다."));
+                else if (!aoChannels.Add(io.Channel)) issues.Add(new("Error", "VAL_DUP_AO_CH", $"ioPoints.{io.Id}", $"AO 채널 {io.Channel}번이 중복 할당되었습니다."));
             }
         }
 
@@ -172,11 +186,14 @@ public static class ProjectValidatorAndCodegen
     }
 
     // 실장비 입출력을 지원하는 드라이버 (FactoryBuilder.Drivers IRealIoDriver 구현)
-    private static readonly HashSet<string> RealIoProtocols = new(StringComparer.OrdinalIgnoreCase) { "ModbusTcp", "Modbus", "modbus-tcp" };
+    private static readonly HashSet<string> ModbusProtocols = new(StringComparer.OrdinalIgnoreCase) { "ModbusTcp", "Modbus", "modbus-tcp" };
+    private static readonly HashSet<string> MelsecProtocols = new(StringComparer.OrdinalIgnoreCase) { "MelsecMc3E", "Melsec", "MC3E", "melsec-mc3e" };
+    private static bool IsRealIoProtocol(string? p) => !string.IsNullOrWhiteSpace(p) && (ModbusProtocols.Contains(p) || MelsecProtocols.Contains(p));
+    private static bool IsMelsecProtocol(string? p) => !string.IsNullOrWhiteSpace(p) && MelsecProtocols.Contains(p);
 
     /// <summary>
-    /// 실장비 모드(equipment.plantMode=Real) 검사: 매핑되지 않은 입력은 늘 OFF, 출력은 아무 데도 나가지 않으므로
-    /// 모든 DI/DO가 실장비 입출력 드라이버와 올바른 주소에 연결되어 있어야 한다.
+    /// 실장비 모드(equipment.plantMode=Real) 검사: 매핑되지 않은 입력은 늘 OFF/0, 출력은 아무 데도 나가지 않으므로
+    /// 모든 DI/DO/AI/AO가 실장비 입출력 드라이버(Modbus TCP / MELSEC MC 3E)와 올바른 주소에 연결되어 있어야 한다.
     /// </summary>
     private static void ValidateRealPlantIo(EquipmentProject project, List<ValidationIssue> issues)
     {
@@ -184,12 +201,12 @@ public static class ProjectValidatorAndCodegen
 
         var drivers = project.FieldDrivers.ToDictionary(d => d.Id, StringComparer.OrdinalIgnoreCase);
         var usedOutputs = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
-        foreach (var io in project.IoPoints.Where(p => p.Direction is "DI" or "DO"))
+        foreach (var io in project.IoPoints.Where(p => p.Direction is "DI" or "DO" or "AI" or "AO"))
         {
             var path = $"ioPoints.{io.Id}";
             if (string.IsNullOrWhiteSpace(io.DriverId) || string.IsNullOrWhiteSpace(io.Address))
             {
-                issues.Add(new("Error", "VAL_REAL_IO_UNMAPPED", path, $"실장비 모드인데 '{io.Id}'에 통신 드라이버·주소가 없습니다. 이대로면 {(io.Direction == "DI" ? "입력이 항상 OFF" : "출력이 장비로 나가지 않습니다")}."));
+                issues.Add(new("Error", "VAL_REAL_IO_UNMAPPED", path, $"실장비 모드인데 '{io.Id}'에 통신 드라이버·주소가 없습니다. 이대로면 {(io.Direction is "DI" or "AI" ? "입력이 항상 OFF/0" : "출력이 장비로 나가지 않습니다")}."));
                 continue;
             }
             if (!drivers.TryGetValue(io.DriverId, out var drv))
@@ -197,9 +214,9 @@ public static class ProjectValidatorAndCodegen
                 issues.Add(new("Error", "VAL_REAL_IO_DRIVER", path, $"'{io.Id}'의 드라이버 '{io.DriverId}'가 fieldDrivers에 없습니다."));
                 continue;
             }
-            if (!RealIoProtocols.Contains(drv.Protocol))
+            if (!IsRealIoProtocol(drv.Protocol))
             {
-                issues.Add(new("Error", "VAL_REAL_IO_PROTOCOL", path, $"'{io.Id}'의 드라이버 '{drv.Id}'({drv.Protocol})는 아직 실장비 입출력을 지원하지 않습니다. 현재 지원: Modbus TCP."));
+                issues.Add(new("Error", "VAL_REAL_IO_PROTOCOL", path, $"'{io.Id}'의 드라이버 '{drv.Id}'({drv.Protocol})는 아직 실장비 입출력을 지원하지 않습니다. 현재 지원: Modbus TCP, MELSEC MC 3E."));
                 continue;
             }
             if (!drv.Enabled || drv.UseLoopbackSimulation)
@@ -208,19 +225,55 @@ public static class ProjectValidatorAndCodegen
                 continue;
             }
             var addr = io.Address.Trim().ToUpperInvariant();
-            var m = System.Text.RegularExpressions.Regex.Match(addr, @"^(DI|COIL):(\d{1,5})$");
-            if (!m.Success || int.Parse(m.Groups[2].Value) > 65535)
+            if (IsMelsecProtocol(drv.Protocol))
             {
-                issues.Add(new("Error", "VAL_REAL_IO_ADDRESS", path, $"'{io.Id}'의 Modbus 주소 '{io.Address}'가 올바르지 않습니다 (예: DI:0, COIL:12)."));
-                continue;
-            }
-            if (io.Direction == "DO")
-            {
-                if (m.Groups[1].Value != "COIL")
+                var okAddr = io.Direction switch
                 {
-                    issues.Add(new("Error", "VAL_REAL_IO_ADDRESS", path, $"출력 '{io.Id}'는 COIL 주소여야 합니다."));
+                    "DI" => System.Text.RegularExpressions.Regex.IsMatch(addr, @"^(X|Y|M|L|B):(0X[0-9A-F]+|\d{1,7})$"),
+                    "DO" => System.Text.RegularExpressions.Regex.IsMatch(addr, @"^(Y|M|L|B):(0X[0-9A-F]+|\d{1,7})$"),
+                    "AI" or "AO" => System.Text.RegularExpressions.Regex.IsMatch(addr, @"^(D|W|ZR):(0X[0-9A-F]+|\d{1,7})$"),
+                    _ => false
+                };
+                if (!okAddr)
+                {
+                    issues.Add(new("Error", "VAL_REAL_IO_ADDRESS", path, $"'{io.Id}'({io.Direction})의 MELSEC 3E 주소 '{io.Address}'가 올바르지 않습니다 (디지털: X/Y/M/L/B:n, 아날로그: D/W/ZR:n)."));
                     continue;
                 }
+            }
+            else
+            {
+                if (io.Direction is "DI" or "DO")
+                {
+                    var m = System.Text.RegularExpressions.Regex.Match(addr, @"^(DI|COIL):(\d{1,5})$");
+                    if (!m.Success || int.Parse(m.Groups[2].Value) > 65535)
+                    {
+                        issues.Add(new("Error", "VAL_REAL_IO_ADDRESS", path, $"'{io.Id}'의 Modbus 주소 '{io.Address}'가 올바르지 않습니다 (예: DI:0, COIL:12)."));
+                        continue;
+                    }
+                    if (io.Direction == "DO" && m.Groups[1].Value != "COIL")
+                    {
+                        issues.Add(new("Error", "VAL_REAL_IO_ADDRESS", path, $"출력 '{io.Id}'는 COIL 주소여야 합니다."));
+                        continue;
+                    }
+                }
+                else
+                {
+                    var m = System.Text.RegularExpressions.Regex.Match(addr, @"^(HR|IR):(\d{1,5})$");
+                    if (!m.Success || int.Parse(m.Groups[2].Value) > 65535)
+                    {
+                        issues.Add(new("Error", "VAL_REAL_IO_ADDRESS", path, $"아날로그 '{io.Id}'의 Modbus 주소 '{io.Address}'가 올바르지 않습니다 (예: IR:0, HR:10)."));
+                        continue;
+                    }
+                    if (io.Direction == "AO" && m.Groups[1].Value != "HR")
+                    {
+                        issues.Add(new("Error", "VAL_REAL_IO_ADDRESS", path, $"아날로그 출력 '{io.Id}'는 보유 레지스터(HR) 주소여야 합니다."));
+                        continue;
+                    }
+                }
+            }
+
+            if (io.Direction is "DO" or "AO")
+            {
                 var key = $"{drv.Id}/{addr}";
                 if (usedOutputs.TryGetValue(key, out var other))
                 {
@@ -241,9 +294,9 @@ public static class ProjectValidatorAndCodegen
                     $"실장비 모드인데 축 '{ax.Id}'에 위치결정 연결(motion)이 없습니다. 원점 복귀·이동 명령을 PLC로 보낼 수 없어 [원점 초기화]가 거부됩니다."));
                 continue;
             }
-            if (!drivers.TryGetValue(m.DriverId ?? "", out var md) || !RealIoProtocols.Contains(md.Protocol) || !md.Enabled || md.UseLoopbackSimulation)
+            if (!drivers.TryGetValue(m.DriverId ?? "", out var md) || !IsRealIoProtocol(md.Protocol) || !md.Enabled || md.UseLoopbackSimulation)
             {
-                issues.Add(new("Error", "VAL_REAL_AXIS_DRIVER", path, $"축 '{ax.Id}'의 위치결정 드라이버 '{m.DriverId}'가 없거나, 켜진 실장비 Modbus TCP 드라이버가 아닙니다."));
+                issues.Add(new("Error", "VAL_REAL_AXIS_DRIVER", path, $"축 '{ax.Id}'의 위치결정 드라이버 '{m.DriverId}'가 없거나, 켜진 실장비 드라이버(Modbus TCP / MELSEC MC 3E)가 아닙니다."));
             }
             void Sig(string? id, string dir, string label, bool required)
             {
@@ -259,11 +312,22 @@ public static class ProjectValidatorAndCodegen
             Sig(m.HomeDoneDi, "DI", "원점 완료", true);
             Sig(m.MoveStartDo, "DO", "이동 시작", true);
             Sig(m.BusyDi, "DI", "이동 중", true);
+            Sig(m.StopDo, "DO", "축 정지", false);
             Sig(m.AlarmDi, "DI", "축 알람", false);
-            if (!System.Text.RegularExpressions.Regex.IsMatch((m.TargetPosRegister ?? "").Trim(), @"^HR:\d{1,5}$", System.Text.RegularExpressions.RegexOptions.IgnoreCase))
-                issues.Add(new("Error", "VAL_REAL_AXIS_REGISTER", path, $"축 '{ax.Id}': 목표 위치 레지스터 '{m.TargetPosRegister}'는 HR:번호(보유 레지스터)여야 합니다."));
-            if (!System.Text.RegularExpressions.Regex.IsMatch((m.ActualPosRegister ?? "").Trim(), @"^(HR|IR):\d{1,5}$", System.Text.RegularExpressions.RegexOptions.IgnoreCase))
-                issues.Add(new("Error", "VAL_REAL_AXIS_REGISTER", path, $"축 '{ax.Id}': 현재 위치 레지스터 '{m.ActualPosRegister}'는 HR:번호 또는 IR:번호여야 합니다."));
+
+            var isMelsec = md is not null && IsMelsecProtocol(md.Protocol);
+            var writeRegPattern = isMelsec ? @"^(D|W|ZR):(0X[0-9A-F]+|\d{1,7})$" : @"^HR:\d{1,5}$";
+            var readRegPattern = isMelsec ? @"^(D|W|ZR):(0X[0-9A-F]+|\d{1,7})$" : @"^(HR|IR):\d{1,5}$";
+            var writeHint = isMelsec ? "D:번호 / W:번호" : "HR:번호(보유 레지스터)";
+            var readHint = isMelsec ? "D:번호 / W:번호" : "HR:번호 또는 IR:번호";
+
+            if (!System.Text.RegularExpressions.Regex.IsMatch((m.TargetPosRegister ?? "").Trim(), writeRegPattern, System.Text.RegularExpressions.RegexOptions.IgnoreCase))
+                issues.Add(new("Error", "VAL_REAL_AXIS_REGISTER", path, $"축 '{ax.Id}': 목표 위치 레지스터 '{m.TargetPosRegister}'는 {writeHint}여야 합니다."));
+            if (!string.IsNullOrWhiteSpace(m.TargetVelRegister) &&
+                !System.Text.RegularExpressions.Regex.IsMatch(m.TargetVelRegister.Trim(), writeRegPattern, System.Text.RegularExpressions.RegexOptions.IgnoreCase))
+                issues.Add(new("Error", "VAL_REAL_AXIS_REGISTER", path, $"축 '{ax.Id}': 목표 속도 레지스터 '{m.TargetVelRegister}'는 {writeHint}여야 합니다."));
+            if (!System.Text.RegularExpressions.Regex.IsMatch((m.ActualPosRegister ?? "").Trim(), readRegPattern, System.Text.RegularExpressions.RegexOptions.IgnoreCase))
+                issues.Add(new("Error", "VAL_REAL_AXIS_REGISTER", path, $"축 '{ax.Id}': 현재 위치 레지스터 '{m.ActualPosRegister}'는 {readHint}여야 합니다."));
             if (m.CountsPerUnit <= 0)
                 issues.Add(new("Error", "VAL_REAL_AXIS_SCALE", path, $"축 '{ax.Id}': 단위당 값(countsPerUnit)은 0보다 커야 합니다."));
         }

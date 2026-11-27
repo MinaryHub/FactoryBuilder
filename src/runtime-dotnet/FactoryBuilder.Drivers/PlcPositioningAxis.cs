@@ -25,27 +25,32 @@ public sealed class PlcPositioningAxis : IAxisMotionProvider
 {
     // PLC가 [이동 중]을 보이기 전에 짧은 이동이 끝나 버린 경우를 판단하기 위한 최소 대기
     private static readonly TimeSpan MoveAckGrace = TimeSpan.FromMilliseconds(200);
+    private static readonly TimeSpan StopPulseMin = TimeSpan.FromMilliseconds(120);
+    private static readonly TimeSpan StopPulseMax = TimeSpan.FromSeconds(2);
 
     private readonly AxisSpec _axis;
     private readonly AxisMotionSpec _m;
     private readonly IProcessImageBus _bus;
     private readonly IRealRegisterAccess _regs;
     private readonly int _homeStartCh, _homeDoneCh, _moveStartCh, _busyCh;
-    private readonly int? _alarmCh;
+    private readonly int? _alarmCh, _stopCh;
 
     private bool _homeRequested;
     private long _homeStartedTs;
     private bool _moveRequested;
     private long _moveRequestedTs;
     private bool _movePending;
+    private bool _stopRequested;
+    private long _stopRequestedTs;
     private double _target;
 
     public string TargetKey => $"axis:{_axis.Id}:target";
+    public string VelKey => $"axis:{_axis.Id}:vel";
     public string ActualKey => $"axis:{_axis.Id}:actual";
     public string AxisId => _axis.Id;
 
     public PlcPositioningAxis(AxisSpec axis, IProcessImageBus bus, IRealRegisterAccess regs,
-        int homeStartCh, int homeDoneCh, int moveStartCh, int busyCh, int? alarmCh)
+        int homeStartCh, int homeDoneCh, int moveStartCh, int busyCh, int? alarmCh, int? stopCh = null)
     {
         _axis = axis;
         _m = axis.Motion ?? throw new ArgumentException($"{axis.Id}: motion 설정이 없습니다.");
@@ -56,6 +61,7 @@ public sealed class PlcPositioningAxis : IAxisMotionProvider
         _moveStartCh = moveStartCh;
         _busyCh = busyCh;
         _alarmCh = alarmCh;
+        _stopCh = stopCh;
     }
 
     public bool SupportsHoming => true;
@@ -72,7 +78,14 @@ public sealed class PlcPositioningAxis : IAxisMotionProvider
             return CommandResult.Rejected($"{_axis.Id}: 목표 위치 {target}가 PLC 값 범위를 넘습니다 (단위당 값 {_m.CountsPerUnit}).");
         }
         _regs.SetRegister(TargetKey, (int)counts);
+        if (!string.IsNullOrWhiteSpace(_m.TargetVelRegister))
+        {
+            var velCounts = Math.Round(Math.Abs(velocity) * _m.CountsPerUnit);
+            var clampedVel = (int)Math.Clamp(velCounts, 1.0, int.MaxValue);
+            _regs.SetRegister(VelKey, clampedVel);
+        }
         _target = target;
+        _stopRequested = false;
         _moveRequested = true;
         _movePending = true;
         _moveRequestedTs = Stopwatch.GetTimestamp();
@@ -83,10 +96,16 @@ public sealed class PlcPositioningAxis : IAxisMotionProvider
     {
         _moveRequested = false;
         _movePending = false;
+        if (_stopCh.HasValue)
+        {
+            _stopRequested = true;
+            _stopRequestedTs = Stopwatch.GetTimestamp();
+        }
     }
 
     public void StartHoming()
     {
+        _stopRequested = false;
         _homeRequested = true;
         _homeStartedTs = Stopwatch.GetTimestamp();
     }
@@ -103,7 +122,25 @@ public sealed class PlcPositioningAxis : IAxisMotionProvider
         var snap = _bus.ReadAxis(_axis.AxisIndex);
         var actual = _regs.TryGetRegister(ActualKey, out var raw) ? raw / _m.CountsPerUnit : snap.ActualPos;
 
+        if (_bus.IsEStopLatched)
+        {
+            // 비상정지가 걸리면 대기 중이던 모든 PLC 요청(이동·원점·정지)을 즉시 비워, 해제 직후 의도치 않은 재기동을 원천 차단한다
+            _homeRequested = false;
+            _moveRequested = false;
+            _movePending = false;
+            _stopRequested = false;
+        }
+
         if (_homeRequested && homed) _homeRequested = false;
+
+        if (_stopRequested)
+        {
+            var elapsed = Stopwatch.GetElapsedTime(_stopRequestedTs);
+            if ((!busy && elapsed >= StopPulseMin) || elapsed >= StopPulseMax)
+            {
+                _stopRequested = false;
+            }
+        }
 
         if (_moveRequested)
         {
@@ -132,5 +169,9 @@ public sealed class PlcPositioningAxis : IAxisMotionProvider
     {
         _bus.WriteDo(_homeStartCh, _homeRequested);
         _bus.WriteDo(_moveStartCh, _moveRequested);
+        if (_stopCh is { } stopCh)
+        {
+            _bus.WriteDo(stopCh, _stopRequested);
+        }
     }
 }

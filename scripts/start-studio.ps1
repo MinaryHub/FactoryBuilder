@@ -19,4 +19,5 @@ Write-Host "[3/4] Building L2/L3 .NET 9 Control Framework & Codegen..." -Foregro
 dotnet build "src/runtime-dotnet/FactoryBuilder.sln" -m:1 --disable-build-servers --configfile "src/runtime-dotnet/NuGet.offline.Config" -p:RestorePackagesPath="src/runtime-dotnet/.packages"
 
 Write-Host "[4/4] Starting FactoryBuilder Studio & BangDB Historian Host on http://127.0.0.1:5180 ..." -ForegroundColor Green
-& "$RepoRoot/src/runtime-dotnet/FactoryBuilder.Host/bin/Debug/net9.0/FactoryBuilder.Host.exe"
+$HostExe = Get-ChildItem "$RepoRoot/src/runtime-dotnet/FactoryBuilder.Host/bin/Debug/*/FactoryBuilder.Host.exe" | Sort-Object LastWriteTime -Descending | Select-Object -First 1 -ExpandProperty FullName
+& $HostExe

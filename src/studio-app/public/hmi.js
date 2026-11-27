@@ -22,6 +22,9 @@
 
     document.getElementById('hmiRecipeSelect').addEventListener('change', async e => {
       const res = await apiPost('/api/command/recipe', { recipeId: e.target.value });
+      if (!res.accepted && telemetry?.activeRecipeId) {
+        e.target.value = telemetry.activeRecipeId;
+      }
       showToast(res.message, res.accepted);
     });
 
@@ -35,8 +38,11 @@
       showToast(res.message || 'E84 Unload 시작', res.accepted !== false);
     });
 
-    document.getElementById('hmiRoleBtn').addEventListener('click', () => {
+    document.getElementById('hmiRoleBtn').addEventListener('click', async () => {
       if (currentRole !== 'Operator') {
+        if (authToken) {
+          try { await apiPost('/api/auth/logout', {}); } catch { /* ignore */ }
+        }
         currentRole = 'Operator';
         authToken = '';
         updateRoleUi();
@@ -171,6 +177,20 @@
 
     document.getElementById('hmiSubInfo').textContent =
       `비상정지: ${telemetry.estopLatched ? '걸림' : '정상'} · 스캔 #${telemetry.scanCount}`;
+
+    const modeChip = document.getElementById('hmiModeChip');
+    if (modeChip) {
+      const isReal = !!telemetry.realPlantMode;
+      modeChip.textContent = isReal ? '🏭 실장비' : '🧪 가상 설비';
+      modeChip.className = `mono ${isReal ? 'badge-ok' : 'paused-tag'}`;
+      modeChip.title = isReal
+        ? '실장비 모드: 실제 PLC/필드버스 입출력으로 운전 중입니다.'
+        : '가상 설비 모드: 센서·축 응답은 시뮬레이션 값입니다.';
+    }
+    const e84Bar = document.getElementById('hmiE84SimBar');
+    if (e84Bar) {
+      e84Bar.style.display = telemetry.realPlantMode ? 'none' : 'grid';
+    }
 
     // 3-Color Tower Lamp
     const st = telemetry.packMlState;

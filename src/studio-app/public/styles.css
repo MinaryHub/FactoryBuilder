@@ -1619,3 +1619,16 @@ body.view-basic [data-level="expert"] { display: none !important; }
 .real-chip { color: #fdba74; border-color: #c2410c; background: rgba(194, 65, 12, 0.18); font-weight: 700; }
 .real-axis-head { display: flex; align-items: center; gap: 10px; margin: 12px 0 6px; flex-wrap: wrap; }
 .real-axis-head .subtext { flex: 1; min-width: 240px; }
+.sim-only-real-banner {
+  margin: 0 0 10px 0; padding: 9px 12px; border-radius: 8px;
+  border: 1px solid rgba(245, 158, 11, 0.55); background: rgba(245, 158, 11, 0.14);
+  color: #fde68a; font-size: 12.5px; font-weight: 700;
+}
+body.real-mode-active .tab-btn[data-tab="tab-vision"]::after,
+body.real-mode-active .tab-btn[data-tab="tab-logistics"]::after,
+body.real-mode-active .tab-btn[data-tab="tab-trace-apc"]::after {
+  content: " (가상)";
+  font-size: 10px;
+  color: #fbbf24;
+  font-weight: 700;
+}

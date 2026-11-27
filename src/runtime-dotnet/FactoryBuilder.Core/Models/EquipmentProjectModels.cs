@@ -97,9 +97,17 @@ public sealed class IoPointSpec
     public string? DriverId { get; set; }
 
     /// <summary>
-    /// 드라이버 안의 주소. Modbus TCP: DI는 "DI:0"(이산 입력, FC02) 또는 "COIL:0"(코일 읽기, FC01), DO는 "COIL:0"(FC0F 쓰기).
+    /// 드라이버 안의 주소.
+    /// - Modbus TCP: DI는 "DI:n" / "COIL:n", DO는 "COIL:n", AI는 "IR:n" / "HR:n", AO는 "HR:n"
+    /// - MELSEC MC 3E: DI는 "X:n" / "M:n" / "B:n", DO는 "Y:n" / "M:n" / "B:n", AI/AO는 "D:n" / "W:n"
     /// </summary>
     public string? Address { get; set; }
+
+    /// <summary>아날로그(AI/AO) 단위 환산 배율 (공학값 = PLC 원시값 / Scale + Offset, 기본 1.0).</summary>
+    public double Scale { get; set; } = 1.0;
+
+    /// <summary>아날로그(AI/AO) 오프셋 (기본 0.0).</summary>
+    public double Offset { get; set; } = 0.0;
 }
 
 public sealed class AxisSpec
@@ -134,10 +142,14 @@ public sealed class AxisMotionSpec
     public string MoveStartDo { get; set; } = "";
     /// <summary>이동 중 (PLC→PC)</summary>
     public string BusyDi { get; set; } = "";
+    /// <summary>축 정지 요청 (PC→PLC, 선택 — 지정 시 Stop/비상정지 때 감속 정지 요청을 PLC로 보낸다)</summary>
+    public string? StopDo { get; set; }
     /// <summary>축 알람 (PLC→PC, 선택)</summary>
     public string? AlarmDi { get; set; }
     /// <summary>목표 위치 레지스터 (PC→PLC, 32비트)</summary>
     public string TargetPosRegister { get; set; } = "";
+    /// <summary>목표 속도 레지스터 (PC→PLC, 32비트, 선택 — 지정 시 단위/초 × countsPerUnit 값을 보낸다)</summary>
+    public string? TargetVelRegister { get; set; }
     /// <summary>현재 위치 레지스터 (PLC→PC, 32비트)</summary>
     public string ActualPosRegister { get; set; } = "";
     /// <summary>위치 1단위(mm·deg)당 PLC 값. 예: 0.001mm 단위면 1000</summary>

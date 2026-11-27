@@ -19,13 +19,21 @@ using FactoryBuilder.Sequencer.Testing;
 using Microsoft.Extensions.FileProviders;
 
 var builder = WebApplication.CreateBuilder(args);
+var corsOrigins = (Environment.GetEnvironmentVariable("FB_CORS_ORIGINS") ?? "")
+    .Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries);
 builder.Services.AddCors(options =>
 {
-    options.AddDefaultPolicy(policy => policy.AllowAnyOrigin().AllowAnyHeader().AllowAnyMethod());
+    options.AddDefaultPolicy(policy =>
+    {
+        if (corsOrigins.Length > 0)
+        {
+            policy.WithOrigins(corsOrigins).AllowAnyHeader().AllowAnyMethod();
+        }
+    });
 });
 
 var app = builder.Build();
-app.UseCors();
+if (corsOrigins.Length > 0) app.UseCors();
 app.UseWebSockets();
 
 var repoRoot = FindRepoRoot(AppContext.BaseDirectory) ?? Directory.GetCurrentDirectory();
@@ -106,6 +114,13 @@ UserRole ResolveCallerRole(HttpRequest req) =>
         req.Headers["X-FB-Role"].FirstOrDefault(),
         trustLoopback && IsLocalRequest(req) ? UserRole.Engineer : UserRole.Operator);
 
+string ResolveActor(HttpRequest req)
+{
+    var role = ResolveCallerRole(req);
+    var ip = req.HttpContext.Connection.RemoteIpAddress?.ToString() ?? "local";
+    return $"{role}@{ip}";
+}
+
 
 void EnsureBaselineSnapshot(EquipmentProject proj)
 {
@@ -123,7 +138,7 @@ IResult? CheckRoleGuard(HttpRequest req, UserRole minimumRole, string operationN
 {
     var role = ResolveCallerRole(req);
     if (UserRoleAuthManager.IsPermitted(role, minimumRole)) return null;
-    controller.AuditStore.Append("AuthDenied", operationName, $"Blocked '{operationName}' for role '{role}' (requires '{minimumRole}').");
+    controller.AuditStore.Append("AuthDenied", operationName, $"Blocked '{operationName}' for role '{role}' (requires '{minimumRole}').", ResolveActor(req));
     return Results.Json(new
     {
         accepted = false,
@@ -133,17 +148,30 @@ IResult? CheckRoleGuard(HttpRequest req, UserRole minimumRole, string operationN
 
 using var loopCts = new CancellationTokenSource();
 // 실제 스캔 간격·실행 시간 계측 (가공 없음). /api/diagnostics/scan-timing 으로 조회
-var scanProbe = new ScanTimingProbe(targetPeriodMs: 10.0);
-// 실제 시간으로 도는 루프이므로 RT 진단 지터를 실측한다 (테스트·FAT 같은 단계 실행에서는 측정하지 않음)
+var initialPeriodMs = Math.Clamp(controller.Context.Project.Equipment.SequenceScanCycleMs, 2, 100);
+var scanProbe = new ScanTimingProbe(targetPeriodMs: initialPeriodMs);
+// 실제 시간으로 도는 루프이므로 RT 진단 지터를 실측하고, BangDB 기록은 비동기 Channel 워커로 분리해 스캔 지터를 막는다
 controller.RtMonitor.MeasureWallClock = true;
+controller.AsyncPersistence = true;
 var runtimeLoop = Task.Run(async () =>
 {
-    using var timer = new PeriodicTimer(TimeSpan.FromMilliseconds(10));
+    var currentPeriodMs = initialPeriodMs;
+    using var timer = new PeriodicTimer(TimeSpan.FromMilliseconds(currentPeriodMs));
+    var prevTickTs = System.Diagnostics.Stopwatch.GetTimestamp();
     while (await timer.WaitForNextTickAsync(loopCts.Token))
     {
         var tickStart = System.Diagnostics.Stopwatch.GetTimestamp();
-        controller.StepCycle(10.0);
+        var elapsedMs = Math.Clamp(System.Diagnostics.Stopwatch.GetElapsedTime(prevTickTs, tickStart).TotalMilliseconds, 1.0, 250.0);
+        prevTickTs = tickStart;
+        controller.StepCycle(elapsedMs);
         scanProbe.Record(tickStart, System.Diagnostics.Stopwatch.GetElapsedTime(tickStart).TotalMilliseconds);
+
+        var desiredPeriodMs = Math.Clamp(controller.Context.Project.Equipment.SequenceScanCycleMs, 2, 100);
+        if (desiredPeriodMs != currentPeriodMs)
+        {
+            currentPeriodMs = desiredPeriodMs;
+            timer.Period = TimeSpan.FromMilliseconds(currentPeriodMs);
+        }
     }
 }, loopCts.Token);
 
@@ -155,7 +183,19 @@ app.MapPost("/api/diagnostics/scan-timing/reset", (HttpRequest req) =>
     return Results.Json(new { accepted = true, message = "스캔 타이밍 계측을 초기화했습니다." });
 });
 
-object BuildTelemetrySnapshot()
+// 무거운 진단 데이터(13개 드라이버·OPC-UA·래더·OEE·웨이퍼맵·감사 로그 등)는 2Hz(500ms) 주기로 캐시하고,
+// 빠른 실시간 상태(스캔·축·I/O·유닛·알람)만 20Hz로 갱신해 WebSocket 락 경합과 GC 부하를 대폭 줄인다.
+var heavyCacheSync = new Lock();
+long heavyCacheTs = 0;
+object? cachedDrivers = null, cachedSdks = null, cachedEcSlaves = null, cachedOpcUa = null, cachedCcLink = null,
+    cachedDeviceNet = null, cachedProfinet = null, cachedFocas = null, cachedGemTraces = null, cachedStepTimings = null,
+    cachedFdc = null, cachedActuatorTimings = null, cachedLadder = null, cachedWaferMap = null, cachedOee = null, cachedAudit = null;
+
+var wsFrameSync = new Lock();
+long wsFrameTs = 0;
+byte[] wsCachedFrame = [];
+
+object BuildTelemetrySnapshot(bool forceFreshHeavy = false)
 {
     var ctx = controller.Context;
     var diMask = ctx.Bus.ReadDiMask();
@@ -163,6 +203,38 @@ object BuildTelemetrySnapshot()
     var countUnit = controller.Units.FirstOrDefault(u => u.HasCycleCompleteNode);
     var lastTactMs = countUnit?.LastCycleTimeMs ?? 0.0;
     var uph = lastTactMs > 0 ? Math.Round(3_600_000.0 / lastTactMs, 1) : 0.0;
+
+    object? driversSnap, sdksSnap, ecSnap, opcSnap, ccSnap, dnSnap, pnSnap, focasSnap, gemSnap,
+        stepTimingsSnap, fdcSnap, actTimingsSnap, ladderSnap, waferSnap, oeeSnap, auditSnap;
+    lock (heavyCacheSync)
+    {
+        var nowTs = System.Diagnostics.Stopwatch.GetTimestamp();
+        if (forceFreshHeavy || heavyCacheTs == 0 || System.Diagnostics.Stopwatch.GetElapsedTime(heavyCacheTs, nowTs).TotalMilliseconds >= 500.0)
+        {
+            cachedDrivers = controller.Drivers.GetDriverSnapshots();
+            cachedSdks = controller.Drivers.GetHardwareSdkDiagnostics();
+            cachedEcSlaves = controller.Drivers.GetEtherCatSlaves();
+            cachedOpcUa = controller.Drivers.GetOpcUaNodes();
+            cachedCcLink = controller.Drivers.GetCCLinkStations();
+            cachedDeviceNet = controller.Drivers.GetDeviceNetNodes();
+            cachedProfinet = controller.Drivers.GetProfinetSlots();
+            cachedFocas = controller.Drivers.GetFanucFocasTelemetry();
+            cachedGemTraces = controller.Drivers.GetSecsGemTraces().Take(25).ToList();
+            cachedStepTimings = controller.GetAllStepTimings();
+            cachedFdc = controller.Analytics.GetHealthSnapshot();
+            cachedActuatorTimings = controller.Commissioning.GetActuatorResponseStats();
+            cachedLadder = controller.GetLadderRungs();
+            cachedWaferMap = controller.WaferMap.GetSnapshot();
+            cachedOee = controller.OeeTracker.GetSnapshot(ctx.Alarms.ActiveAlarms);
+            cachedAudit = controller.AuditStore.RecentRecords.Take(35).ToList();
+            heavyCacheTs = nowTs;
+        }
+        driversSnap = cachedDrivers; sdksSnap = cachedSdks; ecSnap = cachedEcSlaves; opcSnap = cachedOpcUa;
+        ccSnap = cachedCcLink; dnSnap = cachedDeviceNet; pnSnap = cachedProfinet; focasSnap = cachedFocas;
+        gemSnap = cachedGemTraces; stepTimingsSnap = cachedStepTimings; fdcSnap = cachedFdc;
+        actTimingsSnap = cachedActuatorTimings; ladderSnap = cachedLadder; waferSnap = cachedWaferMap;
+        oeeSnap = cachedOee; auditSnap = cachedAudit;
+    }
 
     return new
     {
@@ -202,7 +274,20 @@ object BuildTelemetrySnapshot()
             io.Direction,
             io.Channel,
             io.Description,
-            value = io.Direction == "DI" ? ctx.Bus.ReadDi(io.Channel) : ctx.Bus.ReadDo(io.Channel)
+            value = io.Direction switch
+            {
+                "DI" => ctx.Bus.ReadDi(io.Channel),
+                "DO" => ctx.Bus.ReadDo(io.Channel),
+                "AI" => Math.Abs(ctx.Bus.ReadAi(io.Channel)) >= 0.5,
+                "AO" => Math.Abs(ctx.Bus.ReadAo(io.Channel)) >= 0.5,
+                _ => false
+            },
+            analogValue = io.Direction switch
+            {
+                "AI" => (double?)Math.Round(ctx.Bus.ReadAi(io.Channel), 3),
+                "AO" => (double?)Math.Round(ctx.Bus.ReadAo(io.Channel), 3),
+                _ => null
+            }
         }),
         axes = ctx.Project.Axes.Select(ax =>
         {
@@ -220,8 +305,8 @@ object BuildTelemetrySnapshot()
                 isHomed = snap.IsHomed
             };
         }),
-        cylinders = controller.Simulator.GetCylinderTelemetry(),
-        vacuums = controller.Simulator.GetVacuumTelemetry(),
+        cylinders = controller.GetCylinderTelemetry(),
+        vacuums = controller.GetVacuumTelemetry(),
         units = controller.Units.Select(u => new
         {
             u.UnitId,
@@ -235,16 +320,16 @@ object BuildTelemetrySnapshot()
             u.IsStepPaused,
             breakpoints = u.Breakpoints
         }),
-        drivers = controller.Drivers.GetDriverSnapshots(),
-        hardwareSdks = controller.Drivers.GetHardwareSdkDiagnostics(),
-        etherCatSlaves = controller.Drivers.GetEtherCatSlaves(),
-        opcUaNodes = controller.Drivers.GetOpcUaNodes(),
-        ccLinkStations = controller.Drivers.GetCCLinkStations(),
-        deviceNetNodes = controller.Drivers.GetDeviceNetNodes(),
-        profinetSlots = controller.Drivers.GetProfinetSlots(),
-        focasCnc = controller.Drivers.GetFanucFocasTelemetry(),
-        secsGemTraces = controller.Drivers.GetSecsGemTraces().Take(25),
-        stepTimings = controller.GetAllStepTimings(),
+        drivers = driversSnap,
+        hardwareSdks = sdksSnap,
+        etherCatSlaves = ecSnap,
+        opcUaNodes = opcSnap,
+        ccLinkStations = ccSnap,
+        deviceNetNodes = dnSnap,
+        profinetSlots = pnSnap,
+        focasCnc = focasSnap,
+        secsGemTraces = gemSnap,
+        stepTimings = stepTimingsSnap,
         visionLatest = controller.Vision.LatestRecord,
         visionStats = new
         {
@@ -252,17 +337,32 @@ object BuildTelemetrySnapshot()
             pass = controller.Vision.PassCount,
             ng = controller.Vision.NgCount
         },
-        fdcHealth = controller.Analytics.GetHealthSnapshot(),
+        fdcHealth = fdcSnap,
         ioForces = controller.Commissioning.GetActiveForces(),
-        actuatorTimings = controller.Commissioning.GetActuatorResponseStats(),
-        ladderRungs = controller.GetLadderRungs(),
-        waferMap = controller.WaferMap.GetSnapshot(),
-        oee = controller.OeeTracker.GetSnapshot(ctx.Alarms.ActiveAlarms),
+        actuatorTimings = actTimingsSnap,
+        ladderRungs = ladderSnap,
+        waferMap = waferSnap,
+        oee = oeeSnap,
         faults = controller.Simulator.Faults,
         activeAlarms = ctx.Alarms.ActiveAlarms,
         recentLogs = controller.RecentLogs.Take(35),
-        auditRecords = controller.AuditStore.RecentRecords.Take(35)
+        auditRecords = auditSnap
     };
+}
+
+byte[] GetSharedWebSocketTelemetryBytes()
+{
+    lock (wsFrameSync)
+    {
+        var now = System.Diagnostics.Stopwatch.GetTimestamp();
+        if (wsCachedFrame.Length > 0 && System.Diagnostics.Stopwatch.GetElapsedTime(wsFrameTs, now).TotalMilliseconds < 40.0)
+        {
+            return wsCachedFrame;
+        }
+        wsCachedFrame = JsonSerializer.SerializeToUtf8Bytes(BuildTelemetrySnapshot(forceFreshHeavy: false), EquipmentProject.JsonOptions);
+        wsFrameTs = now;
+        return wsCachedFrame;
+    }
 }
 
 app.MapGet("/api/templates", () =>
@@ -328,19 +428,28 @@ app.MapPost("/api/auth/login", (HttpRequest req, AuthLoginDto dto) =>
     }
     if (ok && session is not null)
     {
-        controller.AuditStore.Append("AuthLogin", session.Role.ToString(), msg);
+        controller.AuditStore.Append("AuthLogin", session.Role.ToString(), msg, $"{session.Role}@{clientKey}");
         return Results.Json(new
         {
             accepted = true,
             token = session.Token,
             role = session.Role.ToString(),
             displayName = session.DisplayName,
+            expiresAtUtc = session.ExpiresAtUtc,
             message = msg
         }, EquipmentProject.JsonOptions);
     }
 
-    controller.AuditStore.Append("AuthFailed", dto.Role, msg);
+    controller.AuditStore.Append("AuthFailed", dto.Role, msg, $"Anonymous@{clientKey}");
     return Results.Json(new { accepted = false, message = msg }, EquipmentProject.JsonOptions, statusCode: 401);
+});
+
+app.MapPost("/api/auth/logout", (HttpRequest req) =>
+{
+    var actor = ResolveActor(req);
+    var revoked = authManager.RevokeToken(req.Headers["X-FB-Token"].FirstOrDefault());
+    if (revoked) controller.AuditStore.Append("AuthLogout", "Session", "권한 잠금(로그아웃)으로 세션 토큰을 폐기했습니다.", actor);
+    return Results.Json(new { accepted = true, revoked, message = "운전자(Operator) 모드로 잠금 전환되었습니다." }, EquipmentProject.JsonOptions);
 });
 
 // 수동 조작(축 이동·실린더·진공·강제 출력)은 자동 운전 중에는 막는다. 시퀀스와 수동 명령이 같은 출력을 다투면
@@ -730,8 +839,13 @@ app.MapGet("/api/vision/archive/{fileName}", (string fileName) =>
     return bmp is not null ? Results.File(bmp, "image/bmp") : Results.NotFound();
 });
 
-app.MapPost("/api/vision/inspect", (VisionTriggerDto dto) =>
+app.MapPost("/api/vision/inspect", (HttpRequest req, VisionTriggerDto dto) =>
 {
+    if (CheckRoleGuard(req, UserRole.Engineer, "VisionInspect") is { } denied) return denied;
+    if (controller.RealPlantMode)
+    {
+        return Results.Json(new { accepted = false, message = "실장비 모드에서는 가상 비전 검사 시뮬레이션을 실행할 수 없습니다." }, EquipmentProject.JsonOptions, statusCode: 409);
+    }
     var eqId = controller.Context.Project.Equipment.Id;
     var tol = controller.Context.Recipes.GetParam("VisionToleranceMm", 0.150);
     var rec = controller.Vision.RunInspection(
@@ -976,8 +1090,9 @@ app.MapPost("/api/drivers/secsgem/control-state", (HttpRequest req, GemControlSt
     }, EquipmentProject.JsonOptions);
 });
 
-app.MapPost("/api/drivers/secsgem/rcmd", (GemHostRcmdDto dto) =>
+app.MapPost("/api/drivers/secsgem/rcmd", (HttpRequest req, GemHostRcmdDto dto) =>
 {
+    if (CheckRoleGuard(req, UserRole.Engineer, "HostRcmd") is { } denied) return denied;
     var res = controller.ExecuteHostRemoteCommand(dto.Rcmd, dto.Parameters);
     return Results.Json(res, EquipmentProject.JsonOptions);
 });
@@ -1006,12 +1121,13 @@ app.MapGet("/api/drivers/industrial", () => Results.Json(new
 app.MapGet("/api/production/wafermap", () =>
     Results.Json(controller.WaferMap.GetSnapshot(), EquipmentProject.JsonOptions));
 
-app.MapPost("/api/production/wafermap/toggle-skip", (WaferDieSkipDto dto) =>
+app.MapPost("/api/production/wafermap/toggle-skip", (HttpRequest req, WaferDieSkipDto dto) =>
 {
+    if (CheckRoleGuard(req, UserRole.Engineer, "WaferDieSkip") is { } denied) return denied;
     var ok = controller.WaferMap.ToggleDieSkip(dto.Row, dto.Col);
     if (ok)
     {
-        controller.AuditStore.Append("WaferDieSkip", $"({dto.Row},{dto.Col})", $"Toggled die skip mask at Row={dto.Row}, Col={dto.Col}.");
+        controller.AuditStore.Append("WaferDieSkip", $"({dto.Row},{dto.Col})", $"Toggled die skip mask at Row={dto.Row}, Col={dto.Col}.", ResolveActor(req));
     }
     return Results.Json(new { accepted = ok, waferMap = controller.WaferMap.GetSnapshot() }, EquipmentProject.JsonOptions);
 });
@@ -1021,7 +1137,7 @@ app.MapPost("/api/production/wafermap/reset", (HttpRequest req) =>
     if (CheckRoleGuard(req, UserRole.Engineer, "ResetWaferMap") is { } denied) return denied;
     var eq = controller.Context.Project.Equipment;
     controller.WaferMap.ResetMap(eq.Id, eq.Domain);
-    controller.AuditStore.Append("WaferMapReset", eq.Id, "Initialized new SEMI E142 substrate map.");
+    controller.AuditStore.Append("WaferMapReset", eq.Id, "Initialized new SEMI E142 substrate map.", ResolveActor(req));
     return Results.Json(new { accepted = true, waferMap = controller.WaferMap.GetSnapshot() }, EquipmentProject.JsonOptions);
 });
 
@@ -1040,8 +1156,9 @@ app.MapGet("/api/production/oee", () =>
 app.MapPost("/api/production/oee/reset", (HttpRequest req) =>
 {
     if (CheckRoleGuard(req, UserRole.Engineer, "ResetOee") is { } denied) return denied;
-    controller.OeeTracker.ResetShiftCounters(zeroBaseline: false);
-    controller.AuditStore.Append("OeeShiftReset", controller.Context.Project.Equipment.Id, "Reset SEMI E10 shift OEE/MTBF/MTTR counters.");
+    var zero = controller.RealPlantMode || Environment.GetEnvironmentVariable("FB_SEED_DEMO_DATA") != "1";
+    controller.OeeTracker.ResetShiftCounters(zeroBaseline: zero);
+    controller.AuditStore.Append("OeeShiftReset", controller.Context.Project.Equipment.Id, "Reset SEMI E10 shift OEE/MTBF/MTTR counters.", ResolveActor(req));
     return Results.Json(new { accepted = true, oee = controller.OeeTracker.GetSnapshot(controller.Context.Alarms.ActiveAlarms) }, EquipmentProject.JsonOptions);
 });
 
@@ -1056,10 +1173,10 @@ app.MapPost("/api/diagnostics/io-force", (HttpRequest req, IoForceRequestDto dto
 {
     if (CheckRoleGuard(req, UserRole.Engineer, "IoForceOverride") is { } denied) return denied;
     if (dto.ForcedValue is not null && CheckManualAllowed("IoForceOverride") is { } busy) return busy;
-    var res = controller.Commissioning.SetForce(controller.Context, dto.IoId, dto.ForcedValue);
+    var res = controller.Commissioning.SetForce(controller.Context, dto.IoId, dto.ForcedValue, realPlantMode: controller.RealPlantMode);
     if (res.Accepted)
     {
-        controller.AuditStore.Append("IoForce", dto.IoId, res.Message);
+        controller.AuditStore.Append("IoForce", dto.IoId, res.Message, ResolveActor(req));
         controller.LogEvent("Commissioning", res.Message);
     }
     return Results.Json(new
@@ -1067,14 +1184,14 @@ app.MapPost("/api/diagnostics/io-force", (HttpRequest req, IoForceRequestDto dto
         accepted = res.Accepted,
         message = res.Message,
         ioForces = controller.Commissioning.GetActiveForces()
-    }, EquipmentProject.JsonOptions);
+    }, EquipmentProject.JsonOptions, statusCode: res.Accepted ? 200 : 409);
 });
 
 app.MapPost("/api/diagnostics/io-force/clear", (HttpRequest req) =>
 {
     if (CheckRoleGuard(req, UserRole.Engineer, "IoForceClearAll") is { } denied) return denied;
     var cleared = controller.Commissioning.ClearAllForces(controller.Context);
-    controller.AuditStore.Append("IoForceClearAll", controller.Context.Project.Equipment.Id, $"Cleared {cleared} active I/O force overrides.");
+    controller.AuditStore.Append("IoForceClearAll", controller.Context.Project.Equipment.Id, $"Cleared {cleared} active I/O force overrides.", ResolveActor(req));
     controller.LogEvent("Commissioning", $"Cleared all ({cleared}) I/O force overrides.");
     return Results.Json(new { accepted = true, clearedCount = cleared, ioForces = controller.Commissioning.GetActiveForces() }, EquipmentProject.JsonOptions);
 });
@@ -1085,8 +1202,12 @@ app.MapGet("/api/logistics/dashboard", () => Results.Json(new
     fleet = controller.GetFleetDashboardSnapshot()
 }, EquipmentProject.JsonOptions));
 
-app.MapPost("/api/logistics/e84/handoff", (E84HandoffRequestDto dto) =>
+app.MapPost("/api/logistics/e84/handoff", (HttpRequest req, E84HandoffRequestDto dto) =>
 {
+    if (controller.RealPlantMode)
+    {
+        return Results.Json(new { accepted = false, message = "실장비 모드에서는 가상 E84 반송 시뮬레이션을 실행할 수 없습니다." }, EquipmentProject.JsonOptions, statusCode: 409);
+    }
     if (!Enum.TryParse<E84TransferDirection>(dto.Direction, ignoreCase: true, out var dir) || dir == E84TransferDirection.None)
     {
         return Results.BadRequest(new { accepted = false, message = $"Invalid E84 direction '{dto.Direction}'." });
@@ -1094,7 +1215,7 @@ app.MapPost("/api/logistics/e84/handoff", (E84HandoffRequestDto dto) =>
     var (accepted, msg) = controller.E84Port.StartAutomatedHandoff(dir, dto.CarrierId);
     if (accepted)
     {
-        controller.AuditStore.Append("E84Handoff", dir.ToString(), msg);
+        controller.AuditStore.Append("E84Handoff", dir.ToString(), msg, ResolveActor(req));
         controller.LogEvent("E84", msg);
     }
     return Results.Json(new
@@ -1278,8 +1399,9 @@ app.MapGet("/api/traceability/blackbox/capsule", (string? incidentId) =>
     }, EquipmentProject.JsonOptions);
 });
 
-app.MapPost("/api/traceability/blackbox/freeze", (BlackboxFreezeDto dto) =>
+app.MapPost("/api/traceability/blackbox/freeze", (HttpRequest req, BlackboxFreezeDto dto) =>
 {
+    if (CheckRoleGuard(req, UserRole.Engineer, "BlackboxFreeze") is { } denied) return denied;
     var id = controller.ManualFreezeBlackbox(dto.Reason);
     var cap = controller.Blackbox.GetIncidentCapsule(id);
     return Results.Json(new
@@ -1292,15 +1414,16 @@ app.MapPost("/api/traceability/blackbox/freeze", (BlackboxFreezeDto dto) =>
     }, EquipmentProject.JsonOptions);
 });
 
-app.MapGet("/api/status", () => Results.Json(BuildTelemetrySnapshot(), EquipmentProject.JsonOptions));
+app.MapGet("/api/status", () => Results.Json(BuildTelemetrySnapshot(forceFreshHeavy: true), EquipmentProject.JsonOptions));
 
-app.MapPost("/api/command/packml", (PackMlCommandDto dto) =>
+app.MapPost("/api/command/packml", (HttpRequest req, PackMlCommandDto dto) =>
 {
     if (!Enum.TryParse<PackMlCommand>(dto.Command, ignoreCase: true, out var cmd))
     {
         return Results.BadRequest(new { accepted = false, message = $"Unknown PackML command: {dto.Command}" });
     }
     var res = controller.SendPackMlCommand(cmd);
+    controller.AuditStore.Append("PackMlCommand", cmd.ToString(), res.Message, ResolveActor(req));
     return Results.Json(res, EquipmentProject.JsonOptions);
 });
 
@@ -1323,9 +1446,16 @@ app.MapPost("/api/command/manual", (HttpRequest req, ManualCommandDto dto) =>
         "Vacuum" => ctx.Vacuums.TryGetValue(dto.Target, out var vac)
             ? (dto.Argument.Equals("Suction", StringComparison.OrdinalIgnoreCase) ? vac.SuctionOn() : vac.ReleaseWithBlow())
             : FactoryBuilder.Core.Devices.CommandResult.Rejected($"Vacuum '{dto.Target}' not found."),
+        "AnalogOut" => double.TryParse(dto.Argument, System.Globalization.NumberStyles.Float, System.Globalization.CultureInfo.InvariantCulture, out var aoVal)
+            ? (ctx.WriteAnalogOutput(dto.Target, aoVal)
+                ? FactoryBuilder.Core.Devices.CommandResult.Ok($"AO {dto.Target} = {aoVal:F2}")
+                : FactoryBuilder.Core.Devices.CommandResult.Rejected($"아날로그 출력 '{dto.Target}' 쓰기 거부 (미정의 또는 비상정지 상태)."))
+            : FactoryBuilder.Core.Devices.CommandResult.Rejected("올바른 아날로그 출력 숫자를 입력하세요."),
         _ => FactoryBuilder.Core.Devices.CommandResult.Rejected($"Unsupported manual command kind: {dto.Kind}")
     };
-    controller.LogEvent("Manual", $"{dto.Kind} {dto.Target}({dto.Argument}) -> {(res.Accepted ? "OK" : res.Message)}");
+    var summary = $"{dto.Kind} {dto.Target}({dto.Argument}) -> {(res.Accepted ? "OK" : res.Message)}";
+    controller.AuditStore.Append("ManualCommand", $"{dto.Kind}:{dto.Target}", summary, ResolveActor(req));
+    controller.LogEvent("Manual", summary);
     return Results.Json(res, EquipmentProject.JsonOptions);
 });
 
@@ -1333,16 +1463,25 @@ app.MapPost("/api/command/signal", (HttpRequest req, SignalToggleDto dto) =>
 {
     if (CheckRoleGuard(req, UserRole.Engineer, "ForceHandshakeSignal") is { } denied) return denied;
     var ok = controller.Context.WriteSignal(dto.SignalId, dto.Value);
-    if (ok) controller.LogEvent("Signal", $"Handshake signal '{dto.SignalId}' manually set to {dto.Value}");
+    if (ok)
+    {
+        controller.AuditStore.Append("HandshakeSignal", dto.SignalId, $"Set to {dto.Value}", ResolveActor(req));
+        controller.LogEvent("Signal", $"Handshake signal '{dto.SignalId}' manually set to {dto.Value}");
+    }
     return Results.Json(new { accepted = ok, message = ok ? $"{dto.SignalId} = {dto.Value}" : "Signal not found." });
 });
 
-app.MapPost("/api/command/recipe", (RecipeSelectDto dto) =>
+app.MapPost("/api/command/recipe", (HttpRequest req, RecipeSelectDto dto) =>
 {
+    if (!controller.CanSwitchRecipe(out var busyReason))
+    {
+        controller.AuditStore.Append("RecipeSwitchBlocked", dto.RecipeId, busyReason, ResolveActor(req));
+        return Results.Json(new { accepted = false, message = busyReason }, EquipmentProject.JsonOptions, statusCode: 409);
+    }
     var ok = controller.Context.Recipes.SelectRecipe(dto.RecipeId);
     if (ok)
     {
-        controller.AuditStore.Append("RecipeSelected", dto.RecipeId, $"Switched active process recipe to '{dto.RecipeId}'.");
+        controller.AuditStore.Append("RecipeSelected", dto.RecipeId, $"Switched active process recipe to '{dto.RecipeId}'.", ResolveActor(req));
         controller.LogEvent("Recipe", $"Switched active recipe to '{dto.RecipeId}'.");
     }
     return Results.Json(new { accepted = ok, message = ok ? $"Active recipe: {dto.RecipeId}" : "Recipe not found." });
@@ -1408,8 +1547,7 @@ app.Map("/ws/telemetry", async context =>
     using var timer = new PeriodicTimer(TimeSpan.FromMilliseconds(50));
     while (ws.State == WebSocketState.Open && await timer.WaitForNextTickAsync(context.RequestAborted))
     {
-        var json = JsonSerializer.Serialize(BuildTelemetrySnapshot(), EquipmentProject.JsonOptions);
-        var bytes = Encoding.UTF8.GetBytes(json);
+        var bytes = GetSharedWebSocketTelemetryBytes();
         await ws.SendAsync(bytes, WebSocketMessageType.Text, endOfMessage: true, context.RequestAborted);
     }
 });

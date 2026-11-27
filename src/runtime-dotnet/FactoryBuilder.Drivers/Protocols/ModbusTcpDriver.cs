@@ -166,20 +166,39 @@ public sealed class ModbusTcpFieldDriver : IFieldDriverPlugin, IRealIoDriver, IR
         var points = project.IoPoints;
 
         var bindings = new List<ModbusIoBinding>();
+        var analogs = new List<ModbusAnalogBinding>();
         foreach (var p in points.Where(p => string.Equals(p.DriverId, Spec.Id, StringComparison.OrdinalIgnoreCase)))
         {
-            if (!ModbusAddress.TryParse(p.Address, out var addr))
+            if (p.Direction is "DI" or "DO")
             {
-                problems.Add($"{p.Id}: Modbus 주소 '{p.Address}'를 읽을 수 없습니다 (예: DI:0, COIL:0).");
-                continue;
+                if (!ModbusAddress.TryParse(p.Address, out var addr))
+                {
+                    problems.Add($"{p.Id}: Modbus 주소 '{p.Address}'를 읽을 수 없습니다 (예: DI:0, COIL:0).");
+                    continue;
+                }
+                var isInput = p.Direction == "DI";
+                if (!isInput && addr.Area != ModbusArea.Coil)
+                {
+                    problems.Add($"{p.Id}: 출력(DO)은 COIL 주소만 쓸 수 있습니다.");
+                    continue;
+                }
+                bindings.Add(new ModbusIoBinding(p.Channel, isInput, addr));
             }
-            var isInput = p.Direction == "DI";
-            if (!isInput && addr.Area != ModbusArea.Coil)
+            else if (p.Direction is "AI" or "AO")
             {
-                problems.Add($"{p.Id}: 출력(DO)은 COIL 주소만 쓸 수 있습니다.");
-                continue;
+                if (!ModbusRegisterAddress.TryParse(p.Address, out var regAddr))
+                {
+                    problems.Add($"{p.Id}: 아날로그 Modbus 주소 '{p.Address}'를 읽을 수 없습니다 (예: IR:0, HR:10).");
+                    continue;
+                }
+                var isInput = p.Direction == "AI";
+                if (!isInput && regAddr.Area != ModbusRegisterArea.Holding)
+                {
+                    problems.Add($"{p.Id}: 아날로그 출력(AO)은 보유 레지스터(HR) 주소만 쓸 수 있습니다.");
+                    continue;
+                }
+                analogs.Add(new ModbusAnalogBinding(p.Channel, isInput, regAddr, p.Scale, p.Offset));
             }
-            if (p.Direction is "DI" or "DO") bindings.Add(new ModbusIoBinding(p.Channel, isInput, addr));
         }
         // PLC 위치결정 축의 목표·현재 위치 레지스터
         var registers = new List<ModbusRegisterBinding>();
@@ -190,14 +209,20 @@ public sealed class ModbusTcpFieldDriver : IFieldDriverPlugin, IRealIoDriver, IR
             if (ModbusRegisterAddress.TryParse(m.TargetPosRegister, out var tgt) && tgt.Area == ModbusRegisterArea.Holding)
                 registers.Add(new ModbusRegisterBinding($"axis:{ax.Id}:target", tgt, IsWrite: true, lowFirst));
             else problems.Add($"{ax.Id}: 목표 위치 레지스터 '{m.TargetPosRegister}'가 올바르지 않습니다 (보유 레지스터 HR:번호).");
+            if (!string.IsNullOrWhiteSpace(m.TargetVelRegister))
+            {
+                if (ModbusRegisterAddress.TryParse(m.TargetVelRegister, out var vel) && vel.Area == ModbusRegisterArea.Holding)
+                    registers.Add(new ModbusRegisterBinding($"axis:{ax.Id}:vel", vel, IsWrite: true, lowFirst));
+                else problems.Add($"{ax.Id}: 목표 속도 레지스터 '{m.TargetVelRegister}'가 올바르지 않습니다 (보유 레지스터 HR:번호).");
+            }
             if (ModbusRegisterAddress.TryParse(m.ActualPosRegister, out var act))
                 registers.Add(new ModbusRegisterBinding($"axis:{ax.Id}:actual", act, IsWrite: false, lowFirst));
             else problems.Add($"{ax.Id}: 현재 위치 레지스터 '{m.ActualPosRegister}'가 올바르지 않습니다 (HR:번호 또는 IR:번호).");
         }
 
-        if (bindings.Count > 0 || registers.Count > 0)
+        if (bindings.Count > 0 || analogs.Count > 0 || registers.Count > 0)
         {
-            _io = new ModbusTcpIoClient(Spec.Endpoint, bindings, Spec.PollIntervalMs, registers: registers);
+            _io = new ModbusTcpIoClient(Spec.Endpoint, bindings, Spec.PollIntervalMs, registers: registers, analogBindings: analogs);
             _status = "Connecting";
         }
         return problems;
@@ -219,13 +244,23 @@ public sealed class ModbusTcpFieldDriver : IFieldDriverPlugin, IRealIoDriver, IR
 
     public RealIoInputs ReadInputs()
     {
-        if (_io is null) return new RealIoInputs(false, 0, 0, TimeSpan.MaxValue, "매핑 없음");
-        var bound = _io.InputBindings.Aggregate(0UL, (m, b) => m | (1UL << b.Channel));
-        var ok = _io.TryGetInputs(out var mask, out var age);
-        return new RealIoInputs(ok, mask, bound, age, ok ? "" : (_io.LastError.Length > 0 ? _io.LastError : "아직 한 번도 응답이 없습니다"));
+        if (_io is null) return new RealIoInputs(false, Core.Hal.DigitalBankSnapshot.Empty, Core.Hal.DigitalBankSnapshot.Empty, TimeSpan.MaxValue, "매핑 없음");
+        var bound = Core.Hal.DigitalBankSnapshot.Empty;
+        foreach (var b in _io.InputBindings) bound = bound.WithBit(b.Channel, true);
+        var boundAi = _io.AnalogInputBindings.Select(a => a.Channel).ToList();
+        var ok = _io.TryGetInputBanks(out var banks, out var aiVals, out var age);
+        return new RealIoInputs(
+            ok,
+            banks,
+            bound,
+            age,
+            ok ? "" : (_io.LastError.Length > 0 ? _io.LastError : "아직 한 번도 응답이 없습니다"),
+            aiVals,
+            boundAi);
     }
 
-    public void PublishOutputs(ulong doMask) => _io?.SetDesiredOutputs(doMask);
+    public void PublishOutputs(Core.Hal.DigitalBankSnapshot doBanks, IReadOnlyDictionary<int, double>? analogOutputs = null) =>
+        _io?.SetDesiredOutputs(doBanks, analogOutputs);
 
     public DriverTelemetrySnapshot GetSnapshot() => new(
         Spec.Id,

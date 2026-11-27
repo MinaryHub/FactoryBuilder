@@ -35,11 +35,18 @@ public interface IFieldDriverPlugin : IDisposable
     void SyncCycle(EquipmentRuntimeContext ctx);
 }
 
-/// <summary>실장비 입력 스냅샷: 유효 여부, 입력 비트, 이 드라이버가 담당하는 채널, 마지막 성공 이후 시간.</summary>
-public readonly record struct RealIoInputs(bool Valid, ulong InputMask, ulong BoundMask, TimeSpan Age, string Error);
+/// <summary>실장비 입력 스냅샷: 유효 여부, 256비트 입력 뱅크, 담당 채널 뱅크, 아날로그 입력, 마지막 성공 이후 시간.</summary>
+public readonly record struct RealIoInputs(
+    bool Valid,
+    Core.Hal.DigitalBankSnapshot InputBanks,
+    Core.Hal.DigitalBankSnapshot BoundBanks,
+    TimeSpan Age,
+    string Error,
+    IReadOnlyDictionary<int, double>? AnalogInputs = null,
+    IReadOnlyList<int>? BoundAnalogInputs = null);
 
 /// <summary>
-/// 실장비 모드에서 프로세스 이미지와 실제 입출력을 주고받는 드라이버.
+/// 실장비 모드에서 프로세스 이미지와 실제 입출력(최대 256 DI/DO + 32 AI/AO)을 주고받는 드라이버.
 /// 통신은 드라이버 자체 스레드에서 하고, 제어 스캔은 스냅샷 교환만 한다.
 /// </summary>
 public interface IRealIoDriver
@@ -49,7 +56,7 @@ public interface IRealIoDriver
     IReadOnlyList<string> ConfigureRealIo(EquipmentProject project);
     void StopRealIo();
     RealIoInputs ReadInputs();
-    void PublishOutputs(ulong doMask);
+    void PublishOutputs(Core.Hal.DigitalBankSnapshot doBanks, IReadOnlyDictionary<int, double>? analogOutputs = null);
 }
 
 public sealed class FieldDriverManager : IDisposable
@@ -192,16 +199,17 @@ public sealed class FieldDriverManager : IDisposable
                 var ms = Ch(m.MoveStartDo, "DO", "이동 시작", true);
                 var bz = Ch(m.BusyDi, "DI", "이동 중", true);
                 var al = Ch(m.AlarmDi, "DI", "축 알람", false);
+                var st = Ch(m.StopDo, "DO", "축 정지", false);
                 if (hs is null || hd is null || ms is null || bz is null) continue;
-                result.Add(new PlcPositioningAxis(ax, bus, regs, hs.Value, hd.Value, ms.Value, bz.Value, al));
+                result.Add(new PlcPositioningAxis(ax, bus, regs, hs.Value, hd.Value, ms.Value, bz.Value, al, st));
             }
         }
         return result;
     }
 
     /// <summary>
-    /// 실제 입력을 프로세스 이미지에 반영한다. 통신이 끊겼거나 응답이 오래되면 그 드라이버가 담당하는 입력을 모두 OFF로
-    /// 두고(끊김 = 안전 쪽) 문제를 돌려준다. 스캔 시작 시 한 번 부른다.
+    /// 실제 입력(최대 256 DI + 32 AI)을 프로세스 이미지에 반영한다. 통신이 끊겼거나 응답이 오래되면
+    /// 그 드라이버가 담당하는 입력을 모두 OFF / 0.0으로 두고(끊김 = 안전 쪽) 문제를 돌려준다.
     /// </summary>
     public IReadOnlyList<string> ApplyRealInputs(Core.Hal.IProcessImageBus bus, TimeSpan staleAfter)
     {
@@ -212,7 +220,8 @@ public sealed class FieldDriverManager : IDisposable
             {
                 if (drv is not IRealIoDriver io) continue;
                 var snap = io.ReadInputs();
-                if (snap.BoundMask == 0) continue;
+                var hasAnalog = snap.BoundAnalogInputs is { Count: > 0 };
+                if (!snap.BoundBanks.IsAnySet && !hasAnalog) continue;
                 var healthy = snap.Valid && snap.Age <= staleAfter;
                 if (!healthy)
                 {
@@ -220,25 +229,42 @@ public sealed class FieldDriverManager : IDisposable
                         ? $"{io.DriverId}: 입력 응답이 {snap.Age.TotalMilliseconds:F0}ms 동안 없습니다"
                         : $"{io.DriverId}: {snap.Error}");
                 }
-                for (var ch = 0; ch < 64; ch++)
+                if (snap.BoundBanks.IsAnySet)
                 {
-                    if (((snap.BoundMask >> ch) & 1UL) == 0) continue;
-                    bus.WriteDi(ch, healthy && ((snap.InputMask >> ch) & 1UL) != 0);
+                    for (var ch = 0; ch < Core.Hal.IProcessImageBus.MaxDigitalChannels; ch++)
+                    {
+                        if (!snap.BoundBanks.GetBit(ch)) continue;
+                        bus.WriteDi(ch, healthy && snap.InputBanks.GetBit(ch));
+                    }
+                }
+                if (hasAnalog)
+                {
+                    foreach (var ch in snap.BoundAnalogInputs!)
+                    {
+                        var val = healthy && snap.AnalogInputs is not null && snap.AnalogInputs.TryGetValue(ch, out var v) ? v : 0.0;
+                        bus.WriteAi(ch, val);
+                    }
                 }
             }
         }
         return faults;
     }
 
-    /// <summary>프로세스 이미지의 출력을 실장비 드라이버에 넘긴다. 스캔 끝에 한 번 부른다.</summary>
-    public void PublishRealOutputs(Core.Hal.IProcessImageBus bus)
+    /// <summary>프로세스 이미지의 출력(256 DO + 32 AO)을 실장비 드라이버에 넘긴다. 스캔 끝에 한 번 부른다.</summary>
+    public void PublishRealOutputs(Core.Hal.IProcessImageBus bus, IReadOnlyList<int>? aoChannels = null)
     {
-        var mask = bus.ReadDoMask();
+        var banks = bus.ReadDoBanks();
+        Dictionary<int, double>? aoValues = null;
+        if (aoChannels is { Count: > 0 })
+        {
+            aoValues = new Dictionary<int, double>(aoChannels.Count);
+            foreach (var ch in aoChannels) aoValues[ch] = bus.ReadAo(ch);
+        }
         lock (_sync)
         {
             foreach (var (drv, _) in _entries)
             {
-                if (drv is IRealIoDriver io) io.PublishOutputs(mask);
+                if (drv is IRealIoDriver io) io.PublishOutputs(banks, aoValues);
             }
         }
     }

@@ -247,6 +247,20 @@ public sealed class FsmUnitRunner
                     ? CommandResult.Ok($"Signal {action.Target} = {val}")
                     : CommandResult.Rejected($"Handshake signal '{action.Target}' is undefined.");
 
+            case "SetAnalog":
+                double aoVal;
+                if (action.Argument.StartsWith("Recipe.", StringComparison.OrdinalIgnoreCase))
+                {
+                    aoVal = _ctx.Recipes.GetParam(action.Argument[7..].Trim(), 0.0);
+                }
+                else if (!double.TryParse(action.Argument, System.Globalization.NumberStyles.Float, System.Globalization.CultureInfo.InvariantCulture, out aoVal))
+                {
+                    return CommandResult.Rejected($"아날로그 출력 값 '{action.Argument}'이(가) 숫자가 아닙니다.");
+                }
+                return _ctx.WriteAnalogOutput(action.Target, aoVal)
+                    ? CommandResult.Ok($"AO {action.Target} = {aoVal:F2}")
+                    : CommandResult.Rejected($"아날로그 출력 '{action.Target}' 쓰기 거부 (미정의 또는 비상정지 상태).");
+
             case "MoveAxisNamed":
                 if (!_ctx.Axes.TryGetValue(action.Target, out var axis))
                     return CommandResult.Rejected($"Axis '{action.Target}' not found.");
@@ -360,7 +374,19 @@ public sealed class EquipmentController : IDisposable
 
     private long _realIoStartedTimestamp;
     private IReadOnlyList<PlcPositioningAxis> _plcAxes = [];
+    private int[] _aoChannels = [];
     private bool _realIoFaultActive;
+    private readonly System.Threading.Channels.Channel<Action> _persistChannel =
+        System.Threading.Channels.Channel.CreateUnbounded<Action>(new System.Threading.Channels.UnboundedChannelOptions { SingleReader = true, SingleWriter = false });
+    private readonly Task _persistWorker;
+    private int _pendingPersistCount;
+
+    /// <summary>
+    /// true면 BangDB 히스토리안 기록을 백그라운드 Channel 워커로 비동기 처리해 제어 스캔(StepCycle) 지터를 방지한다.
+    /// Host 런타임에서 true로 켜며, 동기 결정론 테스트에서는 기본 false로 유지한다.
+    /// </summary>
+    public bool AsyncPersistence { get; set; }
+
     public const int AlarmRealIoLost = 8100;
     public const int AlarmAxisNotHomed = 8200;
 
@@ -373,15 +399,16 @@ public sealed class EquipmentController : IDisposable
     }
 
     /// <summary>
-    /// 실장비/가상 모드를 적용한다. 실장비 모드에서는 가상 설비가 입력을 쓰지 않고, 프로젝트의 입력은 통신에서 받기 전까지 OFF,
-    /// 출력은 처음 켤 때 OFF로 둔다. 축은 원점이 잡혀야 움직인다.
+    /// 실장비/가상 모드를 적용한다. 실장비 모드에서는 가상 설비가 입력을 쓰지 않고, 프로젝트의 입력은 통신에서 받기 전까지 OFF/0,
+    /// 출력은 처음 켤 때 OFF/0으로 둔다. 축은 원점이 잡혀야 움직인다.
     /// </summary>
     private void ApplyPlantMode(bool coldStart)
     {
         var wasReal = RealPlantMode;
         RealPlantMode = ResolveRealPlantMode(Context.Project);
         SimulationEnabled = !RealPlantMode;
-        // 가상 → 실장비로 바뀌는 순간에는 가상 운전에서 켜져 있던 출력이 실제 장비로 나가면 안 된다: 모두 OFF로 시작
+        _aoChannels = Context.Project.IoPoints.Where(p => p.Direction == "AO").Select(p => p.Channel).Distinct().ToArray();
+        // 가상 → 실장비로 바뀌는 순간에는 가상 운전에서 켜져 있던 출력이 실제 장비로 나가면 안 된다: 모두 OFF/0으로 시작
         var resetOutputs = coldStart || (RealPlantMode && !wasReal);
         foreach (var axis in Context.Axes.Values) axis.RequireHomedForMotion = RealPlantMode;
 
@@ -401,6 +428,8 @@ public sealed class EquipmentController : IDisposable
             {
                 if (io.Direction == "DI") Context.Bus.WriteDi(io.Channel, false);
                 else if (io.Direction == "DO" && resetOutputs) Context.Bus.WriteDo(io.Channel, false);
+                else if (io.Direction == "AI") Context.Bus.WriteAi(io.Channel, 0.0);
+                else if (io.Direction == "AO" && resetOutputs) Context.Bus.WriteAo(io.Channel, 0.0);
             }
         }
 
@@ -415,6 +444,45 @@ public sealed class EquipmentController : IDisposable
         _realIoFaultActive = false;
         foreach (var problem in RealIoProblems) LogEvent("RealIO", problem);
         if (RealPlantMode) LogEvent("System", "실장비 모드: 가상 설비를 끄고 통신 드라이버 입력만 사용합니다.");
+    }
+
+    private void RunOrEnqueuePersistence(Action work)
+    {
+        if (!AsyncPersistence)
+        {
+            work();
+            return;
+        }
+        Interlocked.Increment(ref _pendingPersistCount);
+        if (!_persistChannel.Writer.TryWrite(work))
+        {
+            Interlocked.Decrement(ref _pendingPersistCount);
+        }
+    }
+
+    /// <summary>비동기 영속화 큐(BangDB + 감사 로그)의 대기 작업을 모두 반영할 때까지 기다린다.</summary>
+    public void FlushPersistence(int timeoutMs = 3000)
+    {
+        var deadline = Environment.TickCount64 + timeoutMs;
+        while (Volatile.Read(ref _pendingPersistCount) > 0 && Environment.TickCount64 < deadline)
+        {
+            Thread.Sleep(5);
+        }
+        AuditStore.Flush();
+    }
+
+    private async Task DrainPersistenceLoopAsync()
+    {
+        try
+        {
+            await foreach (var work in _persistChannel.Reader.ReadAllAsync().ConfigureAwait(false))
+            {
+                try { work(); }
+                catch (Exception ex) { LogEvent("Persistence", $"비동기 기록 오류: {ex.Message}"); }
+                finally { Interlocked.Decrement(ref _pendingPersistCount); }
+            }
+        }
+        catch { /* clean shutdown */ }
     }
 
     private void ExchangeRealInputs()
@@ -449,12 +517,16 @@ public sealed class EquipmentController : IDisposable
         string? auditStorageDirectory = null,
         bool enableHistorianNetworkEndpoints = false)
     {
+        var initialReal = ResolveRealPlantMode(project);
+        var seedDemo = !initialReal && Environment.GetEnvironmentVariable("FB_SEED_DEMO_DATA") == "1";
+        _persistWorker = Task.Run(DrainPersistenceLoopAsync);
+
         AuditStore = new AuditHistoryStore(auditStorageDirectory);
         Vision = new VisionPipelineService(project.Equipment.Id, auditStorageDirectory);
         Analytics = new FdcAnalyticsService(project.Equipment.Id, auditStorageDirectory, enableHistorianNetworkEndpoints);
         WaferMap = new SubstrateMapManager(project.Equipment.Id, project.Equipment.Domain);
-        OeeTracker = new SemiE10OeeTracker(seedWarmShiftBaseline: true);
-        Commissioning = new IoForceCommissioningManager(project);
+        OeeTracker = new SemiE10OeeTracker(seedWarmShiftBaseline: seedDemo);
+        Commissioning = new IoForceCommissioningManager(project, realPlantMode: initialReal);
         E84Port = new SemiE84Handshaker(project.Equipment.Domain);
         Genealogy = new RfidAndGenealogyManager(project.Equipment.Domain);
         R2RController = new RunToRunApcController();
@@ -472,6 +544,35 @@ public sealed class EquipmentController : IDisposable
             Drivers.NotifyPackMlStateChanged(from.ToString(), to.ToString(), Context.Recipes.ActiveRecipe.Id, ProductionCount);
         };
         Context.Alarms.AlarmRaised += OnAlarmRaised;
+    }
+
+    /// <summary>실장비 모드에서는 실제 DI 센서 상태로, 가상 모드에서는 시뮬레이터 상태로 실린더 텔레메트리를 돌려준다.</summary>
+    public IReadOnlyList<CylinderTwinTelemetry> GetCylinderTelemetry()
+    {
+        if (!RealPlantMode) return Simulator.GetCylinderTelemetry();
+        return Context.Project.Devices
+            .Where(d => d.Kind.Equals("DoubleActingCylinder", StringComparison.OrdinalIgnoreCase))
+            .Select(d =>
+            {
+                var cyl = Context.Cylinders[d.Id];
+                var stroke = cyl.IsFwd ? 1.0 : (cyl.IsBwd ? 0.0 : 0.5);
+                return new CylinderTwinTelemetry(d.Id, stroke, cyl.IsFwd, cyl.IsBwd);
+            })
+            .ToList();
+    }
+
+    /// <summary>실장비 모드에서는 실제 진공 센서(DI) 상태로, 가상 모드에서는 시뮬레이터 상태로 진공 텔레메트리를 돌려준다.</summary>
+    public IReadOnlyList<VacuumTwinTelemetry> GetVacuumTelemetry()
+    {
+        if (!RealPlantMode) return Simulator.GetVacuumTelemetry();
+        return Context.Project.Devices
+            .Where(d => d.Kind.Equals("VacuumPad", StringComparison.OrdinalIgnoreCase))
+            .Select(d =>
+            {
+                var vac = Context.Vacuums[d.Id];
+                return new VacuumTwinTelemetry(d.Id, vac.IsVacuumOk ? -80.0 : 0.0, vac.IsVacuumOk);
+            })
+            .ToList();
     }
 
     public IReadOnlyList<RuntimeEventLog> RecentLogs
@@ -558,6 +659,18 @@ public sealed class EquipmentController : IDisposable
         return false;
     }
 
+    public bool CanSwitchRecipe(out string reason)
+    {
+        var state = PackMl.CurrentState;
+        if (ReloadAllowedStates.Contains(state))
+        {
+            reason = "";
+            return true;
+        }
+        reason = $"설비가 운전·일시정지·전이 중({state})에는 레시피를 변경할 수 없습니다. [정지] 후 변경하세요.";
+        return false;
+    }
+
     public void ReloadProject(EquipmentProject updatedProject)
     {
         lock (_sync)
@@ -575,7 +688,7 @@ public sealed class EquipmentController : IDisposable
             Vision.SwitchEquipment(updatedProject.Equipment.Id);
             Analytics.EnsureBaselineSeedIfEmpty(updatedProject.Equipment.Id);
             WaferMap.ResetMap(updatedProject.Equipment.Id, updatedProject.Equipment.Domain);
-            Commissioning.RebuildTrackers(updatedProject);
+            Commissioning.RebuildTrackers(updatedProject, realPlantMode: ResolveRealPlantMode(updatedProject));
             E84Port.ConfigureDomain(updatedProject.Equipment.Domain);
             Genealogy.ConfigureDomain(updatedProject.Equipment.Domain);
             FleetSupervisor.ReconfigureDomain(updatedProject.Equipment.Domain, Context.Recipes.ActiveRecipe.Id);
@@ -727,6 +840,13 @@ public sealed class EquipmentController : IDisposable
     {
         if (cmd == PackMlCommand.Start)
         {
+            if (RealPlantMode && Commissioning.ActiveForceCount > 0)
+            {
+                return CommandResult.Rejected(
+                    $"실장비 모드에서는 I/O 강제(Force) {Commissioning.ActiveForceCount}건이 켜진 상태로 자동 운전할 수 없습니다. [전체 강제 해제] 후 다시 시작하세요.",
+                    1001);
+            }
+
             if (!Genealogy.IsCarrierClearedForProduction)
             {
                 Context.Alarms.Raise(6001, "LP1.RFID_CMS", "캐리어 슬롯맵 교차 적재(Cross-Slot) 또는 호스트 취소 상태여서 착공이 차단되었습니다.");
@@ -743,8 +863,14 @@ public sealed class EquipmentController : IDisposable
         }
         if (cmd == PackMlCommand.Stop)
         {
-            // 원점 복귀 중 [정지]: 원점 요청을 거둔다
-            foreach (var ax in Context.Axes.Values) ax.MotionProvider?.CancelHoming();
+            // 정지: 진행 중인 모든 축 이동·원점 요청을 멈추고 운전 램프를 끈다
+            foreach (var ax in Context.Axes.Values)
+            {
+                ax.Stop();
+                ax.MotionProvider?.CancelHoming();
+            }
+            foreach (var u in Units) u.ClearStepPause();
+            SetTowerLampGreen(false);
         }
 
         _lastRecoveryRefusal = null;
@@ -917,11 +1043,11 @@ public sealed class EquipmentController : IDisposable
             }
             finally
             {
-                // 스캔이 어느 지점에서 끝나든(중간 return 포함) 최종 출력 상태를 실장비 드라이버에 넘긴다
+                // 스캔이 어느 지점에서 끝나든(중간 return 포함) 최종 출력 상태(256 DO + 32 AO)를 실장비 드라이버에 넘긴다
                 if (RealPlantMode)
                 {
                     foreach (var ax in _plcAxes) ax.UpdateOutputs();
-                    Drivers.PublishRealOutputs(Context.Bus);
+                    Drivers.PublishRealOutputs(Context.Bus, _aoChannels);
                 }
             }
         }
@@ -1019,8 +1145,8 @@ public sealed class EquipmentController : IDisposable
             }
 
             // Capture 50Hz Blackbox Flight Recorder Kinematic & I/O Frame
-            var cylMap = Simulator.GetCylinderTelemetry().ToDictionary(c => c.Id, c => c.StrokeRatio, StringComparer.OrdinalIgnoreCase);
-            var vacMap = Simulator.GetVacuumTelemetry().ToDictionary(v => v.Id, v => v.PressureKpa, StringComparer.OrdinalIgnoreCase);
+            var cylMap = GetCylinderTelemetry().ToDictionary(c => c.Id, c => c.StrokeRatio, StringComparer.OrdinalIgnoreCase);
+            var vacMap = GetVacuumTelemetry().ToDictionary(v => v.Id, v => v.PressureKpa, StringComparer.OrdinalIgnoreCase);
             var unitTuples = Units.Select(u => (u.UnitId, u.ActiveStateId, u.ActiveStateName)).ToList();
             Blackbox.RecordCyclicFrame(Context, PackMl.CurrentState.ToString(), unitTuples, cylMap, vacMap, dtMs);
 
@@ -1081,12 +1207,17 @@ public sealed class EquipmentController : IDisposable
                 {
                     SetTowerLampGreen(false);
                     PackMl.NotifyLotCompleted();
-                    Drivers.NotifyLotCompleted(Context.Recipes.ActiveRecipe.Id, targetLot);
+                    var eqId = Context.Project.Equipment.Id;
+                    var rcpId = Context.Recipes.ActiveRecipe.Id;
+                    Drivers.NotifyLotCompleted(rcpId, targetLot);
                     var avgTact = countingUnits.Average(u => u.LastCycleTimeMs > 0 ? u.LastCycleTimeMs : 1500.0);
-                    var lotRec = Analytics.RecordLotCompleted(Context.Project.Equipment.Id, Context.Recipes.ActiveRecipe.Id, targetLot, targetLot, avgTact);
-                    var summary = $"Completed {targetLot} pcs under recipe '{Context.Recipes.ActiveRecipe.Id}' (Cpk={lotRec.VisionCpk:F2}, Health={lotRec.FdcHealthScore:F1}%).";
-                    AuditStore.Append("LotCompleted", Context.Recipes.ActiveRecipe.Id, summary);
-                    LogEvent("Lot", summary);
+                    RunOrEnqueuePersistence(() =>
+                    {
+                        var lotRec = Analytics.RecordLotCompleted(eqId, rcpId, targetLot, targetLot, avgTact);
+                        var summary = $"Completed {targetLot} pcs under recipe '{rcpId}' (Cpk={lotRec.VisionCpk:F2}, Health={lotRec.FdcHealthScore:F1}%).";
+                        AuditStore.Append("LotCompleted", rcpId, summary);
+                        LogEvent("Lot", summary);
+                    });
                 }
             }
         }
@@ -1147,7 +1278,11 @@ public sealed class EquipmentController : IDisposable
                 break;
 
             case PackMlState.Aborting:
-                foreach (var ax in Context.Axes.Values) ax.MotionProvider?.CancelHoming();
+                foreach (var ax in Context.Axes.Values)
+                {
+                    ax.Stop();
+                    ax.MotionProvider?.CancelHoming();
+                }
                 Context.Bus.TripEStop();
                 SetTowerLampGreen(false);
                 PackMl.CompleteTransientState();
@@ -1330,30 +1465,36 @@ public sealed class EquipmentController : IDisposable
                 peakVac,
                 servoTorque,
                 passed);
-            Analytics.Historian.InsertUnitGenealogy(genRec);
+            RunOrEnqueuePersistence(() => Analytics.Historian.InsertUnitGenealogy(genRec));
         }
 
-        var (_, anomalies) = Analytics.RecordCompletedCycle(
-            Context.Project.Equipment.Id,
-            Context.Recipes.ActiveRecipe.Id,
-            cycleSeq,
-            tactMs,
-            effDx,
-            effDy,
-            rawDTheta,
-            38.0,
-            peakVac,
-            verdict: passed ? "OK" : "NG");
-
-        foreach (var anom in anomalies)
+        var eqId = Context.Project.Equipment.Id;
+        var rcpId = Context.Recipes.ActiveRecipe.Id;
+        var verdict = passed ? "OK" : "NG";
+        RunOrEnqueuePersistence(() =>
         {
-            LogEvent("FDC", $"[{anom.Severity}] {anom.ParameterName}={anom.ObservedValue} (Z={anom.ZScore:F1}): {anom.Diagnosis}");
-            AuditStore.Append("FdcAnomaly", anom.ParameterName, $"{anom.RuleViolated}: {anom.Diagnosis}");
-            if (anom.Severity == "Critical")
+            var (_, anomalies) = Analytics.RecordCompletedCycle(
+                eqId,
+                rcpId,
+                cycleSeq,
+                tactMs,
+                effDx,
+                effDy,
+                rawDTheta,
+                38.0,
+                peakVac,
+                verdict: verdict);
+
+            foreach (var anom in anomalies)
             {
-                Context.Alarms.Raise(4001, $"FDC.{anom.ParameterName}", $"{anom.ParameterName}={anom.ObservedValue} (Z={anom.ZScore:F1})");
+                LogEvent("FDC", $"[{anom.Severity}] {anom.ParameterName}={anom.ObservedValue} (Z={anom.ZScore:F1}): {anom.Diagnosis}");
+                AuditStore.Append("FdcAnomaly", anom.ParameterName, $"{anom.RuleViolated}: {anom.Diagnosis}");
+                if (anom.Severity == "Critical")
+                {
+                    Context.Alarms.Raise(4001, $"FDC.{anom.ParameterName}", $"{anom.ParameterName}={anom.ObservedValue} (Z={anom.ZScore:F1})");
+                }
             }
-        }
+        });
     }
 
     private void RegisterBuiltInHooks()
@@ -1437,6 +1578,9 @@ public sealed class EquipmentController : IDisposable
 
     public void Dispose()
     {
+        _persistChannel.Writer.TryComplete();
+        try { _persistWorker.Wait(3000); } catch { /* ignore */ }
+        AuditStore.Dispose();
         RtMonitor.Dispose();
         Analytics.Historian.Dispose();
         Drivers.Dispose();

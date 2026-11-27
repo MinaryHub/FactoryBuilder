@@ -71,9 +71,10 @@ public sealed class EquipmentRuntimeContext
     {
         foreach (var io in Project.IoPoints)
         {
-            var isHigh = io.DefaultSimValue >= 0.5;
-            if (io.Direction == "DI") Bus.WriteDi(io.Channel, isHigh);
-            else if (io.Direction == "DO" && includeOutputs) Bus.WriteDo(io.Channel, isHigh);
+            if (io.Direction == "DI") Bus.WriteDi(io.Channel, io.DefaultSimValue >= 0.5);
+            else if (io.Direction == "DO" && includeOutputs) Bus.WriteDo(io.Channel, io.DefaultSimValue >= 0.5);
+            else if (io.Direction == "AI") Bus.WriteAi(io.Channel, io.DefaultSimValue);
+            else if (io.Direction == "AO" && includeOutputs) Bus.WriteAo(io.Channel, io.DefaultSimValue);
         }
     }
 
@@ -120,7 +121,33 @@ public sealed class EquipmentRuntimeContext
     public bool ReadIoBit(string symbol)
     {
         if (!IoBySymbol.TryGetValue(symbol, out var spec)) return false;
-        return spec.Direction == "DI" ? Bus.ReadDi(spec.Channel) : Bus.ReadDo(spec.Channel);
+        return spec.Direction switch
+        {
+            "DI" => Bus.ReadDi(spec.Channel),
+            "DO" => Bus.ReadDo(spec.Channel),
+            "AI" => Math.Abs(Bus.ReadAi(spec.Channel)) >= 0.5,
+            "AO" => Math.Abs(Bus.ReadAo(spec.Channel)) >= 0.5,
+            _ => false
+        };
+    }
+
+    public double ReadIoAnalog(string symbol)
+    {
+        if (!IoBySymbol.TryGetValue(symbol, out var spec)) return 0.0;
+        return spec.Direction switch
+        {
+            "AI" => Bus.ReadAi(spec.Channel),
+            "AO" => Bus.ReadAo(spec.Channel),
+            "DI" => Bus.ReadDi(spec.Channel) ? 1.0 : 0.0,
+            "DO" => Bus.ReadDo(spec.Channel) ? 1.0 : 0.0,
+            _ => 0.0
+        };
+    }
+
+    public bool WriteAnalogOutput(string symbol, double value)
+    {
+        if (!IoBySymbol.TryGetValue(symbol, out var spec) || spec.Direction != "AO") return false;
+        return Bus.WriteAo(spec.Channel, value);
     }
 }
 
@@ -320,7 +347,7 @@ public static class EquipmentExpressionEvaluator
 
         if (ctx.IoBySymbol.ContainsKey(token))
         {
-            return ctx.ReadIoBit(token) ? 1.0 : 0.0;
+            return ctx.ReadIoAnalog(token);
         }
 
         return 0.0;

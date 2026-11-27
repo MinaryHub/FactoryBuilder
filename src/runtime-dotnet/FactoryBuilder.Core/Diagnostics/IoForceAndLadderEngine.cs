@@ -53,9 +53,9 @@ public sealed class IoForceCommissioningManager
     private readonly Dictionary<string, IoForceEntry> _forces = new(StringComparer.OrdinalIgnoreCase);
     private readonly List<TimingTracker> _trackers = [];
 
-    public IoForceCommissioningManager(EquipmentProject project)
+    public IoForceCommissioningManager(EquipmentProject project, bool realPlantMode = false)
     {
-        RebuildTrackers(project);
+        RebuildTrackers(project, realPlantMode);
     }
 
     public int ActiveForceCount
@@ -63,7 +63,7 @@ public sealed class IoForceCommissioningManager
         get { lock (_sync) return _forces.Count; }
     }
 
-    public void RebuildTrackers(EquipmentProject project)
+    public void RebuildTrackers(EquipmentProject project, bool realPlantMode = false)
     {
         lock (_sync)
         {
@@ -90,9 +90,9 @@ public sealed class IoForceCommissioningManager
                             DiChannel = diSpec.Channel,
                             NominalMs = dev.Timing.SimResponseMs,
                             TimeoutMs = dev.Timing.TimeoutMs,
-                            LastResponseMs = dev.Timing.SimResponseMs,
-                            MaxResponseMs = dev.Timing.SimResponseMs,
-                            SampleCount = 1
+                            LastResponseMs = realPlantMode ? 0 : dev.Timing.SimResponseMs,
+                            MaxResponseMs = realPlantMode ? 0 : dev.Timing.SimResponseMs,
+                            SampleCount = realPlantMode ? 0 : 1
                         });
                     }
 
@@ -111,9 +111,9 @@ public sealed class IoForceCommissioningManager
                             DiChannel = bDiSpec.Channel,
                             NominalMs = dev.Timing.SimResponseMs,
                             TimeoutMs = dev.Timing.TimeoutMs,
-                            LastResponseMs = dev.Timing.SimResponseMs,
-                            MaxResponseMs = dev.Timing.SimResponseMs,
-                            SampleCount = 1
+                            LastResponseMs = realPlantMode ? 0 : dev.Timing.SimResponseMs,
+                            MaxResponseMs = realPlantMode ? 0 : dev.Timing.SimResponseMs,
+                            SampleCount = realPlantMode ? 0 : 1
                         });
                     }
                 }
@@ -134,9 +134,9 @@ public sealed class IoForceCommissioningManager
                             DiChannel = sDiSpec.Channel,
                             NominalMs = dev.Timing.SimResponseMs,
                             TimeoutMs = dev.Timing.TimeoutMs,
-                            LastResponseMs = dev.Timing.SimResponseMs,
-                            MaxResponseMs = dev.Timing.SimResponseMs,
-                            SampleCount = 1
+                            LastResponseMs = realPlantMode ? 0 : dev.Timing.SimResponseMs,
+                            MaxResponseMs = realPlantMode ? 0 : dev.Timing.SimResponseMs,
+                            SampleCount = realPlantMode ? 0 : 1
                         });
                     }
                 }
@@ -144,7 +144,17 @@ public sealed class IoForceCommissioningManager
         }
     }
 
-    public CommandResult SetForce(EquipmentRuntimeContext ctx, string ioId, bool? forcedValue)
+    public static bool IsSafetyEmergencyInput(EquipmentProject project, string ioId)
+    {
+        if (string.IsNullOrWhiteSpace(ioId)) return false;
+        var pattern = $@"(?<![A-Za-z0-9_]){System.Text.RegularExpressions.Regex.Escape(ioId)}(?![A-Za-z0-9_])";
+        return project.Interlocks.Any(r =>
+            r.EmergencyAbort &&
+            !string.IsNullOrWhiteSpace(r.GuardExpression) &&
+            System.Text.RegularExpressions.Regex.IsMatch(r.GuardExpression, pattern, System.Text.RegularExpressions.RegexOptions.IgnoreCase));
+    }
+
+    public CommandResult SetForce(EquipmentRuntimeContext ctx, string ioId, bool? forcedValue, bool realPlantMode = false)
     {
         if (!ctx.IoBySymbol.TryGetValue(ioId, out var spec))
         {
@@ -157,6 +167,13 @@ public sealed class IoForceCommissioningManager
             {
                 _forces.Remove(spec.Id);
                 return CommandResult.Ok($"Released force override on {spec.Id}.");
+            }
+
+            if (realPlantMode && spec.Direction == "DI" && IsSafetyEmergencyInput(ctx.Project, spec.Id))
+            {
+                return CommandResult.Rejected(
+                    $"안전 인터락 차단: 실장비 모드에서는 비상정지 감시 입력(DI) '{spec.Id}'을(를) 강제(Force)할 수 없습니다. 실제 EMO·안전문 회로를 점검하세요.",
+                    1001);
             }
 
             if (spec.Direction == "DO" && forcedValue.Value && ctx.Bus.IsEStopLatched)
@@ -276,11 +293,13 @@ public sealed class IoForceCommissioningManager
         {
             return _trackers.Select(t =>
             {
-                var grade = t.LastResponseMs <= t.NominalMs * 1.45
-                    ? "Optimal"
-                    : t.LastResponseMs <= t.TimeoutMs * 0.75
-                        ? "Sluggish"
-                        : "TimeoutRisk";
+                var grade = t.SampleCount == 0
+                    ? "NoData"
+                    : t.LastResponseMs <= t.NominalMs * 1.45
+                        ? "Optimal"
+                        : t.LastResponseMs <= t.TimeoutMs * 0.75
+                            ? "Sluggish"
+                            : "TimeoutRisk";
 
                 return new ActuatorResponseStat(
                     t.Key,

@@ -30,16 +30,55 @@ public struct AxisSnapshot
     public readonly bool IsInPosition => StatusFlags.HasFlag(AxisStatusFlags.InPosition);
 }
 
+/// <summary>256비트 디지털 입출력 스냅샷 (4개 64비트 뱅크).</summary>
+public readonly record struct DigitalBankSnapshot(ulong B0, ulong B1, ulong B2, ulong B3)
+{
+    public static readonly DigitalBankSnapshot Empty = new(0, 0, 0, 0);
+
+    public bool GetBit(int channel) => channel switch
+    {
+        >= 0 and < 64 => ((B0 >> channel) & 1UL) != 0,
+        >= 64 and < 128 => ((B1 >> (channel - 64)) & 1UL) != 0,
+        >= 128 and < 192 => ((B2 >> (channel - 128)) & 1UL) != 0,
+        >= 192 and < 256 => ((B3 >> (channel - 192)) & 1UL) != 0,
+        _ => false
+    };
+
+    public DigitalBankSnapshot WithBit(int channel, bool value) => channel switch
+    {
+        >= 0 and < 64 => this with { B0 = value ? (B0 | (1UL << channel)) : (B0 & ~(1UL << channel)) },
+        >= 64 and < 128 => this with { B1 = value ? (B1 | (1UL << (channel - 64))) : (B1 & ~(1UL << (channel - 64))) },
+        >= 128 and < 192 => this with { B2 = value ? (B2 | (1UL << (channel - 128))) : (B2 & ~(1UL << (channel - 128))) },
+        >= 192 and < 256 => this with { B3 = value ? (B3 | (1UL << (channel - 192))) : (B3 & ~(1UL << (channel - 192))) },
+        _ => this
+    };
+
+    public bool IsAnySet => (B0 | B1 | B2 | B3) != 0;
+}
+
 public interface IProcessImageBus : IDisposable
 {
+    public const int DigitalBankCount = 4;
+    public const int MaxDigitalChannels = 256;
+    public const int MaxAnalogChannels = 32;
+
     string BackendName { get; }
     ulong ReadDiMask();
+    ulong ReadDiBank(int bank);
+    DigitalBankSnapshot ReadDiBanks();
     bool ReadDi(int channel);
     void WriteDi(int channel, bool value);
 
     ulong ReadDoMask();
+    ulong ReadDoBank(int bank);
+    DigitalBankSnapshot ReadDoBanks();
     bool ReadDo(int channel);
     bool WriteDo(int channel, bool value);
+
+    double ReadAi(int channel);
+    void WriteAi(int channel, double value);
+    double ReadAo(int channel);
+    bool WriteAo(int channel, double value);
 
     bool IsEStopLatched { get; }
     void TripEStop();
@@ -88,12 +127,21 @@ public sealed class NativeRustProcessImageBus : IProcessImageBus
     }
 
     public ulong ReadDiMask() => fb_hal_read_di_mask(_ctx);
-    public bool ReadDi(int channel) => channel is >= 0 and < 64 && ((ReadDiMask() >> channel) & 1UL) != 0;
+    public ulong ReadDiBank(int bank) => bank is >= 0 and < IProcessImageBus.DigitalBankCount ? fb_hal_read_di_bank(_ctx, (uint)bank) : 0UL;
+    public DigitalBankSnapshot ReadDiBanks() => new(ReadDiBank(0), ReadDiBank(1), ReadDiBank(2), ReadDiBank(3));
+    public bool ReadDi(int channel) => channel is >= 0 and < IProcessImageBus.MaxDigitalChannels && ((ReadDiBank(channel / 64) >> (channel % 64)) & 1UL) != 0;
     public void WriteDi(int channel, bool value) => fb_hal_write_di_bit(_ctx, (uint)channel, value);
 
     public ulong ReadDoMask() => fb_hal_read_do_mask(_ctx);
-    public bool ReadDo(int channel) => channel is >= 0 and < 64 && ((ReadDoMask() >> channel) & 1UL) != 0;
+    public ulong ReadDoBank(int bank) => bank is >= 0 and < IProcessImageBus.DigitalBankCount ? fb_hal_read_do_bank(_ctx, (uint)bank) : 0UL;
+    public DigitalBankSnapshot ReadDoBanks() => new(ReadDoBank(0), ReadDoBank(1), ReadDoBank(2), ReadDoBank(3));
+    public bool ReadDo(int channel) => channel is >= 0 and < IProcessImageBus.MaxDigitalChannels && ((ReadDoBank(channel / 64) >> (channel % 64)) & 1UL) != 0;
     public bool WriteDo(int channel, bool value) => fb_hal_write_do_bit(_ctx, (uint)channel, value);
+
+    public double ReadAi(int channel) => channel is >= 0 and < IProcessImageBus.MaxAnalogChannels ? fb_hal_read_ai(_ctx, (uint)channel) : 0.0;
+    public void WriteAi(int channel, double value) { if (channel is >= 0 and < IProcessImageBus.MaxAnalogChannels) fb_hal_write_ai(_ctx, (uint)channel, value); }
+    public double ReadAo(int channel) => channel is >= 0 and < IProcessImageBus.MaxAnalogChannels ? fb_hal_read_ao(_ctx, (uint)channel) : 0.0;
+    public bool WriteAo(int channel, double value) => channel is >= 0 and < IProcessImageBus.MaxAnalogChannels && fb_hal_write_ao(_ctx, (uint)channel, value);
 
     public bool IsEStopLatched => fb_hal_is_estop_latched(_ctx);
     public void TripEStop() => fb_hal_trip_estop(_ctx);
@@ -138,14 +186,33 @@ public sealed class NativeRustProcessImageBus : IProcessImageBus
     private static extern ulong fb_hal_read_di_mask(IntPtr ctx);
 
     [DllImport(DllName, CallingConvention = CallingConvention.Cdecl)]
+    private static extern ulong fb_hal_read_di_bank(IntPtr ctx, uint bank);
+
+    [DllImport(DllName, CallingConvention = CallingConvention.Cdecl)]
     private static extern void fb_hal_write_di_bit(IntPtr ctx, uint channel, [MarshalAs(UnmanagedType.I1)] bool value);
 
     [DllImport(DllName, CallingConvention = CallingConvention.Cdecl)]
     private static extern ulong fb_hal_read_do_mask(IntPtr ctx);
 
     [DllImport(DllName, CallingConvention = CallingConvention.Cdecl)]
+    private static extern ulong fb_hal_read_do_bank(IntPtr ctx, uint bank);
+
+    [DllImport(DllName, CallingConvention = CallingConvention.Cdecl)]
     [return: MarshalAs(UnmanagedType.I1)]
     private static extern bool fb_hal_write_do_bit(IntPtr ctx, uint channel, [MarshalAs(UnmanagedType.I1)] bool value);
+
+    [DllImport(DllName, CallingConvention = CallingConvention.Cdecl)]
+    private static extern double fb_hal_read_ai(IntPtr ctx, uint channel);
+
+    [DllImport(DllName, CallingConvention = CallingConvention.Cdecl)]
+    private static extern void fb_hal_write_ai(IntPtr ctx, uint channel, double value);
+
+    [DllImport(DllName, CallingConvention = CallingConvention.Cdecl)]
+    private static extern double fb_hal_read_ao(IntPtr ctx, uint channel);
+
+    [DllImport(DllName, CallingConvention = CallingConvention.Cdecl)]
+    [return: MarshalAs(UnmanagedType.I1)]
+    private static extern bool fb_hal_write_ao(IntPtr ctx, uint channel, double value);
 
     [DllImport(DllName, CallingConvention = CallingConvention.Cdecl)]
     private static extern void fb_hal_trip_estop(IntPtr ctx);
@@ -185,38 +252,93 @@ public sealed class NativeRustProcessImageBus : IProcessImageBus
 public sealed class ManagedProcessImageBus : IProcessImageBus
 {
     private readonly Lock _sync = new();
-    private ulong _diMask;
-    private ulong _doMask;
+    private readonly ulong[] _diBanks = new ulong[IProcessImageBus.DigitalBankCount];
+    private readonly ulong[] _doBanks = new ulong[IProcessImageBus.DigitalBankCount];
+    private readonly double[] _aiValues = new double[IProcessImageBus.MaxAnalogChannels];
+    private readonly double[] _aoValues = new double[IProcessImageBus.MaxAnalogChannels];
     private bool _estopLatched;
     private ulong _scanCount;
     private readonly AxisSnapshot[] _axes = new AxisSnapshot[16];
 
     public string BackendName => "Managed Shared Process Image Fallback";
 
-    public ulong ReadDiMask() => Volatile.Read(ref _diMask);
-    public bool ReadDi(int channel) => channel is >= 0 and < 64 && ((ReadDiMask() >> channel) & 1UL) != 0;
+    public ulong ReadDiMask() => ReadDiBank(0);
+    public ulong ReadDiBank(int bank)
+    {
+        if (bank is < 0 or >= IProcessImageBus.DigitalBankCount) return 0UL;
+        lock (_sync) return _diBanks[bank];
+    }
+    public DigitalBankSnapshot ReadDiBanks()
+    {
+        lock (_sync) return new(_diBanks[0], _diBanks[1], _diBanks[2], _diBanks[3]);
+    }
+    public bool ReadDi(int channel) =>
+        channel is >= 0 and < IProcessImageBus.MaxDigitalChannels && ((ReadDiBank(channel / 64) >> (channel % 64)) & 1UL) != 0;
 
     public void WriteDi(int channel, bool value)
     {
-        if (channel is < 0 or >= 64) return;
+        if (channel is < 0 or >= IProcessImageBus.MaxDigitalChannels) return;
+        var bank = channel / 64;
+        var bit = 1UL << (channel % 64);
         lock (_sync)
         {
-            if (value) _diMask |= 1UL << channel;
-            else _diMask &= ~(1UL << channel);
+            if (value) _diBanks[bank] |= bit;
+            else _diBanks[bank] &= ~bit;
         }
     }
 
-    public ulong ReadDoMask() => Volatile.Read(ref _doMask);
-    public bool ReadDo(int channel) => channel is >= 0 and < 64 && ((ReadDoMask() >> channel) & 1UL) != 0;
+    public ulong ReadDoMask() => ReadDoBank(0);
+    public ulong ReadDoBank(int bank)
+    {
+        if (bank is < 0 or >= IProcessImageBus.DigitalBankCount) return 0UL;
+        lock (_sync) return _doBanks[bank];
+    }
+    public DigitalBankSnapshot ReadDoBanks()
+    {
+        lock (_sync) return new(_doBanks[0], _doBanks[1], _doBanks[2], _doBanks[3]);
+    }
+    public bool ReadDo(int channel) =>
+        channel is >= 0 and < IProcessImageBus.MaxDigitalChannels && ((ReadDoBank(channel / 64) >> (channel % 64)) & 1UL) != 0;
 
     public bool WriteDo(int channel, bool value)
     {
-        if (channel is < 0 or >= 64) return false;
+        if (channel is < 0 or >= IProcessImageBus.MaxDigitalChannels) return false;
+        var bank = channel / 64;
+        var bit = 1UL << (channel % 64);
         lock (_sync)
         {
             if (_estopLatched && value) return false;
-            if (value) _doMask |= 1UL << channel;
-            else _doMask &= ~(1UL << channel);
+            if (value) _doBanks[bank] |= bit;
+            else _doBanks[bank] &= ~bit;
+            return true;
+        }
+    }
+
+    public double ReadAi(int channel)
+    {
+        if (channel is < 0 or >= IProcessImageBus.MaxAnalogChannels) return 0.0;
+        lock (_sync) return _aiValues[channel];
+    }
+
+    public void WriteAi(int channel, double value)
+    {
+        if (channel is < 0 or >= IProcessImageBus.MaxAnalogChannels) return;
+        lock (_sync) _aiValues[channel] = value;
+    }
+
+    public double ReadAo(int channel)
+    {
+        if (channel is < 0 or >= IProcessImageBus.MaxAnalogChannels) return 0.0;
+        lock (_sync) return _aoValues[channel];
+    }
+
+    public bool WriteAo(int channel, double value)
+    {
+        if (channel is < 0 or >= IProcessImageBus.MaxAnalogChannels) return false;
+        lock (_sync)
+        {
+            if (_estopLatched && Math.Abs(value) > 1e-9) return false;
+            _aoValues[channel] = value;
             return true;
         }
     }
@@ -231,7 +353,8 @@ public sealed class ManagedProcessImageBus : IProcessImageBus
         lock (_sync)
         {
             _estopLatched = true;
-            _doMask = 0;
+            Array.Clear(_doBanks);
+            Array.Clear(_aoValues);
             for (var i = 0; i < _axes.Length; i++)
             {
                 _axes[i].CmdVel = 0;

@@ -17,8 +17,10 @@ public sealed class FakeModbusServer : IDisposable
     public sealed class AxisEmu
     {
         public int HomeStartCoil, HomeDoneDi, MoveStartCoil, BusyDi, TargetHr, ActualIr;
+        public int? StopCoil;
         public int DelayMs = 80;
         public bool HomingWorks = true;
+        public bool StopSeen;
         internal bool LastMove;
         internal DateTime? HomeAt, MoveAt;
     }
@@ -38,6 +40,12 @@ public sealed class FakeModbusServer : IDisposable
                 foreach (var a in _axes)
                 {
                     var now = DateTime.UtcNow;
+                    if (a.StopCoil is { } sc && Coils[sc])
+                    {
+                        a.StopSeen = true;
+                        a.MoveAt = null;
+                        DiscreteInputs[a.BusyDi] = false;
+                    }
                     if (Coils[a.HomeStartCoil] && !DiscreteInputs[a.HomeDoneDi] && a.HomingWorks)
                     {
                         a.HomeAt ??= now.AddMilliseconds(a.DelayMs);

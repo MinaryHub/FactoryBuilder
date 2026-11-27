@@ -1,8 +1,10 @@
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::Mutex;
 
+pub const MAX_DIGITAL_BANKS: usize = 4; // 4 x 64 = 256 DI / 256 DO channels
+pub const MAX_DIGITAL_CHANNELS: usize = MAX_DIGITAL_BANKS * 64;
 pub const MAX_AXES: usize = 16;
-pub const MAX_ANALOG_CHANNELS: usize = 16;
+pub const MAX_ANALOG_CHANNELS: usize = 32;
 
 pub const AXIS_FLAG_SERVO_ON: u32 = 1 << 0;
 pub const AXIS_FLAG_HOMED: u32 = 1 << 1;
@@ -23,8 +25,8 @@ pub struct NativeAxisSlot {
 }
 
 pub struct ProcessImageContext {
-    pub di_mask: AtomicU64,
-    pub do_mask: AtomicU64,
+    pub di_banks: [AtomicU64; MAX_DIGITAL_BANKS],
+    pub do_banks: [AtomicU64; MAX_DIGITAL_BANKS],
     pub estop_latched: AtomicBool,
     pub scan_counter: AtomicU64,
     pub axes: Mutex<[NativeAxisSlot; MAX_AXES]>,
@@ -35,8 +37,8 @@ pub struct ProcessImageContext {
 impl ProcessImageContext {
     pub fn new() -> Self {
         Self {
-            di_mask: AtomicU64::new(0),
-            do_mask: AtomicU64::new(0),
+            di_banks: std::array::from_fn(|_| AtomicU64::new(0)),
+            do_banks: std::array::from_fn(|_| AtomicU64::new(0)),
             estop_latched: AtomicBool::new(false),
             scan_counter: AtomicU64::new(0),
             axes: Mutex::new([NativeAxisSlot::default(); MAX_AXES]),
@@ -60,10 +62,15 @@ pub unsafe extern "C" fn fb_hal_destroy(ctx: *mut ProcessImageContext) {
 
 #[no_mangle]
 pub unsafe extern "C" fn fb_hal_read_di_mask(ctx: *const ProcessImageContext) -> u64 {
-    if ctx.is_null() {
+    fb_hal_read_di_bank(ctx, 0)
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn fb_hal_read_di_bank(ctx: *const ProcessImageContext, bank: u32) -> u64 {
+    if ctx.is_null() || (bank as usize) >= MAX_DIGITAL_BANKS {
         return 0;
     }
-    (*ctx).di_mask.load(Ordering::Acquire)
+    (*ctx).di_banks[bank as usize].load(Ordering::Acquire)
 }
 
 #[no_mangle]
@@ -72,23 +79,29 @@ pub unsafe extern "C" fn fb_hal_write_di_bit(
     channel: u32,
     value: bool,
 ) {
-    if ctx.is_null() || channel >= 64 {
+    if ctx.is_null() || (channel as usize) >= MAX_DIGITAL_CHANNELS {
         return;
     }
-    let bit = 1u64 << channel;
+    let bank = (channel / 64) as usize;
+    let bit = 1u64 << (channel % 64);
     if value {
-        (*ctx).di_mask.fetch_or(bit, Ordering::AcqRel);
+        (*ctx).di_banks[bank].fetch_or(bit, Ordering::AcqRel);
     } else {
-        (*ctx).di_mask.fetch_and(!bit, Ordering::AcqRel);
+        (*ctx).di_banks[bank].fetch_and(!bit, Ordering::AcqRel);
     }
 }
 
 #[no_mangle]
 pub unsafe extern "C" fn fb_hal_read_do_mask(ctx: *const ProcessImageContext) -> u64 {
-    if ctx.is_null() {
+    fb_hal_read_do_bank(ctx, 0)
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn fb_hal_read_do_bank(ctx: *const ProcessImageContext, bank: u32) -> u64 {
+    if ctx.is_null() || (bank as usize) >= MAX_DIGITAL_BANKS {
         return 0;
     }
-    (*ctx).do_mask.load(Ordering::Acquire)
+    (*ctx).do_banks[bank as usize].load(Ordering::Acquire)
 }
 
 #[no_mangle]
@@ -97,20 +110,77 @@ pub unsafe extern "C" fn fb_hal_write_do_bit(
     channel: u32,
     value: bool,
 ) -> bool {
-    if ctx.is_null() || channel >= 64 {
+    if ctx.is_null() || (channel as usize) >= MAX_DIGITAL_CHANNELS {
         return false;
     }
     // L1 Safety Kernel enforcement: block DO writes when E-Stop is latched
     if (*ctx).estop_latched.load(Ordering::Acquire) && value {
         return false;
     }
-    let bit = 1u64 << channel;
+    let bank = (channel / 64) as usize;
+    let bit = 1u64 << (channel % 64);
     if value {
-        (*ctx).do_mask.fetch_or(bit, Ordering::AcqRel);
+        (*ctx).do_banks[bank].fetch_or(bit, Ordering::AcqRel);
     } else {
-        (*ctx).do_mask.fetch_and(!bit, Ordering::AcqRel);
+        (*ctx).do_banks[bank].fetch_and(!bit, Ordering::AcqRel);
     }
     true
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn fb_hal_read_ai(ctx: *const ProcessImageContext, channel: u32) -> f64 {
+    if ctx.is_null() || (channel as usize) >= MAX_ANALOG_CHANNELS {
+        return 0.0;
+    }
+    if let Ok(ai) = (*ctx).ai_values.lock() {
+        return ai[channel as usize];
+    }
+    0.0
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn fb_hal_write_ai(
+    ctx: *mut ProcessImageContext,
+    channel: u32,
+    value: f64,
+) {
+    if ctx.is_null() || (channel as usize) >= MAX_ANALOG_CHANNELS {
+        return;
+    }
+    if let Ok(mut ai) = (*ctx).ai_values.lock() {
+        ai[channel as usize] = value;
+    }
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn fb_hal_read_ao(ctx: *const ProcessImageContext, channel: u32) -> f64 {
+    if ctx.is_null() || (channel as usize) >= MAX_ANALOG_CHANNELS {
+        return 0.0;
+    }
+    if let Ok(ao) = (*ctx).ao_values.lock() {
+        return ao[channel as usize];
+    }
+    0.0
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn fb_hal_write_ao(
+    ctx: *mut ProcessImageContext,
+    channel: u32,
+    value: f64,
+) -> bool {
+    if ctx.is_null() || (channel as usize) >= MAX_ANALOG_CHANNELS {
+        return false;
+    }
+    // L1 Safety Kernel enforcement: block non-zero AO outputs while E-Stop is latched
+    if (*ctx).estop_latched.load(Ordering::Acquire) && value.abs() > 1e-9 {
+        return false;
+    }
+    if let Ok(mut ao) = (*ctx).ao_values.lock() {
+        ao[channel as usize] = value;
+        return true;
+    }
+    false
 }
 
 #[no_mangle]
@@ -119,8 +189,15 @@ pub unsafe extern "C" fn fb_hal_trip_estop(ctx: *mut ProcessImageContext) {
         return;
     }
     (*ctx).estop_latched.store(true, Ordering::Release);
-    // Immediately cut off all digital outputs at L1 kernel level
-    (*ctx).do_mask.store(0, Ordering::Release);
+    // Immediately cut off all 256 digital outputs & 32 analog outputs at L1 kernel level
+    for bank in (*ctx).do_banks.iter() {
+        bank.store(0, Ordering::Release);
+    }
+    if let Ok(mut ao) = (*ctx).ao_values.lock() {
+        for v in ao.iter_mut() {
+            *v = 0.0;
+        }
+    }
     if let Ok(mut axes) = (*ctx).axes.lock() {
         for slot in axes.iter_mut() {
             slot.cmd_vel = 0.0;

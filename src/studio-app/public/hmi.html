@@ -79,6 +79,7 @@
     </div>
 
     <div style="display:flex;align-items:center;gap:10px;flex-wrap:wrap;">
+      <span id="hmiModeChip" class="badge-ok mono" style="padding:6px 10px;font-size:12px;">🧪 가상 설비</span>
       <span id="hmiCarrierChip" class="badge-ok mono" style="padding:6px 10px;font-size:12px;">📦 LP1: FOUP-300A</span>
       <span id="hmiGemChip" class="badge-ok mono" style="padding:6px 10px;font-size:12px;">🌐 GEM REMOTE</span>
       <span id="hmiOeeChip" class="badge-ok mono" style="padding:6px 10px;font-size:12px;">📊 OEE --%</span>
@@ -163,7 +164,7 @@
           <button class="touch-btn btn-clear" data-packml="Clear">알람 해제<br><small>CLEAR</small></button>
           <button class="touch-btn touch-emo" data-packml="Abort">🚨 비상정지 <small>모든 출력 즉시 차단</small></button>
         </div>
-        <div style="display:grid;grid-template-columns:1fr 1fr;gap:8px;margin-top:8px;">
+        <div id="hmiE84SimBar" style="display:grid;grid-template-columns:1fr 1fr;gap:8px;margin-top:8px;">
           <button class="btn btn-start" id="hmiE84LoadBtn" style="padding:10px;font-weight:700;">📥 OHT/AGV 캐리어 반입 (E84 Load)</button>
           <button class="btn btn-reset" id="hmiE84UnloadBtn" style="padding:10px;font-weight:700;">📤 OHT/AGV 캐리어 반출 (E84 Unload)</button>
         </div>

@@ -1,0 +1,9 @@
+<Project>
+  <PropertyGroup>
+    <!-- Air-gapped offline builds use the active SDK's bundled Roslyn DLLs in FactoryBuilder.Sequencer.
+         Match TargetFramework to the active SDK major version (MSBuild 18+ = .NET 10 SDK -> net10.0,
+         otherwise net9.0) so offline builds succeed without NuGet on both .NET 9 and .NET 10 SDKs. -->
+    <TargetFramework Condition="'$(TargetFramework)' == '' and '$(MSBuildVersion)' != '' and $([MSBuild]::VersionGreaterThanOrEquals('$(MSBuildVersion)', '18.0'))">net10.0</TargetFramework>
+    <TargetFramework Condition="'$(TargetFramework)' == ''">net9.0</TargetFramework>
+  </PropertyGroup>
+</Project>

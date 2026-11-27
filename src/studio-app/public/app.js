@@ -500,7 +500,12 @@
     });
 
     document.getElementById('recipeSelect').addEventListener('change', async e => {
-      await postJson('/api/command/recipe', { recipeId: e.target.value });
+      const res = await postJson('/api/command/recipe', { recipeId: e.target.value });
+      if (!res.accepted) {
+        if (telemetry?.activeRecipeId) e.target.value = telemetry.activeRecipeId;
+        showToast(res.message || '레시피를 변경할 수 없습니다.', false);
+        return;
+      }
       renderRecipeEditor();
     });
 
@@ -511,6 +516,9 @@
     document.getElementById('studioRoleSelect')?.addEventListener('change', async e => {
       const target = e.target.value;
       if (target === 'Operator') {
+        if (studioToken) {
+          try { await postJson('/api/auth/logout', {}); } catch { /* ignore */ }
+        }
         studioRole = 'Operator';
         studioToken = '';
         try { sessionStorage.removeItem('fb.studio.token'); } catch { /* 저장소 불가 */ }
@@ -3476,6 +3484,13 @@
 
   // --- Tab 4: Field Drivers & SECS/GEM ---
   // ===== 실장비 연결 · I/O 주소 매핑 (equipment.plantMode, ioPoints[].driverId/address) =====
+  function isRealIoDriverProtocol(proto) {
+    return /modbus|melsec|mc3e/i.test(proto || '');
+  }
+  function isMelsecProtocol(proto) {
+    return /melsec|mc3e/i.test(proto || '');
+  }
+
   function renderRealIoMapping() {
     if (!project) return;
     const body = document.getElementById('realIoTableBody');
@@ -3483,9 +3498,14 @@
     if (!body || !modeSel) return;
     modeSel.value = project.equipment.plantMode === 'Real' ? 'Real' : 'Simulation';
     const drivers = project.fieldDrivers || [];
-    const points = (project.ioPoints || []).filter(p => p.direction === 'DI' || p.direction === 'DO');
+    const points = (project.ioPoints || []).filter(p => ['DI', 'DO', 'AI', 'AO'].includes(p.direction));
     body.innerHTML = points.map(p => {
       const idx = project.ioPoints.indexOf(p);
+      const drv = drivers.find(d => d.id === p.driverId);
+      const melsec = drv && isMelsecProtocol(drv.protocol);
+      const placeholder = melsec
+        ? (p.direction === 'DI' ? 'X:0' : p.direction === 'DO' ? 'Y:0' : 'D:100')
+        : (p.direction === 'DI' ? 'DI:0' : p.direction === 'DO' ? 'COIL:0' : p.direction === 'AI' ? 'IR:0' : 'HR:0');
       return `
       <tr>
         <td class="mono">${escapeHtml(p.id)}</td>
@@ -3497,7 +3517,7 @@
             ${drivers.map(d => `<option value="${escapeHtml(d.id)}" ${d.id === p.driverId ? 'selected' : ''}>${escapeHtml(d.id)} (${escapeHtml(d.protocol)}${d.useLoopbackSimulation ? ', 가상' : ''})</option>`).join('')}
           </select>
         </td>
-        <td><input class="inline-input mono" data-rio-addr="${idx}" value="${escapeHtml(p.address || '')}" placeholder="${p.direction === 'DI' ? 'DI:0' : 'COIL:0'}" /></td>
+        <td><input class="inline-input mono" data-rio-addr="${idx}" value="${escapeHtml(p.address || '')}" placeholder="${placeholder}" /></td>
         <td class="mono" data-rio-live="${escapeHtml(p.id)}">-</td>
       </tr>`;
     }).join('') || '<tr><td colspan="6" class="subtext">입출력이 없습니다.</td></tr>';
@@ -3518,8 +3538,9 @@
 
   // 축 ↔ PLC 위치결정 연결 (axes[].motion)
   const AXIS_SIGNAL_FIELDS = [
-    { key: 'homeStartDo', dir: 'DO' }, { key: 'homeDoneDi', dir: 'DI' },
-    { key: 'moveStartDo', dir: 'DO' }, { key: 'busyDi', dir: 'DI' }
+    { key: 'homeStartDo', dir: 'DO', required: true }, { key: 'homeDoneDi', dir: 'DI', required: true },
+    { key: 'moveStartDo', dir: 'DO', required: true }, { key: 'busyDi', dir: 'DI', required: true },
+    { key: 'stopDo', dir: 'DO', required: false }
   ];
   function renderRealAxisMapping() {
     const body = document.getElementById('realAxisTableBody');
@@ -3534,19 +3555,23 @@
         <td class="mono">${escapeHtml(ax.id)}</td>
         <td><select class="inline-input" data-rax="${i}" data-rax-key="driverId"><option value="">— 연결 안 함 —</option>${drivers.map(d => `<option value="${escapeHtml(d.id)}" ${d.id === m.driverId ? 'selected' : ''}>${escapeHtml(d.id)}</option>`).join('')}</select></td>
         ${AXIS_SIGNAL_FIELDS.map(sel).join('')}
-        <td><input class="inline-input mono" data-rax="${i}" data-rax-key="targetPosRegister" value="${escapeHtml(m.targetPosRegister || '')}" placeholder="HR:100" /></td>
-        <td><input class="inline-input mono" data-rax="${i}" data-rax-key="actualPosRegister" value="${escapeHtml(m.actualPosRegister || '')}" placeholder="IR:200" /></td>
+        <td><input class="inline-input mono" data-rax="${i}" data-rax-key="targetPosRegister" value="${escapeHtml(m.targetPosRegister || '')}" placeholder="HR:100 / D:100" /></td>
+        <td><input class="inline-input mono" data-rax="${i}" data-rax-key="targetVelRegister" value="${escapeHtml(m.targetVelRegister || '')}" placeholder="HR:150 / D:150" /></td>
+        <td><input class="inline-input mono" data-rax="${i}" data-rax-key="actualPosRegister" value="${escapeHtml(m.actualPosRegister || '')}" placeholder="IR:200 / D:200" /></td>
         <td><input class="inline-input mono" type="number" min="1" data-rax="${i}" data-rax-key="countsPerUnit" value="${m.countsPerUnit ?? 1000}" title="위치 1${escapeHtml(ax.unit || 'mm')}당 PLC 값 (예: 0.001${escapeHtml(ax.unit || 'mm')} 단위면 1000)" /></td>
         <td class="mono" data-rax-live="${escapeHtml(ax.id)}">-</td>
       </tr>`;
-    }).join('') || '<tr><td colspan="10" class="subtext">축이 없습니다.</td></tr>';
+    }).join('') || '<tr><td colspan="12" class="subtext">축이 없습니다.</td></tr>';
     body.querySelectorAll('[data-rax]').forEach(el => el.addEventListener('change', () => {
       const ax = project.axes[+el.dataset.rax];
       const key = el.dataset.raxKey;
       if (key === 'driverId' && !el.value) { ax.motion = null; renderRealAxisMapping(); }
       else {
         ax.motion = ax.motion || { countsPerUnit: 1000, wordOrder: 'LowHigh', homeTimeoutMs: 60000 };
-        ax.motion[key] = key === 'countsPerUnit' ? (parseFloat(el.value) || 1000) : (el.value.trim() || '');
+        const val = el.value.trim();
+        ax.motion[key] = key === 'countsPerUnit'
+          ? (parseFloat(val) || 1000)
+          : ((key === 'stopDo' || key === 'targetVelRegister' || key === 'alarmDi') ? (val || null) : val);
       }
       markDirty(true, `축 연결 변경 (${ax.id}.${key})`);
       renderRealIoNotice();
@@ -3556,8 +3581,9 @@
   function autoCreateAxisSignals() {
     if (!project) return;
     project.fieldDrivers = project.fieldDrivers || [];
-    const drv = project.fieldDrivers.find(d => /modbus/i.test(d.protocol));
-    if (!drv) { showToast('Modbus TCP 드라이버가 없습니다. 먼저 [자동 주소 채우기]나 [+ 드라이버 추가]로 만드세요.', false); return; }
+    const drv = project.fieldDrivers.find(d => isRealIoDriverProtocol(d.protocol));
+    if (!drv) { showToast('실장비 지원 드라이버(Modbus TCP / MELSEC MC 3E)가 없습니다. 먼저 [+ 드라이버 추가]로 만드세요.', false); return; }
+    const melsec = isMelsecProtocol(drv.protocol);
     const nextCh = dir => { const used = new Set(project.ioPoints.filter(p => p.direction === dir).map(p => p.channel)); let c = 0; while (used.has(c)) c++; return c; };
     let created = 0;
     (project.axes || []).forEach((ax, n) => {
@@ -3566,8 +3592,11 @@
         const id = `${dir}_${ax.id}_${suffix}`;
         if (!project.ioPoints.some(p => p.id === id)) {
           const ch = nextCh(dir);
-          if (ch > 63) return id;
-          project.ioPoints.push({ id, direction: dir, channel: ch, description: `${ax.id} ${desc}`, defaultSimValue: 0, driverId: drv.id, address: dir === 'DI' ? `DI:${ch}` : `COIL:${ch}` });
+          if (ch > 255) return id;
+          const addr = melsec
+            ? (dir === 'DI' ? `M:${200 + ch}` : `M:${400 + ch}`)
+            : (dir === 'DI' ? `DI:${ch}` : `COIL:${ch}`);
+          project.ioPoints.push({ id, direction: dir, channel: ch, description: `${ax.id} ${desc}`, defaultSimValue: 0, driverId: drv.id, address: addr });
           created++;
         }
         return id;
@@ -3578,14 +3607,14 @@
         homeDoneDi: add('HomeDone', 'DI', '원점 완료'),
         moveStartDo: add('MoveReq', 'DO', '이동 시작 요청'),
         busyDi: add('Busy', 'DI', '이동 중'),
-        targetPosRegister: `HR:${100 + n * 2}`,
-        actualPosRegister: `IR:${200 + n * 2}`,
+        targetPosRegister: melsec ? `D:${100 + n * 2}` : `HR:${100 + n * 2}`,
+        actualPosRegister: melsec ? `D:${200 + n * 2}` : `IR:${200 + n * 2}`,
         countsPerUnit: 1000, wordOrder: 'LowHigh', homeTimeoutMs: 60000
       };
     });
     markDirty(true, `축 신호 자동 만들기 (${created}점)`);
     renderRealIoMapping();
-    showToast(`축 신호 ${created}점과 위치 레지스터를 만들었습니다. 채널·주소·레지스터 번호(HR:100~, IR:200~)를 PLC 프로그램과 꼭 맞추세요.`, 'warn');
+    showToast(`축 신호 ${created}점과 위치 레지스터를 만들었습니다. 채널·주소·레지스터 번호를 PLC 프로그램과 꼭 맞추세요.`, 'warn');
   }
 
   // 저장 전에 화면에서 바로 보이는 실장비 설정 문제 (서버 검증과 같은 규칙의 요약)
@@ -3594,20 +3623,36 @@
     const drivers = new Map((project.fieldDrivers || []).map(d => [d.id, d]));
     const issues = [];
     for (const p of project.ioPoints || []) {
-      if (p.direction !== 'DI' && p.direction !== 'DO') continue;
+      if (!['DI', 'DO', 'AI', 'AO'].includes(p.direction)) continue;
       const d = drivers.get(p.driverId || '');
       if (!p.driverId || !p.address) issues.push(`${p.id}: 드라이버·주소 없음`);
       else if (!d) issues.push(`${p.id}: 드라이버 '${p.driverId}' 없음`);
-      else if (!/modbus/i.test(d.protocol)) issues.push(`${p.id}: ${d.protocol}는 아직 실장비 입출력 미지원 (Modbus TCP만 지원)`);
+      else if (!isRealIoDriverProtocol(d.protocol)) issues.push(`${p.id}: ${d.protocol}는 아직 실장비 입출력 미지원 (지원: Modbus TCP, MELSEC MC 3E)`);
       else if (!d.enabled || d.useLoopbackSimulation) issues.push(`${p.id}: 드라이버 '${d.id}'가 꺼져 있거나 가상(Loopback) 모드`);
-      else if (!(p.direction === 'DI' ? /^(DI|COIL):\d{1,5}$/i : /^COIL:\d{1,5}$/i).test(p.address)) issues.push(`${p.id}: 주소 '${p.address}' 형식 오류`);
+      else if (isMelsecProtocol(d.protocol)) {
+        const re = p.direction === 'DI' ? /^(X|Y|M|L|B):(0x[0-9a-f]+|\d{1,7})$/i
+          : p.direction === 'DO' ? /^(Y|M|L|B):(0x[0-9a-f]+|\d{1,7})$/i
+          : /^(D|W|ZR):(0x[0-9a-f]+|\d{1,7})$/i;
+        if (!re.test(p.address)) issues.push(`${p.id}: MELSEC 주소 '${p.address}' 형식 오류`);
+      } else {
+        const re = p.direction === 'DI' ? /^(DI|COIL):\d{1,5}$/i
+          : p.direction === 'DO' ? /^COIL:\d{1,5}$/i
+          : p.direction === 'AI' ? /^(HR|IR):\d{1,5}$/i
+          : /^HR:\d{1,5}$/i;
+        if (!re.test(p.address)) issues.push(`${p.id}: Modbus 주소 '${p.address}' 형식 오류`);
+      }
     }
     for (const ax of project.axes || []) {
       const m = ax.motion;
       if (!m || !m.driverId) { issues.push(`축 ${ax.id}: 위치결정 연결 없음 → [원점 초기화] 불가`); continue; }
-      for (const f of AXIS_SIGNAL_FIELDS) if (!m[f.key]) issues.push(`축 ${ax.id}: ${f.key} 신호 없음`);
-      if (!/^HR:\d{1,5}$/i.test(m.targetPosRegister || '')) issues.push(`축 ${ax.id}: 목표 위치는 HR:번호`);
-      if (!/^(HR|IR):\d{1,5}$/i.test(m.actualPosRegister || '')) issues.push(`축 ${ax.id}: 현재 위치는 HR:번호 또는 IR:번호`);
+      const d = drivers.get(m.driverId);
+      const melsec = d && isMelsecProtocol(d.protocol);
+      const wRe = melsec ? /^(D|W|ZR):(0x[0-9a-f]+|\d{1,7})$/i : /^HR:\d{1,5}$/i;
+      const rRe = melsec ? /^(D|W|ZR):(0x[0-9a-f]+|\d{1,7})$/i : /^(HR|IR):\d{1,5}$/i;
+      for (const f of AXIS_SIGNAL_FIELDS) if (f.required && !m[f.key]) issues.push(`축 ${ax.id}: ${f.key} 신호 없음`);
+      if (!wRe.test(m.targetPosRegister || '')) issues.push(`축 ${ax.id}: 목표 위치 레지스터 형식 오류`);
+      if (m.targetVelRegister && !wRe.test(m.targetVelRegister)) issues.push(`축 ${ax.id}: 목표 속도 레지스터 형식 오류`);
+      if (!rRe.test(m.actualPosRegister || '')) issues.push(`축 ${ax.id}: 현재 위치 레지스터 형식 오류`);
     }
     return issues;
   }
@@ -3629,11 +3674,17 @@
       const td = document.querySelector(`[data-rax-live="${CSS.escape(ax.id)}"]`);
       if (td) td.textContent = `${ax.isHomed ? '원점 OK' : '원점 없음'} · ${Number(ax.actualPos).toFixed(2)}`;
     }
-    const states = new Map((telemetry?.ioStates || []).map(i => [i.id, i.value]));
+    const states = new Map((telemetry?.ioStates || []).map(i => [i.id, i]));
     document.querySelectorAll('[data-rio-live]').forEach(td => {
-      const v = states.get(td.dataset.rioLive);
-      td.textContent = v === undefined ? '-' : (v ? 'ON' : 'OFF');
-      td.classList.toggle('badge-ok', !!v);
+      const item = states.get(td.dataset.rioLive);
+      if (!item) { td.textContent = '-'; td.classList.remove('badge-ok'); return; }
+      if (item.direction === 'AI' || item.direction === 'AO') {
+        td.textContent = item.analogValue !== null && item.analogValue !== undefined ? Number(item.analogValue).toFixed(2) : '0.00';
+        td.classList.toggle('badge-ok', Math.abs(item.analogValue || 0) > 1e-6);
+      } else {
+        td.textContent = item.value ? 'ON' : 'OFF';
+        td.classList.toggle('badge-ok', !!item.value);
+      }
     });
   }
 
@@ -4436,6 +4487,23 @@
     const simChip = document.getElementById('simChip');
     if (simChip) simChip.classList.toggle('hidden', telemetry.simulationEnabled === false);
     document.getElementById('realChip')?.classList.toggle('hidden', !telemetry.realPlantMode);
+    document.body.classList.toggle('real-mode-active', !!telemetry.realPlantMode);
+    ['tab-vision', 'tab-logistics', 'tab-trace-apc'].forEach(tabId => {
+      const panel = document.getElementById(tabId);
+      if (!panel) return;
+      let banner = panel.querySelector('.sim-only-real-banner');
+      if (telemetry.realPlantMode) {
+        if (!banner) {
+          banner = document.createElement('div');
+          banner.className = 'sim-only-real-banner';
+          banner.textContent = '🧪 가상 설비 전용 화면 — 현재 실장비 모드로 운전 중이므로 시뮬레이션 기능(가상 비전·가상 E84/플릿·가상 R2R)은 실제 장비에 반영되지 않습니다.';
+          panel.prepend(banner);
+        }
+        banner.classList.remove('hidden');
+      } else if (banner) {
+        banner.classList.add('hidden');
+      }
+    });
     renderRealIoLiveValues();
     const targetLot = telemetry.recipeParams?.TargetLotQuantity || 0;
     document.getElementById('lotCountVal').textContent = targetLot > 0

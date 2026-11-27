@@ -1836,7 +1836,395 @@ var batteryProject = EquipmentProject.LoadFromFile(batteryPath);
     passed++;
 }
 
-Console.WriteLine($"\nALL {passed}/66 FACTORYBUILDER v1.9 VERIFICATION TESTS PASSED SUCCESSFULLY.");
+// Test 67: P0 안전 — 비상정지 해제 직후 잔류 MoveStart 재기동 금지, StopDo 펄스 & TargetVelRegister 전송 검증
+{
+    using var srv = new FakeModbusServer();
+    var proj = EquipmentProject.LoadFromFile(samplePath);
+    proj.Equipment.PlantMode = "Real";
+    proj.FieldDrivers.RemoveAll(d => d.Protocol.Contains("Modbus", StringComparison.OrdinalIgnoreCase));
+    proj.FieldDrivers.Add(new FieldDriverSpec { Id = "PLC1", Name = "PLC", Protocol = "ModbusTcp", Endpoint = $"127.0.0.1:{srv.Port}", Enabled = true, UseLoopbackSimulation = false, PollIntervalMs = 10 });
+    var emus = new List<FakeModbusServer.AxisEmu>();
+    var n = 0;
+    foreach (var ax in proj.Axes)
+    {
+        int di0 = 40 + n * 2, do0 = 40 + n * 3, hr = 100 + n * 2, velHr = 150 + n * 2, ir = 200 + n * 2;
+        proj.IoPoints.Add(new IoPointSpec { Id = $"DO_{ax.Id}_Home", Direction = "DO", Channel = do0, Description = "원점 시작" });
+        proj.IoPoints.Add(new IoPointSpec { Id = $"DO_{ax.Id}_Move", Direction = "DO", Channel = do0 + 1, Description = "이동 시작" });
+        proj.IoPoints.Add(new IoPointSpec { Id = $"DO_{ax.Id}_Stop", Direction = "DO", Channel = do0 + 2, Description = "축 정지" });
+        proj.IoPoints.Add(new IoPointSpec { Id = $"DI_{ax.Id}_HomeDone", Direction = "DI", Channel = di0, Description = "원점 완료" });
+        proj.IoPoints.Add(new IoPointSpec { Id = $"DI_{ax.Id}_Busy", Direction = "DI", Channel = di0 + 1, Description = "이동 중" });
+        ax.Motion = new AxisMotionSpec
+        {
+            DriverId = "PLC1", HomeStartDo = $"DO_{ax.Id}_Home", HomeDoneDi = $"DI_{ax.Id}_HomeDone",
+            MoveStartDo = $"DO_{ax.Id}_Move", BusyDi = $"DI_{ax.Id}_Busy", StopDo = $"DO_{ax.Id}_Stop",
+            TargetPosRegister = $"HR:{hr}", TargetVelRegister = $"HR:{velHr}", ActualPosRegister = $"IR:{ir}",
+            CountsPerUnit = 1000, HomeTimeoutMs = 5000
+        };
+        var emu = new FakeModbusServer.AxisEmu
+        {
+            HomeStartCoil = do0, HomeDoneDi = di0, MoveStartCoil = do0 + 1, StopCoil = do0 + 2,
+            BusyDi = di0 + 1, TargetHr = hr, ActualIr = ir, DelayMs = 150
+        };
+        emus.Add(emu);
+        srv.EmulateAxis(emu);
+        n++;
+    }
+    foreach (var io in proj.IoPoints.Where(p => p.Direction is "DI" or "DO"))
+    {
+        io.DriverId = "PLC1";
+        io.Address = io.Direction == "DI" ? $"DI:{io.Channel}" : $"COIL:{io.Channel}";
+    }
+    srv.DiscreteInputs[proj.IoPoints.First(p => p.Id == "DI_EmoOk").Channel] = true;
+    srv.DiscreteInputs[proj.IoPoints.First(p => p.Id == "DI_SafetyDoorClosed").Channel] = true;
+
+    var issues = ProjectValidatorAndCodegen.Validate(proj).Where(i => i.Severity == "Error").ToList();
+    Assert(issues.Count == 0, $"Project with StopDo/TargetVelRegister must validate cleanly: {string.Join(" | ", issues.Select(i => i.Message))}");
+
+    using var bus = NativeRustProcessImageBus.CreatePreferred();
+    using var ctrl = new EquipmentController(proj, bus);
+    ctrl.RealIoStartupGrace = TimeSpan.Zero;
+    WaitUntil(() => { ctrl.StepCycle(10.0); return bus.ReadDi(proj.IoPoints.First(p => p.Id == "DI_EmoOk").Channel); }, 3000);
+    if (ctrl.PackMl.CurrentState == PackMlState.Aborted) ctrl.SendPackMlCommand(PackMlCommand.Clear);
+    ctrl.SendPackMlCommand(PackMlCommand.Reset);
+    Assert(WaitUntil(() => { ctrl.StepCycle(10.0); return ctrl.PackMl.CurrentState == PackMlState.Idle; }, 5000), "Homing must finish.");
+
+    // 1) 이동 명령 직후(PLC Busy 전) 비상정지 → Clear 후 MoveStart가 절대 다시 올라오면 안 된다
+    var axX = ctrl.Context.Axes["Axis_X"];
+    var pos = proj.Axes.First(a => a.Id == "Axis_X").Positions.Last();
+    Assert(axX.MoveNamed(pos.Id).Accepted, "Move should be accepted before abort.");
+    ctrl.SendPackMlCommand(PackMlCommand.Abort);
+    ctrl.StepCycle(10.0);
+    Assert(!bus.ReadDo(emus[0].MoveStartCoil), "MoveStart DO must be OFF on Abort.");
+    var cleared = ctrl.SendPackMlCommand(PackMlCommand.Clear);
+    Assert(cleared.Accepted && ctrl.PackMl.CurrentState == PackMlState.Stopped, "Clear should succeed when E-stop inputs are healthy.");
+    ctrl.StepCycle(10.0);
+    Assert(!bus.ReadDo(emus[0].MoveStartCoil), "MoveStart DO must NOT spuriously re-assert after E-Stop Clear.");
+
+    // 2) 이동 중 Stop 명령 시 TargetVelRegister가 쓰이고 StopDo 펄스가 PLC에 전달된다
+    Assert(ctrl.SendPackMlCommand(PackMlCommand.Reset).Accepted && ctrl.PackMl.CurrentState == PackMlState.Idle, "Reset should finish immediately when already homed.");
+    Assert(axX.MoveNamed(pos.Id).Accepted, "Move should start.");
+    Assert(WaitUntil(() => { ctrl.StepCycle(10.0); return srv.DiscreteInputs[emus[0].BusyDi]; }, 2000), "PLC axis should become busy.");
+    var velWritten = ModbusTcpIoClient.Combine(srv.HoldingRegisters[150], srv.HoldingRegisters[151], true);
+    var expectedVel = (int)Math.Round(Math.Clamp(Math.Abs(pos.Velocity), 1.0, axX.Spec.MaxVelocity) * 1000);
+    Assert(velWritten == expectedVel, $"TargetVelRegister must receive {expectedVel}, got {velWritten}.");
+
+    ctrl.SendPackMlCommand(PackMlCommand.Stop);
+    Assert(WaitUntil(() => { ctrl.StepCycle(10.0); return emus[0].StopSeen && !srv.DiscreteInputs[emus[0].BusyDi]; }, 2000),
+        "Stop command must send StopDo pulse and halt moving PLC axis.");
+    Console.WriteLine("[PASS] Test 67: E-Stop clears pending PLC MoveStart, TargetVelRegister writes speed, and Stop sends StopDo pulse.");
+    passed++;
+}
+
+// Test 68: P0 안전 — 실장비 모드 안전 DI Force 차단, I/O Force 활성 중 자동 시작 차단, 실장비 실린더/진공 텔레메트리 및 NoData 검증
+{
+    using var srv = new FakeModbusServer();
+    var real = EquipmentProject.LoadFromFile(samplePath);
+    real.Equipment.PlantMode = "Real";
+    real.FieldDrivers.RemoveAll(d => d.Protocol.Contains("Modbus", StringComparison.OrdinalIgnoreCase));
+    real.FieldDrivers.Add(new FieldDriverSpec { Id = "PLC1", Name = "PLC", Protocol = "ModbusTcp", Endpoint = $"127.0.0.1:{srv.Port}", Enabled = true, UseLoopbackSimulation = false, PollIntervalMs = 10 });
+    foreach (var io in real.IoPoints.Where(p => p.Direction is "DI" or "DO"))
+    {
+        io.DriverId = "PLC1";
+        io.Address = io.Direction == "DI" ? $"DI:{io.Channel}" : $"COIL:{io.Channel}";
+    }
+    var emo = real.IoPoints.First(p => p.Id == "DI_EmoOk");
+    var door = real.IoPoints.First(p => p.Id == "DI_SafetyDoorClosed");
+    srv.DiscreteInputs[emo.Channel] = false; // 물리 EMO 눌림 상태
+    srv.DiscreteInputs[door.Channel] = true;
+
+    using var bus = NativeRustProcessImageBus.CreatePreferred();
+    using var ctrl = new EquipmentController(real, bus);
+    ctrl.RealIoStartupGrace = TimeSpan.Zero;
+    WaitUntil(() => { ctrl.StepCycle(10.0); return bus.ReadDi(door.Channel); }, 3000);
+
+    // 실장비 모드에서는 비상정지 감시 DI 강제 불가
+    var emoForce = ctrl.Commissioning.SetForce(ctrl.Context, "DI_EmoOk", true, realPlantMode: ctrl.RealPlantMode);
+    Assert(!emoForce.Accepted, "Real mode must refuse forcing EmergencyAbort DI_EmoOk.");
+    var doorForce = ctrl.Commissioning.SetForce(ctrl.Context, "DI_SafetyDoorClosed", true, realPlantMode: ctrl.RealPlantMode);
+    Assert(!doorForce.Accepted, "Real mode must refuse forcing EmergencyAbort DI_SafetyDoorClosed.");
+
+    // 액추에이터 응답시간은 실측 전 SampleCount=0 / NoData 여야 함
+    var timings = ctrl.Commissioning.GetActuatorResponseStats();
+    Assert(timings.All(t => t.SampleCount == 0 && t.HealthGrade == "NoData"), "Real mode actuator timings must start at 0 samples (NoData).");
+
+    // 실장비 실린더 텔레메트리는 실제 DI를 반영해야 함 (시뮬레이터가 아님)
+    var cylSpec = real.Devices.First(d => d.Kind == "DoubleActingCylinder");
+    var fwdDi = real.IoPoints.First(p => p.Id == cylSpec.Bindings["fwdDi"]);
+    srv.DiscreteInputs[fwdDi.Channel] = true;
+    Assert(WaitUntil(() => { ctrl.StepCycle(10.0); return ctrl.GetCylinderTelemetry().First(c => c.Id == cylSpec.Id).StrokeRatio == 1.0; }, 2000),
+        "Real mode cylinder telemetry must reflect live field DI rather than stopped simulator.");
+
+    // I/O Force가 하나라도 켜져 있으면 실장비 자동 시작(Start) 차단
+    srv.DiscreteInputs[emo.Channel] = true;
+    WaitUntil(() => { ctrl.StepCycle(10.0); return bus.ReadDi(emo.Channel); }, 2000);
+    if (ctrl.PackMl.CurrentState == PackMlState.Aborted) ctrl.SendPackMlCommand(PackMlCommand.Clear);
+    foreach (var ax in ctrl.Context.Axes.Values) ax.HomeImmediate(0.0);
+    Assert(ctrl.SendPackMlCommand(PackMlCommand.Reset).Accepted && ctrl.PackMl.CurrentState == PackMlState.Idle, "Should reach Idle.");
+
+    var nonSafetyDi = real.IoPoints.First(p => p.Direction == "DI" && p.Id != "DI_EmoOk" && p.Id != "DI_SafetyDoorClosed");
+    Assert(ctrl.Commissioning.SetForce(ctrl.Context, nonSafetyDi.Id, true, realPlantMode: true).Accepted, "Non-safety DI force allowed while Idle.");
+    var blockedStart = ctrl.SendPackMlCommand(PackMlCommand.Start);
+    Assert(!blockedStart.Accepted && blockedStart.Message.Contains("강제"), $"Start must be blocked while I/O force active in real mode: {blockedStart.Message}");
+    ctrl.Commissioning.ClearAllForces(ctrl.Context);
+    Assert(ctrl.SendPackMlCommand(PackMlCommand.Start).Accepted, "Start should succeed once all forces are cleared.");
+    Console.WriteLine("[PASS] Test 68: Real mode blocks safety-DI forcing, blocks Start with active forces, and reads live field telemetry.");
+    passed++;
+}
+
+// Test 69: P0 보안 — 세션 TTL 만료·로그아웃 폐기 및 AuditHistoryStore 작업자(Actor) 기록 검증
+{
+    var auth = new UserRoleAuthManager { SessionTtl = TimeSpan.FromMilliseconds(80) };
+    Assert(auth.TryAuthenticate("Engineer", "1234", out var s1, out _) && s1 is not null, "Auth should issue token.");
+    Assert(auth.ResolveRole(s1.Token, null, UserRole.Operator) == UserRole.Engineer, "Valid token must resolve to Engineer.");
+    Assert(auth.RevokeToken(s1.Token), "RevokeToken must remove active session.");
+    Assert(auth.ResolveRole(s1.Token, null, UserRole.Operator) == UserRole.Operator, "Revoked token must fall back to default role.");
+
+    Assert(auth.TryAuthenticate("Admin", "9999", out var s2, out _) && s2 is not null, "Auth should issue short-TTL Admin token.");
+    Thread.Sleep(120);
+    Assert(auth.ResolveRole(s2.Token, null, UserRole.Operator) == UserRole.Operator, "Expired token must be evicted and rejected.");
+
+    var auditDir = Path.Combine(Path.GetTempPath(), $"fb_audit_actor_{Guid.NewGuid():N}");
+    try
+    {
+        var store = new AuditHistoryStore(auditDir);
+        store.Append("ManualCommand", "Axis_X", "AxisMoveNamed -> OK", "Engineer@192.168.10.22");
+        var csv = store.ExportCsv();
+        Assert(csv.Contains("TimestampUtc,Actor,EventType,Subject,Detail", StringComparison.Ordinal)
+               && csv.Contains("Engineer@192.168.10.22", StringComparison.Ordinal),
+            "Audit CSV must include Actor column and caller identity.");
+    }
+    finally
+    {
+        if (Directory.Exists(auditDir)) Directory.Delete(auditDir, true);
+    }
+    Console.WriteLine("[PASS] Test 69: Session TTL expiration, logout revocation, and Actor audit trail verified.");
+    passed++;
+}
+
+// Test 70: P0/P1 운영 무결성 — 운전 중 레시피 변경 차단, RT 지터/OEE 가짜 초기 시드 제거 확인
+{
+    using var bus = NativeRustProcessImageBus.CreatePreferred();
+    using var ctrl = new EquipmentController(project, bus);
+    Assert(ctrl.OeeTracker.GetSnapshot(ctrl.Context.Alarms.ActiveAlarms).TotalShiftUnits == 0,
+        "OEE must start at 0 units by default (no fake warm shift baseline unless FB_SEED_DEMO_DATA=1).");
+    var rt0 = ctrl.RtMonitor.GetSnapshot(10.0);
+    Assert(rt0.LastJitterUs == 0.0 && rt0.MaxJitterUs == 0.0 && rt0.Histogram.All(h => h.Count == 0),
+        "RT monitor must start with 0 synthetic jitter samples.");
+
+    Assert(ctrl.CanSwitchRecipe(out _), "Recipe switch must be allowed while Stopped.");
+    ctrl.SendPackMlCommand(PackMlCommand.Reset);
+    Assert(ctrl.CanSwitchRecipe(out _), "Recipe switch must be allowed while Idle.");
+    ctrl.SendPackMlCommand(PackMlCommand.Start);
+    Assert(!ctrl.CanSwitchRecipe(out var why) && why.Contains("레시피"), "Recipe switch must be blocked during Execute.");
+    ctrl.SendPackMlCommand(PackMlCommand.Stop);
+    Assert(ctrl.PackMl.CurrentState == PackMlState.Stopped && ctrl.CanSwitchRecipe(out _), "Recipe switch allowed again after Stop.");
+    Console.WriteLine("[PASS] Test 70: Recipe switch blocked while running; OEE and RT jitter start clean without synthetic seeds.");
+    passed++;
+}
+
+// Test 71: P0 운영/통신 — Modbus 레지스터 청크 분할(>120워드) 및 Docker projects 볼륨 영속성 검증
+{
+    var offsets = Enumerable.Range(0, 260);
+    var chunks = ModbusTcpIoClient.ContiguousRanges(offsets, maxSpan: 120).ToList();
+    Assert(chunks.Count == 3 && chunks[0] == (0, 120) && chunks[1] == (120, 120) && chunks[2] == (240, 20),
+        $"Expected 3 chunks (120,120,20), got: {string.Join(", ", chunks)}");
+
+    var composeText = File.ReadAllText(Path.Combine(repoRoot, "docker-compose.yml"));
+    var dockerText = File.ReadAllText(Path.Combine(repoRoot, "Dockerfile"));
+    Assert(composeText.Contains("./projects:/opt/factorybuilder/projects", StringComparison.Ordinal)
+           && dockerText.Contains("/opt/factorybuilder/projects", StringComparison.Ordinal),
+        "Docker deployment must persist /opt/factorybuilder/projects across container recreation.");
+    Console.WriteLine("[PASS] Test 71: Modbus register range chunking and Docker projects volume persistence verified.");
+    passed++;
+}
+
+// Test 72: P2 L1 HAL — 256채널 DI/DO (4x64 뱅크) + 32채널 아날로그 AI/AO + 비상정지 전체 차단 검증
+{
+    using var bus = NativeRustProcessImageBus.CreatePreferred();
+    Assert(bus.BackendName.Contains("Rust", StringComparison.OrdinalIgnoreCase), $"Expected Rust Native HAL, got {bus.BackendName}");
+    bus.WriteDi(0, true);
+    bus.WriteDi(64, true);
+    bus.WriteDi(130, true);
+    bus.WriteDi(255, true);
+    Assert(bus.ReadDi(0) && bus.ReadDi(64) && bus.ReadDi(130) && bus.ReadDi(255) && !bus.ReadDi(129),
+        "256-channel DI banks (0, 64, 130, 255) must read/write independently.");
+
+    Assert(bus.WriteDo(70, true) && bus.WriteDo(200, true) && bus.ReadDo(70) && bus.ReadDo(200),
+        "256-channel DO banks (70, 200) must read/write cleanly.");
+    bus.WriteAi(0, -78.5);
+    bus.WriteAi(31, 142.25);
+    Assert(Math.Abs(bus.ReadAi(0) - (-78.5)) < 1e-6 && Math.Abs(bus.ReadAi(31) - 142.25) < 1e-6,
+        "32-channel AI must preserve double precision values.");
+    Assert(bus.WriteAo(5, 65.5) && Math.Abs(bus.ReadAo(5) - 65.5) < 1e-6, "AO write/read must work.");
+
+    bus.TripEStop();
+    Assert(!bus.ReadDo(70) && !bus.ReadDo(200) && Math.Abs(bus.ReadAo(5)) < 1e-9,
+        "E-Stop must immediately zero ALL 256 DO banks and ALL 32 AO channels at L1 kernel level.");
+    Assert(!bus.WriteDo(200, true) && !bus.WriteAo(5, 10.0),
+        "E-Stop latch must block high-channel DO and non-zero AO writes.");
+    bus.ClearEStop();
+    Console.WriteLine("[PASS] Test 72: L1 Rust HAL 256 DI/DO banks, 32 AI/AO channels, and full E-Stop cutoff verified.");
+    passed++;
+}
+
+// Test 73: P2 Modbus TCP 256채널 확장 + 아날로그 AI/AO 스케일링 + 아날로그 조건식 인터락 검증
+{
+    using var srv = new FakeModbusServer();
+    var real = EquipmentProject.LoadFromFile(samplePath);
+    real.Equipment.PlantMode = "Real";
+    real.FieldDrivers.RemoveAll(d => d.Protocol.Contains("Modbus", StringComparison.OrdinalIgnoreCase));
+    real.FieldDrivers.Add(new FieldDriverSpec { Id = "PLC1", Name = "PLC", Protocol = "ModbusTcp", Endpoint = $"127.0.0.1:{srv.Port}", Enabled = true, UseLoopbackSimulation = false, PollIntervalMs = 10 });
+    real.IoPoints.Add(new IoPointSpec { Id = "DI_ExtSensor", Direction = "DI", Channel = 130, Description = "확장 입력 130", DriverId = "PLC1", Address = "DI:130" });
+    real.IoPoints.Add(new IoPointSpec { Id = "DO_ExtValve", Direction = "DO", Channel = 140, Description = "확장 출력 140", DriverId = "PLC1", Address = "COIL:140" });
+    real.IoPoints.Add(new IoPointSpec { Id = "AI_ChamberTemp", Direction = "AI", Channel = 0, Description = "챔버 온도(°C)", DriverId = "PLC1", Address = "IR:10", Scale = 10.0, Offset = 0.0 });
+    real.IoPoints.Add(new IoPointSpec { Id = "AO_HeaterPower", Direction = "AO", Channel = 0, Description = "히터 출력(%)", DriverId = "PLC1", Address = "HR:20", Scale = 10.0, Offset = 0.0 });
+    foreach (var io in real.IoPoints.Where(p => string.IsNullOrWhiteSpace(p.DriverId)))
+    {
+        io.DriverId = "PLC1";
+        io.Address = io.Direction == "DI" ? $"DI:{io.Channel}" : $"COIL:{io.Channel}";
+    }
+
+    var errs = ProjectValidatorAndCodegen.Validate(real).Where(i => i.Severity == "Error").ToList();
+    Assert(errs.Count == 0, $"256-ch + AI/AO Modbus project must validate: {string.Join(" | ", errs.Select(e => e.Message))}");
+
+    srv.DiscreteInputs[real.IoPoints.First(p => p.Id == "DI_EmoOk").Channel] = true;
+    srv.DiscreteInputs[real.IoPoints.First(p => p.Id == "DI_SafetyDoorClosed").Channel] = true;
+    srv.DiscreteInputs[130] = true;
+    srv.InputRegisters[10] = 625; // 62.5°C (scale 10.0)
+
+    using var bus = NativeRustProcessImageBus.CreatePreferred();
+    using var ctrl = new EquipmentController(real, bus);
+    ctrl.RealIoStartupGrace = TimeSpan.Zero;
+    Assert(WaitUntil(() => { ctrl.StepCycle(10.0); return bus.ReadDi(130) && Math.Abs(bus.ReadAi(0) - 62.5) < 0.01; }, 3000),
+        $"High-channel DI 130 and scaled AI_ChamberTemp (62.5°C) must flow from Modbus TCP (got di130={bus.ReadDi(130)}, ai0={bus.ReadAi(0)}).");
+
+    Assert(FactoryBuilder.Core.Safety.EquipmentExpressionEvaluator.EvaluateBoolean("AI_ChamberTemp < 85.0", ctrl.Context), "Analog interlock expression AI_ChamberTemp < 85.0 must evaluate true at 62.5.");
+    Assert(!FactoryBuilder.Core.Safety.EquipmentExpressionEvaluator.EvaluateBoolean("AI_ChamberTemp > 85.0", ctrl.Context), "Analog interlock expression AI_ChamberTemp > 85.0 must evaluate false at 62.5.");
+
+    if (ctrl.PackMl.CurrentState == PackMlState.Aborted) ctrl.SendPackMlCommand(PackMlCommand.Clear);
+    Assert(bus.WriteDo(140, true) && ctrl.Context.WriteAnalogOutput("AO_HeaterPower", 45.5), "DO 140 and AO 0 writes must succeed.");
+    Assert(WaitUntil(() => { ctrl.StepCycle(10.0); return srv.Coils[140] && srv.HoldingRegisters[20] == 455; }, 3000),
+        $"DO 140 coil and scaled AO_HeaterPower (455 raw) must reach Modbus TCP (coil140={srv.Coils[140]}, hr20={srv.HoldingRegisters[20]}).");
+    Console.WriteLine("[PASS] Test 73: Modbus TCP 256-ch DI/DO, scaled AI/AO registers, and analog expression evaluation verified.");
+    passed++;
+}
+
+// Test 74: P2 실장비 MELSEC MC 3E Binary TCP 드라이버 — 256채널 I/O, 아날로그 D레지스터, PLC 위치결정 축, 통신 끊김 E-Stop
+{
+    Assert(MelsecAddress.TryParse("X:0x10", out var mx) && mx.Kind == MelsecDeviceKind.X && mx.Offset == 16, "MELSEC hex address X:0x10 parse");
+    Assert(MelsecAddress.TryParse("D:200", out var md) && md.IsWordDevice && md.Offset == 200, "MELSEC word address D:200 parse");
+
+    var srv = new FakeMelsec3EServer();
+    var proj = EquipmentProject.LoadFromFile(samplePath);
+    proj.Equipment.PlantMode = "Real";
+    proj.FieldDrivers.Clear();
+    proj.FieldDrivers.Add(new FieldDriverSpec { Id = "MELSEC1", Name = "Mitsubishi Q06UDV", Protocol = "MelsecMc3E", Endpoint = $"127.0.0.1:{srv.Port}", Enabled = true, UseLoopbackSimulation = false, PollIntervalMs = 10 });
+
+    proj.IoPoints.Add(new IoPointSpec { Id = "DI_MelsecExt", Direction = "DI", Channel = 135, Description = "MELSEC 확장 입력", DriverId = "MELSEC1", Address = "X:0x20" });
+    proj.IoPoints.Add(new IoPointSpec { Id = "AI_MelsecVac", Direction = "AI", Channel = 1, Description = "MELSEC 진공압", DriverId = "MELSEC1", Address = "D:300", Scale = 10.0 });
+    proj.IoPoints.Add(new IoPointSpec { Id = "AO_MelsecPress", Direction = "AO", Channel = 1, Description = "MELSEC 압력지령", DriverId = "MELSEC1", Address = "D:302", Scale = 10.0 });
+
+    var emus = new List<FakeMelsec3EServer.AxisEmu>();
+    var n = 0;
+    foreach (var ax in proj.Axes)
+    {
+        int di0 = 70 + n * 2, do0 = 70 + n * 3, mBase = 200 + n * 10, dPos = 400 + n * 4, dVel = 500 + n * 4, dAct = 600 + n * 4;
+        proj.IoPoints.Add(new IoPointSpec { Id = $"DO_{ax.Id}_Home", Direction = "DO", Channel = do0, DriverId = "MELSEC1", Address = $"M:{mBase}" });
+        proj.IoPoints.Add(new IoPointSpec { Id = $"DO_{ax.Id}_Move", Direction = "DO", Channel = do0 + 1, DriverId = "MELSEC1", Address = $"M:{mBase + 1}" });
+        proj.IoPoints.Add(new IoPointSpec { Id = $"DO_{ax.Id}_Stop", Direction = "DO", Channel = do0 + 2, DriverId = "MELSEC1", Address = $"M:{mBase + 2}" });
+        proj.IoPoints.Add(new IoPointSpec { Id = $"DI_{ax.Id}_HomeDone", Direction = "DI", Channel = di0, DriverId = "MELSEC1", Address = $"M:{mBase + 3}" });
+        proj.IoPoints.Add(new IoPointSpec { Id = $"DI_{ax.Id}_Busy", Direction = "DI", Channel = di0 + 1, DriverId = "MELSEC1", Address = $"M:{mBase + 4}" });
+        ax.Motion = new AxisMotionSpec
+        {
+            DriverId = "MELSEC1", HomeStartDo = $"DO_{ax.Id}_Home", HomeDoneDi = $"DI_{ax.Id}_HomeDone",
+            MoveStartDo = $"DO_{ax.Id}_Move", BusyDi = $"DI_{ax.Id}_Busy", StopDo = $"DO_{ax.Id}_Stop",
+            TargetPosRegister = $"D:{dPos}", TargetVelRegister = $"D:{dVel}", ActualPosRegister = $"D:{dAct}",
+            CountsPerUnit = 1000, HomeTimeoutMs = 5000
+        };
+        var emu = new FakeMelsec3EServer.AxisEmu { HomeStartM = mBase, MoveStartM = mBase + 1, StopM = mBase + 2, HomeDoneM = mBase + 3, BusyM = mBase + 4, TargetD = dPos, ActualD = dAct, DelayMs = 60 };
+        emus.Add(emu);
+        srv.EmulateAxis(emu);
+        n++;
+    }
+    foreach (var io in proj.IoPoints.Where(p => string.IsNullOrWhiteSpace(p.DriverId)))
+    {
+        io.DriverId = "MELSEC1";
+        io.Address = io.Direction == "DI" ? $"X:{io.Channel}" : $"Y:{io.Channel}";
+    }
+
+    var melsecErrs = ProjectValidatorAndCodegen.Validate(proj).Where(i => i.Severity == "Error").ToList();
+    Assert(melsecErrs.Count == 0, $"MELSEC 3E real project must validate: {string.Join(" | ", melsecErrs.Select(e => e.Message))}");
+
+    var emoCh = proj.IoPoints.First(p => p.Id == "DI_EmoOk").Channel;
+    var doorCh = proj.IoPoints.First(p => p.Id == "DI_SafetyDoorClosed").Channel;
+    srv.X[emoCh] = true;
+    srv.X[doorCh] = true;
+    srv.X[0x20] = true;
+    srv.D[300] = unchecked((ushort)(short)-812); // -81.2 kPa
+
+    using var bus = NativeRustProcessImageBus.CreatePreferred();
+    using var ctrl = new EquipmentController(proj, bus);
+    ctrl.RealIoStartupGrace = TimeSpan.Zero;
+    Assert(ctrl.RealIoProblems.Count == 0, $"MELSEC 3E real I/O must configure cleanly: {string.Join(" | ", ctrl.RealIoProblems)}");
+
+    Assert(WaitUntil(() => { ctrl.StepCycle(10.0); return bus.ReadDi(emoCh) && bus.ReadDi(135) && Math.Abs(bus.ReadAi(1) - (-81.2)) < 0.01; }, 3000),
+        "MELSEC 3E must read X:0..n, hex X:0x20 -> DI135, and signed D:300 -> AI1 (-81.2).");
+    if (ctrl.PackMl.CurrentState == PackMlState.Aborted) ctrl.SendPackMlCommand(PackMlCommand.Clear);
+
+    // AO 쓰기 + 원점 복귀 + 위치결정 이동
+    Assert(ctrl.Context.WriteAnalogOutput("AO_MelsecPress", 32.5), "MELSEC AO write must succeed.");
+    Assert(ctrl.SendPackMlCommand(PackMlCommand.Reset).Accepted && ctrl.PackMl.CurrentState == PackMlState.Resetting, "MELSEC Reset must start PLC homing.");
+    Assert(WaitUntil(() => { ctrl.StepCycle(10.0); return ctrl.PackMl.CurrentState == PackMlState.Idle && srv.D[302] == 325; }, 5000),
+        $"MELSEC homing must finish and AO D:302 must hold 325 (state={ctrl.PackMl.CurrentState}, D302={srv.D[302]}).");
+
+    var axX = ctrl.Context.Axes["Axis_X"];
+    var targetPos = proj.Axes.First(a => a.Id == "Axis_X").Positions.Last();
+    Assert(axX.MoveNamed(targetPos.Id).Accepted, "MELSEC positioning move must be accepted.");
+    Assert(WaitUntil(() => { ctrl.StepCycle(10.0); return axX.IsInNamedPosition(targetPos.Id); }, 3000),
+        $"MELSEC axis must reach {targetPos.Id} (actual={axX.ActualPos}, target={targetPos.Target}).");
+
+    // 통신 끊김 시 #8100 비상정지 및 입력 OFF / AI 0.0
+    srv.Dispose();
+    Assert(WaitUntil(() => { ctrl.StepCycle(10.0); return ctrl.PackMl.CurrentState == PackMlState.Aborted; }, 4000),
+        "MELSEC 3E comm loss must abort with E-Stop.");
+    Assert(ctrl.Context.Alarms.ActiveAlarms.Any(a => a.Code == EquipmentController.AlarmRealIoLost) && !bus.ReadDi(135) && Math.Abs(bus.ReadAi(1)) < 1e-6,
+        "MELSEC 3E comm loss must raise #8100 and zero all DI/AI inputs.");
+    Console.WriteLine("[PASS] Test 74: Real MELSEC MC 3E Binary TCP (256 DI/DO, D-reg AI/AO, PLC positioning axis, comm-loss E-Stop) verified.");
+    passed++;
+}
+
+// Test 75: P1 비동기 영속화 (AsyncPersistence + AuditHistoryStore Channel) — 스캔 무블로킹 큐잉 및 Flush 정합성 검증
+{
+    var tempDir = Path.Combine(Path.GetTempPath(), $"fb_async_persist_{Guid.NewGuid():N}");
+    try
+    {
+        using var bus = NativeRustProcessImageBus.CreatePreferred();
+        using var ctrl = new EquipmentController(project, bus, auditStorageDirectory: tempDir);
+        ctrl.AsyncPersistence = true;
+        ctrl.SendPackMlCommand(PackMlCommand.Reset);
+        ctrl.SendPackMlCommand(PackMlCommand.Start);
+        for (var i = 0; i < 4000 && ctrl.PackMl.CurrentState != PackMlState.Complete; i++)
+        {
+            ctrl.StepCycle(10.0);
+        }
+        Assert(ctrl.PackMl.CurrentState == PackMlState.Complete, "5-pc lot should complete under AsyncPersistence.");
+        ctrl.FlushPersistence(5000);
+
+        var spc = ctrl.Analytics.Historian.QueryRecentSpcSamples(project.Equipment.Id, 20);
+        var lots = ctrl.Analytics.Historian.QueryRecentLots(project.Equipment.Id, 10);
+        var auditFile = Path.Combine(tempDir, "equipment_audit.jsonl");
+        Assert(spc.Count >= 5 && lots.Count >= 1 && File.Exists(auditFile) && File.ReadAllLines(auditFile).Length >= 1,
+            $"AsyncPersistence must flush all BangDB SPC ({spc.Count}), Lot ({lots.Count}), and JSONL audit records.");
+    }
+    finally
+    {
+        if (Directory.Exists(tempDir)) Directory.Delete(tempDir, true);
+    }
+    Console.WriteLine("[PASS] Test 75: Non-blocking AsyncPersistence (BangDB Channel + async JSONL AuditHistoryStore) verified.");
+    passed++;
+}
+
+Console.WriteLine($"\nALL {passed}/75 FACTORYBUILDER v1.9 VERIFICATION TESTS PASSED SUCCESSFULLY.");
 
 static bool WaitUntil(Func<bool> condition, int timeoutMs)
 {

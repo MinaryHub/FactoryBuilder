@@ -61,11 +61,13 @@
         "properties": {
           "id": { "type": "string", "pattern": "^[A-Za-z_][A-Za-z0-9_]*$" },
           "direction": { "type": "string", "enum": ["DI", "DO", "AI", "AO"] },
-          "channel": { "type": "integer", "minimum": 0, "maximum": 63 },
+          "channel": { "type": "integer", "minimum": 0, "maximum": 255 },
           "description": { "type": "string" },
           "defaultSimValue": { "type": "number", "default": 0 },
           "driverId": { "type": ["string", "null"], "description": "실장비 모드에서 이 점을 담당하는 fieldDrivers[].id" },
-          "address": { "type": ["string", "null"], "description": "드라이버 주소. Modbus TCP: DI:n, COIL:n" }
+          "address": { "type": ["string", "null"], "description": "드라이버 주소. Modbus: DI:n/COIL:n/IR:n/HR:n, MELSEC 3E: X:n/Y:n/M:n/B:n/D:n/W:n" },
+          "scale": { "type": "number", "default": 1.0, "description": "아날로그(AI/AO) 원시값/공학값 환산 배율" },
+          "offset": { "type": "number", "default": 0.0, "description": "아날로그(AI/AO) 영점 오프셋" }
         }
       }
     },
@@ -99,7 +101,7 @@
           },
           "motion": {
             "type": ["object", "null"],
-            "description": "실장비 PLC 위치결정 연결 (Modbus TCP). 신호는 ioPoints 이름, 레지스터는 HR:n / IR:n (32비트)",
+            "description": "실장비 PLC 위치결정 연결 (Modbus TCP / MELSEC MC 3E). 신호는 ioPoints 이름, 레지스터는 HR:n / IR:n / D:n / W:n (32비트)",
             "required": ["driverId", "homeStartDo", "homeDoneDi", "moveStartDo", "busyDi", "targetPosRegister", "actualPosRegister"],
             "properties": {
               "driverId": { "type": "string" },
@@ -107,9 +109,11 @@
               "homeDoneDi": { "type": "string" },
               "moveStartDo": { "type": "string" },
               "busyDi": { "type": "string" },
+              "stopDo": { "type": ["string", "null"] },
               "alarmDi": { "type": ["string", "null"] },
-              "targetPosRegister": { "type": "string", "pattern": "^(HR|hr):[0-9]{1,5}$" },
-              "actualPosRegister": { "type": "string", "pattern": "^(HR|IR|hr|ir):[0-9]{1,5}$" },
+              "targetPosRegister": { "type": "string", "pattern": "^(HR|D|W|ZR|hr|d|w|zr):[0-9]{1,6}$" },
+              "targetVelRegister": { "type": ["string", "null"], "pattern": "^(HR|D|W|ZR|hr|d|w|zr):[0-9]{1,6}$" },
+              "actualPosRegister": { "type": "string", "pattern": "^(HR|IR|D|W|ZR|hr|ir|d|w|zr):[0-9]{1,6}$" },
               "countsPerUnit": { "type": "number", "exclusiveMinimum": 0, "default": 1000 },
               "wordOrder": { "type": "string", "enum": ["LowHigh", "HighLow"], "default": "LowHigh" },
               "homeTimeoutMs": { "type": "integer", "minimum": 1000, "default": 60000 }

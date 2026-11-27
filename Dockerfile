@@ -31,7 +31,7 @@ COPY templates/ ./templates/
 COPY src/studio-app/public/ ./src/studio-app/public/
 COPY deploy/ubuntu/ ./deploy/ubuntu/
 
-RUN mkdir -p /opt/factorybuilder/data && chmod +x /opt/factorybuilder/bin/bangdb_historian /opt/factorybuilder/bin/bangdb
+RUN mkdir -p /opt/factorybuilder/data /opt/factorybuilder/projects && chmod +x /opt/factorybuilder/bin/bangdb_historian /opt/factorybuilder/bin/bangdb
 
 ENV FB_HOST=0.0.0.0 \
     FB_PORT=5180 \
@@ -40,5 +40,5 @@ ENV FB_HOST=0.0.0.0 \
     FB_BANGDB_WIRE_PORT=7432
 
 EXPOSE 5180 18080 7432
-VOLUME ["/opt/factorybuilder/data"]
+VOLUME ["/opt/factorybuilder/data", "/opt/factorybuilder/projects"]
 ENTRYPOINT ["/opt/factorybuilder/bin/FactoryBuilder.Host"]
