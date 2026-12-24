@@ -14,7 +14,8 @@ public sealed class SimFaultState
 }
 
 public sealed record CylinderTwinTelemetry(string Id, double StrokeRatio, bool IsFwdSensor, bool IsBwdSensor);
-public sealed record VacuumTwinTelemetry(string Id, double PressureKpa, bool IsVacSensor);
+/// <param name="PressureMeasured">false면 압력 센서가 없어 PressureKpa는 뜻이 없다 (실장비에서 ON/OFF 센서만 있을 때).</param>
+public sealed record VacuumTwinTelemetry(string Id, double PressureKpa, bool IsVacSensor, bool PressureMeasured = true);
 
 public sealed class VirtualPlantSimulator
 {

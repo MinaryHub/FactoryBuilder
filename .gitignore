@@ -22,6 +22,7 @@ TestResults/
 
 # Logs & Local DB
 *.log
+*.json.bak
 *.bangdb
 *.bangdb-wal
 src/bangdb/bin/

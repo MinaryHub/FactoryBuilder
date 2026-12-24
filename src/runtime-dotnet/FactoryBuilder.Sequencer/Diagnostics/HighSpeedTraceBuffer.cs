@@ -61,7 +61,7 @@ public sealed class HighSpeedTraceBuffer
         }
     }
 
-    public void CaptureCycle(EquipmentRuntimeContext ctx, VirtualPlantSimulator sim, string packMlState, double dtMs)
+    public void CaptureCycle(EquipmentRuntimeContext ctx, double vacuumKpa, double clampStroke, string packMlState, double dtMs)
     {
         lock (_sync)
         {
@@ -90,9 +90,6 @@ public sealed class HighSpeedTraceBuffer
                 tPos = Math.Round(ctx.Bus.ReadAxis(specT.AxisIndex).ActualPos, 3);
             }
 
-            var vac = sim.GetVacuumTelemetry().FirstOrDefault()?.PressureKpa ?? 0.0;
-            var clamp = sim.GetCylinderTelemetry().FirstOrDefault()?.StrokeRatio ?? 0.0;
-
             _ring[_head] = new OscilloscopeSample(
                 ctx.Bus.ScanCount,
                 Math.Round(_accumulatedSec, 3),
@@ -102,8 +99,8 @@ public sealed class HighSpeedTraceBuffer
                 zPos,
                 zVel,
                 tPos,
-                vac,
-                clamp);
+                vacuumKpa,
+                clampStroke);
 
             _head = (_head + 1) % Capacity;
             if (_count < Capacity) _count++;

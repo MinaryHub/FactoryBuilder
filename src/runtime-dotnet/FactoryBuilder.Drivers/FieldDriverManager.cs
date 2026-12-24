@@ -57,6 +57,8 @@ public interface IRealIoDriver
     void StopRealIo();
     RealIoInputs ReadInputs();
     void PublishOutputs(Core.Hal.DigitalBankSnapshot doBanks, IReadOnlyDictionary<int, double>? analogOutputs = null);
+    /// <summary>마지막으로 넘긴 출력이 장비에 써졌으면 true (통신이 꺼져 있거나 담당 출력이 없어도 true).</summary>
+    bool OutputsSent { get; }
 }
 
 public sealed class FieldDriverManager : IDisposable
@@ -177,7 +179,7 @@ public sealed class FieldDriverManager : IDisposable
                 var drv = _entries.Select(e => e.Driver).FirstOrDefault(d => string.Equals(d.Spec.Id, m.DriverId, StringComparison.OrdinalIgnoreCase));
                 if (drv is not IRealRegisterAccess regs)
                 {
-                    problems.Add($"{ax.Id}: 위치결정 드라이버 '{m.DriverId}'가 없거나 레지스터를 지원하지 않습니다 (현재 Modbus TCP).");
+                    problems.Add($"{ax.Id}: 위치결정 드라이버 '{m.DriverId}'가 없거나 레지스터를 지원하지 않습니다 (지원: Modbus TCP, MELSEC MC 3E, Siemens S7, LS XGT FEnet).");
                     continue;
                 }
                 int? Ch(string? id, string dir, string label, bool required)
@@ -251,9 +253,14 @@ public sealed class FieldDriverManager : IDisposable
     }
 
     /// <summary>프로세스 이미지의 출력(256 DO + 32 AO)을 실장비 드라이버에 넘긴다. 스캔 끝에 한 번 부른다.</summary>
-    public void PublishRealOutputs(Core.Hal.IProcessImageBus bus, IReadOnlyList<int>? aoChannels = null)
+    /// <param name="overlay">비상정지 중에도 내보내야 하는 비구동 출력(생존 신호·적색등·부저). 프로세스 이미지 값보다 우선한다.</param>
+    public void PublishRealOutputs(Core.Hal.IProcessImageBus bus, IReadOnlyList<int>? aoChannels = null, IReadOnlyList<(int Channel, bool Value)>? overlay = null)
     {
         var banks = bus.ReadDoBanks();
+        if (overlay is not null)
+        {
+            foreach (var (channel, value) in overlay) banks = banks.WithBit(channel, value);
+        }
         Dictionary<int, double>? aoValues = null;
         if (aoChannels is { Count: > 0 })
         {
@@ -267,6 +274,20 @@ public sealed class FieldDriverManager : IDisposable
                 if (drv is IRealIoDriver io) io.PublishOutputs(banks, aoValues);
             }
         }
+    }
+
+    /// <summary>마지막으로 넘긴 출력이 실제로 전송될 때까지 기다린다 (프로그램 종료 전). 시간을 넘기면 false.</summary>
+    public bool WaitForOutputsSent(TimeSpan timeout)
+    {
+        List<IRealIoDriver> drivers;
+        lock (_sync) drivers = _entries.Select(e => e.Driver).OfType<IRealIoDriver>().ToList();
+        var deadline = Environment.TickCount64 + (long)timeout.TotalMilliseconds;
+        while (drivers.Any(d => !d.OutputsSent))
+        {
+            if (Environment.TickCount64 >= deadline) return false;
+            Thread.Sleep(10);
+        }
+        return true;
     }
 
     public void StepDrivers(EquipmentRuntimeContext ctx, double dtMs)

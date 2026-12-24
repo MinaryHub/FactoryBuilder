@@ -54,6 +54,9 @@ public readonly record struct DigitalBankSnapshot(ulong B0, ulong B1, ulong B2, 
     };
 
     public bool IsAnySet => (B0 | B1 | B2 | B3) != 0;
+
+    public int PopCount() => System.Numerics.BitOperations.PopCount(B0) + System.Numerics.BitOperations.PopCount(B1)
+                             + System.Numerics.BitOperations.PopCount(B2) + System.Numerics.BitOperations.PopCount(B3);
 }
 
 public interface IProcessImageBus : IDisposable

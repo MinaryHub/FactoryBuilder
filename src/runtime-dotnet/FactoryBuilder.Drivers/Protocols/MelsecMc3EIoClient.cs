@@ -120,6 +120,7 @@ public sealed class MelsecMc3EIoClient : IDisposable
     private DigitalBankSnapshot _inputBanks = DigitalBankSnapshot.Empty;
     private DigitalBankSnapshot _desiredOutputBanks = DigitalBankSnapshot.Empty;
     private long _lastGoodTimestamp;
+    private long _desiredVersion, _sentVersion;
     private TcpClient? _client;
     private NetworkStream? _stream;
 
@@ -187,6 +188,7 @@ public sealed class MelsecMc3EIoClient : IDisposable
         lock (_sync)
         {
             _desiredOutputBanks = doBanks;
+            _desiredVersion++;
             if (analogOutputs is not null)
             {
                 foreach (var (ch, val) in analogOutputs) _desiredAo[ch] = val;
@@ -220,6 +222,16 @@ public sealed class MelsecMc3EIoClient : IDisposable
         lock (_sync) _desiredRegs[key] = value;
     }
 
+    /// <summary>마지막으로 넘겨받은 출력이 PLC에 써졌는가.</summary>
+    public bool OutputsSent
+    {
+        get
+        {
+            if (_bitOutputs.Length == 0 && _analogOutputs.Length == 0) return true;
+            lock (_sync) return _sentVersion == _desiredVersion;
+        }
+    }
+
     private void Run()
     {
         var token = _cts.Token;
@@ -235,9 +247,11 @@ public sealed class MelsecMc3EIoClient : IDisposable
                 DigitalBankSnapshot desiredDo;
                 Dictionary<string, int> desiredRegs;
                 Dictionary<int, double> desiredAo;
+                long version;
                 lock (_sync)
                 {
                     desiredDo = _desiredOutputBanks;
+                    version = _desiredVersion;
                     desiredRegs = new Dictionary<string, int>(_desiredRegs, StringComparer.Ordinal);
                     desiredAo = new Dictionary<int, double>(_desiredAo);
                 }
@@ -252,6 +266,7 @@ public sealed class MelsecMc3EIoClient : IDisposable
                     foreach (var (ch, v) in aiVals) _aiValues[ch] = v;
                     foreach (var (k, v) in regVals) _regValues[k] = v;
                     _lastGoodTimestamp = Stopwatch.GetTimestamp();
+                    _sentVersion = version;
                 }
                 Status = "Connected";
             }

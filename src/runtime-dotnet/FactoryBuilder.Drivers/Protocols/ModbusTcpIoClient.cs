@@ -101,6 +101,7 @@ public sealed class ModbusTcpIoClient : IDisposable
 
     private Core.Hal.DigitalBankSnapshot _inputBanks = Core.Hal.DigitalBankSnapshot.Empty;
     private long _lastGoodTimestamp;
+    private long _desiredVersion, _sentVersion;
     private Core.Hal.DigitalBankSnapshot _desiredOutputBanks = Core.Hal.DigitalBankSnapshot.Empty;
     private ushort _transactionId;
     private TcpClient? _client;
@@ -173,6 +174,7 @@ public sealed class ModbusTcpIoClient : IDisposable
         lock (_sync)
         {
             _desiredOutputBanks = doBanks;
+            _desiredVersion++;
             if (analogOutputs is not null)
             {
                 foreach (var (ch, val) in analogOutputs) _desiredAnalogOutputs[ch] = val;
@@ -220,6 +222,16 @@ public sealed class ModbusTcpIoClient : IDisposable
         lock (_sync) _desiredRegisters[key] = value;
     }
 
+    /// <summary>마지막으로 넘겨받은 출력이 PLC에 써졌는가.</summary>
+    public bool OutputsSent
+    {
+        get
+        {
+            if (_outputs.Length == 0 && _analogOutputs.Length == 0) return true;
+            lock (_sync) return _sentVersion == _desiredVersion;
+        }
+    }
+
     private void Run()
     {
         var token = _cts.Token;
@@ -236,9 +248,11 @@ public sealed class ModbusTcpIoClient : IDisposable
                 Core.Hal.DigitalBankSnapshot desiredBanks;
                 Dictionary<string, int> desiredRegs;
                 Dictionary<int, double> desiredAo;
+                long version;
                 lock (_sync)
                 {
                     desiredBanks = _desiredOutputBanks;
+                    version = _desiredVersion;
                     desiredRegs = new Dictionary<string, int>(_desiredRegisters, StringComparer.Ordinal);
                     desiredAo = new Dictionary<int, double>(_desiredAnalogOutputs);
                 }
@@ -252,6 +266,7 @@ public sealed class ModbusTcpIoClient : IDisposable
                     foreach (var (ch, v) in aiVals) _analogInputValues[ch] = v;
                     foreach (var (k, v) in regs) _registerValues[k] = v;
                     _lastGoodTimestamp = Stopwatch.GetTimestamp();
+                    _sentVersion = version;
                 }
                 Status = "Connected";
             }

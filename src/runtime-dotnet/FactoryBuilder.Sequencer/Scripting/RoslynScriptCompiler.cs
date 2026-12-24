@@ -42,8 +42,12 @@ public sealed class ScriptExecutionContext
     public IReadOnlyDictionary<string, VacuumPadDevice> Vacuums => _ctx.Vacuums;
     public bool IsVisionNgInjected => _sim?.Faults.ForceVisionAlignNg == true;
 
+    /// <summary>실장비 모드인가 (true면 모의 비전을 쓸 수 없다).</summary>
+    public bool IsRealPlant => _ctx.RealPlantMode;
+
     public VisionInspectionRecord CaptureAndAlignFiducial(double toleranceMm = 0.150)
     {
+        if (_ctx.RealPlantMode) throw new InvalidOperationException(RealVisionUnavailable);
         var ng = IsVisionNgInjected;
         if (_vision is not null)
         {
@@ -67,13 +71,23 @@ public sealed class ScriptExecutionContext
             76, 90, 0.98, 164, 90, 0.98, 120, 90, 0.0, dx, 0.0, 0.0, dx, toleranceMm, 0, 85.0, 0.5, null);
     }
 
+    public const string RealVisionUnavailable =
+        "실장비 모드에는 연결된 카메라가 없어 비전 정렬을 할 수 없습니다. 스마트 카메라의 판정 신호(DI)를 읽도록 스텝을 바꾸세요.";
+
+    /// <summary>이번 제품의 양품/불량 판정을 남긴다. 완료 수량을 셀 때 양품·불량으로 나뉜다.</summary>
+    public void JudgePart(bool good) => _ctx.EnqueuePartJudgement(good);
+
+    /// <summary>아날로그 입력·출력의 현재 값 (환산된 공학값).</summary>
+    public double ReadAnalog(string symbol) => _ctx.ReadIoAnalog(symbol);
+
+    public bool WriteAnalog(string symbol, double value) => _ctx.WriteAnalogOutput(symbol, value);
+
     public double GetRecipe(string key, double fallback = 0.0) => _ctx.Recipes.GetParam(key, fallback);
     public bool ReadDi(string symbol) => _ctx.ReadIoBit(symbol);
 
     public bool WriteDo(string symbol, bool value)
     {
-        if (!_ctx.IoBySymbol.TryGetValue(symbol, out var spec) || spec.Direction != "DO") return false;
-        return _ctx.Bus.WriteDo(spec.Channel, value);
+        return _ctx.WriteDigitalOutput(symbol, value).Accepted;
     }
 
     public bool ReadSignal(string signalId) => _ctx.ReadSignal(signalId);

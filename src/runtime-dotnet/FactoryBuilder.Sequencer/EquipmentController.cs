@@ -44,6 +44,11 @@ public sealed class FsmUnitRunner
     private double _stepElapsedMs;
     private double _cycleElapsedMs;
     private bool _stepGateGranted;
+    private bool _entrySucceeded;      // 이번 방문에서 진입 동작이 끝까지 받아들여졌는가
+    private bool _cycleCounted;        // 이번 방문에서 완료 수량을 이미 셌는가
+    private bool _retryAfterAlarm;     // 알람으로 멈춘 뒤의 재개인가 (작업자 일시정지 뒤의 재개와 구분)
+    private double _dwellTargetMs;
+    private double? _relativeMoveTarget; // 상대 이동의 최종 목표. 중간에 멈췄다 재개해도 같은 곳으로 간다
 
     public string UnitId => _spec.Id;
     public string UnitName => _spec.Name;
@@ -54,6 +59,9 @@ public sealed class FsmUnitRunner
     public double LastCycleTimeMs { get; private set; }
     public bool HasCycleCompleteNode { get; }
     public bool IsStepPaused { get; private set; }
+
+    /// <summary>이 유닛의 현재 스텝이 알람으로 멈췄으면 그 알람 코드.</summary>
+    public int? FaultAlarmCode { get; private set; }
     public IReadOnlyCollection<string> Breakpoints => _breakpoints;
 
     public event Action<string, string, string>? StateTransitioned;
@@ -109,10 +117,7 @@ public sealed class FsmUnitRunner
 
     public void ResetToInitial(bool resetCounters = false)
     {
-        _currentState = _states[_spec.InitialStateId];
-        _entryExecuted = false;
-        _customHookCompleted = false;
-        _stepElapsedMs = 0;
+        EnterState(_states[_spec.InitialStateId]);
         _cycleElapsedMs = 0;
         IsStepPaused = false;
         _stepGateGranted = false;
@@ -141,11 +146,62 @@ public sealed class FsmUnitRunner
             })
             .ToList();
 
+    private void EnterState(FsmStateSpec state)
+    {
+        _currentState = state;
+        _entryExecuted = false;
+        _entrySucceeded = false;
+        _cycleCounted = false;
+        _retryAfterAlarm = false;
+        _customHookCompleted = false;
+        _relativeMoveTarget = null;
+        _dwellTargetMs = 0;
+        _stepElapsedMs = 0;
+        FaultAlarmCode = null;
+    }
+
+    /// <summary>
+    /// 일시정지에서 재개: 멈춘 스텝을 이어 간다. 축·실린더·진공 명령은 일시정지 때 멈췄을 수 있어 다시 보내지만,
+    /// 이미 끝난 신호 쓰기·수량 집계·스크립트는 되풀이하지 않는다 (같은 제품을 두 번 세거나 자재를 두 번 요청하지 않도록).
+    /// 알람 뒤의 재시도라면 스크립트·출력은 다시 실행한다.
+    /// </summary>
     public void ReenterCurrentState()
     {
         _entryExecuted = false;
         _stepElapsedMs = 0;
         IsStepPaused = false;
+        FaultAlarmCode = null;
+    }
+
+    /// <summary>알람으로 멈춘 스텝을 건너뛰고 다음 스텝으로 간다. 다음 스텝이 여럿이면 toStateId로 고른다.</summary>
+    public bool TrySkipCurrentState(string? toStateId, out string message)
+    {
+        var next = string.IsNullOrWhiteSpace(toStateId)
+            ? _currentState.Transitions.FirstOrDefault()
+            : _currentState.Transitions.FirstOrDefault(t => t.ToStateId.Equals(toStateId, StringComparison.OrdinalIgnoreCase));
+        if (next is null || !_states.TryGetValue(next.ToStateId, out var target))
+        {
+            message = $"'{_currentState.Name}' 다음으로 갈 스텝이 없습니다.";
+            return false;
+        }
+        var prev = _currentState;
+        EnterState(target);
+        StateTransitioned?.Invoke(UnitId, prev.Id, target.Id);
+        message = $"{UnitName}: '{prev.Name}'을(를) 건너뛰고 '{target.Name}'(으)로 갑니다.";
+        return true;
+    }
+
+    private bool ShouldRunEntryAction()
+    {
+        // '알람 띄우고 멈춤' 스텝은 작업자가 확인하고 재개하면 다음으로 넘어간다
+        if (_retryAfterAlarm && _currentState.Action.Command == "RaiseAlarm") return false;
+        if (!_entrySucceeded) return true; // 처음 들어왔거나 지난번에 거부됨
+        return _currentState.Action.Command switch
+        {
+            "MoveAxisNamed" or "MoveAxisAbs" or "MoveAxisRel" or "CylinderActuate" or "VacuumActuate" => true,
+            "InvokeCustomHook" or "SetOutput" or "SetAnalog" => _retryAfterAlarm,
+            _ => false
+        };
     }
 
     public bool Tick(double dtMs, bool globalSingleStepMode, out int? raisedAlarmCode)
@@ -156,22 +212,27 @@ public sealed class FsmUnitRunner
         if (!_entryExecuted)
         {
             _entryExecuted = true;
-            _customHookCompleted = false;
             _stepElapsedMs = 0;
 
-            var entryRes = ExecuteEntryAction(_currentState.Action);
-            if (!entryRes.Accepted)
+            if (ShouldRunEntryAction())
             {
-                raisedAlarmCode = entryRes.AlarmCode ?? _currentState.TimeoutAlarmCode;
-                if (raisedAlarmCode is > 0)
+                _customHookCompleted = false;
+                var entryRes = ExecuteEntryAction(_currentState.Action);
+                if (!entryRes.Accepted)
                 {
-                    _ctx.Alarms.Raise(raisedAlarmCode.Value, $"{UnitId}.{_currentState.Id}", entryRes.Message);
+                    // 알람 코드가 없으면 '스텝 동작 거부'로라도 알린다. 이유 없이 일시정지만 되면 조치할 수 없다.
+                    var rejectCode = entryRes.AlarmCode is > 0 ? entryRes.AlarmCode.Value
+                        : _currentState.TimeoutAlarmCode > 0 ? _currentState.TimeoutAlarmCode
+                        : EquipmentController.AlarmStepRejected;
+                    return RaiseStepAlarm(rejectCode, entryRes.Message, out raisedAlarmCode);
                 }
-                return true;
+                _entrySucceeded = true;
             }
+            _retryAfterAlarm = false;
 
-            if (_currentState.NodeType.Equals("CycleComplete", StringComparison.OrdinalIgnoreCase))
+            if (!_cycleCounted && _currentState.NodeType.Equals("CycleComplete", StringComparison.OrdinalIgnoreCase))
             {
+                _cycleCounted = true;
                 CompletedCycles++;
                 LastCycleTimeMs = Math.Round(_cycleElapsedMs, 1);
                 _cycleElapsedMs = 0;
@@ -183,14 +244,11 @@ public sealed class FsmUnitRunner
             _stepElapsedMs += dtMs;
         }
 
-        var dwellTargetMs = _currentState.Action.Command == "DwellRecipeParam"
-            ? _ctx.Recipes.GetParam(_currentState.Action.Argument, 50.0)
-            : 0.0;
-        var dwellDone = _stepElapsedMs >= dwellTargetMs;
+        var scope = new ExpressionScope(_stepElapsedMs >= _dwellTargetMs, _customHookCompleted, _stepElapsedMs);
 
         foreach (var tr in _currentState.Transitions)
         {
-            if (EquipmentExpressionEvaluator.EvaluateBoolean(tr.Condition, _ctx, dwellDone, _customHookCompleted))
+            if (EquipmentExpressionEvaluator.EvaluateBoolean(tr.Condition, _ctx, scope))
             {
                 var hitBreakpoint = _breakpoints.Contains(_currentState.Id);
                 if ((globalSingleStepMode || hitBreakpoint) && !_stepGateGranted)
@@ -212,10 +270,7 @@ public sealed class FsmUnitRunner
                     _stepStats[prevId] = (finishedMs, finishedMs, finishedMs, 1);
                 }
 
-                _currentState = _states[tr.ToStateId];
-                _entryExecuted = false;
-                _customHookCompleted = false;
-                _stepElapsedMs = 0;
+                EnterState(_states[tr.ToStateId]);
                 StateTransitioned?.Invoke(UnitId, prevId, _currentState.Id);
                 return false;
             }
@@ -223,13 +278,37 @@ public sealed class FsmUnitRunner
 
         if (!IsStepPaused && _currentState.TimeoutMs > 0 && _stepElapsedMs >= _currentState.TimeoutMs)
         {
-            var code = _currentState.TimeoutAlarmCode > 0 ? _currentState.TimeoutAlarmCode : 9999;
-            _ctx.Alarms.Raise(code, $"{UnitId}.{_currentState.Id}", $"Step timeout ({_currentState.TimeoutMs}ms)");
-            raisedAlarmCode = code;
-            return true;
+            var code = _currentState.TimeoutAlarmCode > 0 ? _currentState.TimeoutAlarmCode : EquipmentController.AlarmStepTimeout;
+            var waiting = string.Join(" 또는 ", _currentState.Transitions.Select(t => t.Condition).Where(c => !string.IsNullOrWhiteSpace(c)));
+            return RaiseStepAlarm(code, $"'{_currentState.Name}' {_currentState.TimeoutMs}ms 시간 초과{(waiting.Length > 0 ? $" — 기다린 조건: {waiting}" : "")}", out raisedAlarmCode);
         }
 
         return false;
+    }
+
+    private bool RaiseStepAlarm(int code, string detail, out int? raisedAlarmCode)
+    {
+        _ctx.Alarms.Raise(code, $"{UnitId}.{_currentState.Id}", detail);
+        raisedAlarmCode = code;
+        FaultAlarmCode = code;
+        _retryAfterAlarm = true;
+        return true;
+    }
+
+    private CommandResult StartMove(StateActionSpec action, bool relative)
+    {
+        if (!_ctx.Axes.TryGetValue(action.Target, out var axis)) return CommandResult.Rejected($"축 '{action.Target}'이(가) 없습니다.");
+        var (posText, velText) = StepArgument.SplitMove(action.Argument);
+        if (!EquipmentExpressionEvaluator.TryEvaluateNumber(posText, _ctx, out var pos, out var posError))
+            return CommandResult.Rejected($"{action.Target} 이동 {(relative ? "거리" : "위치")} 오류: {posError}");
+        var velocity = axis.Spec.MaxVelocity;
+        if (velText is not null)
+        {
+            if (!EquipmentExpressionEvaluator.TryEvaluateNumber(velText, _ctx, out velocity, out var velError)) return CommandResult.Rejected($"{action.Target} 이동 속도 오류: {velError}");
+            if (velocity <= 0) return CommandResult.Rejected($"{action.Target} 이동 속도는 0보다 커야 합니다 (계산값 {velocity}).");
+        }
+        if (relative) pos = _relativeMoveTarget ??= axis.ActualPos + pos;
+        return axis.MoveAbsolute(pos, velocity);
     }
 
     private CommandResult ExecuteEntryAction(StateActionSpec action)
@@ -237,48 +316,73 @@ public sealed class FsmUnitRunner
         switch (action.Command)
         {
             case "None":
-            case "DwellRecipeParam":
             case "IncrementCycleCount":
+                return CommandResult.Ok();
+
+            case "DwellRecipeParam":
+                _dwellTargetMs = _ctx.Recipes.GetParam(action.Argument, 50.0);
+                return CommandResult.Ok();
+
+            case "Dwell":
+                if (!EquipmentExpressionEvaluator.TryEvaluateNumber(action.Argument, _ctx, out var dwell, out var dwellError))
+                    return CommandResult.Rejected($"대기 시간 오류: {dwellError}");
+                _dwellTargetMs = Math.Max(0, dwell);
                 return CommandResult.Ok();
 
             case "SetSignal":
                 var val = action.Argument.Equals("true", StringComparison.OrdinalIgnoreCase) || action.Argument == "1";
                 return _ctx.WriteSignal(action.Target, val)
                     ? CommandResult.Ok($"Signal {action.Target} = {val}")
-                    : CommandResult.Rejected($"Handshake signal '{action.Target}' is undefined.");
+                    : CommandResult.Rejected($"핸드셰이크 신호 '{action.Target}'이(가) 없습니다.");
+
+            case "SetOutput":
+                if (StepArgument.ParseOnOff(action.Argument) is not { } on)
+                    return CommandResult.Rejected($"출력 값 '{action.Argument}'은(는) On 또는 Off여야 합니다.");
+                return _ctx.WriteDigitalOutput(action.Target, on);
 
             case "SetAnalog":
-                double aoVal;
-                if (action.Argument.StartsWith("Recipe.", StringComparison.OrdinalIgnoreCase))
-                {
-                    aoVal = _ctx.Recipes.GetParam(action.Argument[7..].Trim(), 0.0);
-                }
-                else if (!double.TryParse(action.Argument, System.Globalization.NumberStyles.Float, System.Globalization.CultureInfo.InvariantCulture, out aoVal))
-                {
-                    return CommandResult.Rejected($"아날로그 출력 값 '{action.Argument}'이(가) 숫자가 아닙니다.");
-                }
+                if (!EquipmentExpressionEvaluator.TryEvaluateNumber(action.Argument, _ctx, out var aoVal, out var aoError))
+                    return CommandResult.Rejected($"아날로그 출력 값 오류: {aoError}");
                 return _ctx.WriteAnalogOutput(action.Target, aoVal)
                     ? CommandResult.Ok($"AO {action.Target} = {aoVal:F2}")
                     : CommandResult.Rejected($"아날로그 출력 '{action.Target}' 쓰기 거부 (미정의 또는 비상정지 상태).");
 
             case "MoveAxisNamed":
                 if (!_ctx.Axes.TryGetValue(action.Target, out var axis))
-                    return CommandResult.Rejected($"Axis '{action.Target}' not found.");
+                    return CommandResult.Rejected($"축 '{action.Target}'이(가) 없습니다.");
                 return axis.MoveNamed(action.Argument);
+
+            case "MoveAxisAbs":
+                return StartMove(action, relative: false);
+
+            case "MoveAxisRel":
+                return StartMove(action, relative: true);
 
             case "CylinderActuate":
                 if (!_ctx.Cylinders.TryGetValue(action.Target, out var cyl))
-                    return CommandResult.Rejected($"Cylinder '{action.Target}' not found.");
+                    return CommandResult.Rejected($"실린더 '{action.Target}'이(가) 없습니다.");
                 return action.Argument.Equals("Fwd", StringComparison.OrdinalIgnoreCase)
                     ? cyl.ActuateFwd()
                     : cyl.ActuateBwd();
 
             case "VacuumActuate":
                 if (!_ctx.Vacuums.TryGetValue(action.Target, out var vac))
-                    return CommandResult.Rejected($"Vacuum '{action.Target}' not found.");
+                    return CommandResult.Rejected($"진공 패드 '{action.Target}'이(가) 없습니다.");
+                if (action.Argument.Equals("Off", StringComparison.OrdinalIgnoreCase)) return vac.TurnOff();
                 return action.Argument.Equals("Suction", StringComparison.OrdinalIgnoreCase)
                     ? vac.SuctionOn()
                     : vac.ReleaseWithBlow();
+
+            case "JudgePart":
+                var judged = EquipmentExpression.Parse(action.Argument);
+                if (!judged.Succeeded || judged.Root is null) return CommandResult.Rejected($"양품 판정 조건 오류: {judged.Error ?? "조건이 비어 있습니다."}");
+                _ctx.EnqueuePartJudgement(EquipmentExpressionEvaluator.EvaluateBoolean(action.Argument, _ctx));
+                return CommandResult.Ok();
+
+            case "RaiseAlarm":
+                return int.TryParse(action.Target, out var raiseCode) && raiseCode > 0
+                    ? CommandResult.Rejected(string.IsNullOrWhiteSpace(action.Argument) ? _currentState.Name : action.Argument, raiseCode)
+                    : CommandResult.Rejected($"알람 코드 '{action.Target}'이(가) 숫자가 아닙니다.");
 
             case "InvokeCustomHook":
                 // Priority 1: Dynamic Roslyn C# Script if ScriptPreview contains executable C# code
@@ -316,7 +420,15 @@ public sealed class FsmUnitRunner
                 // Priority 2: Pre-registered native C# delegate hook
                 if (_hooks.TryGetValue(action.Target, out var hook))
                 {
-                    var res = hook(_ctx, _sim, action.Argument);
+                    CustomHookOutcome res;
+                    try
+                    {
+                        res = hook(_ctx, _sim, action.Argument);
+                    }
+                    catch (Exception ex)
+                    {
+                        return CommandResult.Rejected($"내장 동작 '{action.Target}' 실행 중 오류: {ex.Message}", 3001);
+                    }
                     if (!res.Succeeded)
                         return CommandResult.Rejected(res.Detail ?? "Custom hook failed", res.AlarmCode);
                     _customHookCompleted = true;
@@ -326,7 +438,8 @@ public sealed class FsmUnitRunner
                 return CommandResult.Rejected($"Custom C# hook '{action.Target}' is not registered and no script body was provided.");
 
             default:
-                return CommandResult.Ok();
+                // 모르는 동작을 성공으로 넘기면 실제로는 아무것도 하지 않은 채 다음 스텝으로 간다
+                return CommandResult.Rejected($"알 수 없는 동작 '{action.Command}'입니다.");
         }
     }
 }
@@ -357,6 +470,19 @@ public sealed class EquipmentController : IDisposable
     public LinuxRtKernelAndWatchdogMonitor RtMonitor { get; } = new();
     public HighSpeedTraceBuffer TraceBuffer { get; } = new(500);
     public PackMlStateMachine PackMl { get; } = new();
+
+    /// <summary>알람 발생·해제 이력 (재시작 후에도 유지).</summary>
+    public AlarmHistoryStore AlarmHistory { get; }
+
+    /// <summary>운전별·시간대별 생산 실적 (재시작 후에도 유지).</summary>
+    public ProductionHistoryStore Production { get; }
+
+    private readonly RuntimeStateStore _runtimeState;
+
+    /// <summary>
+    /// 프로젝트의 오류 때문에 운전을 시작하면 안 되는 이유 (Host가 검증 결과를 넣는다). 비어 있지 않으면 [시작]을 거부한다.
+    /// </summary>
+    public IReadOnlyList<string> StartBlockers { get; set; } = [];
     public IReadOnlyList<FsmUnitRunner> Units { get; private set; } = [];
     public bool SimulationEnabled { get; set; } = true;
 
@@ -389,6 +515,11 @@ public sealed class EquipmentController : IDisposable
 
     public const int AlarmRealIoLost = 8100;
     public const int AlarmAxisNotHomed = 8200;
+    public const int AlarmPlcHeartbeatLost = 8101;
+    public const int AlarmRetractFailed = 8203;
+    public const int AlarmScanFault = 9001;
+    public const int AlarmStepRejected = 9002;
+    public const int AlarmStepTimeout = 9999;
 
     public static bool ResolveRealPlantMode(EquipmentProject project)
     {
@@ -407,6 +538,9 @@ public sealed class EquipmentController : IDisposable
         var wasReal = RealPlantMode;
         RealPlantMode = ResolveRealPlantMode(Context.Project);
         SimulationEnabled = !RealPlantMode;
+        Context.RealPlantMode = RealPlantMode;
+        Analytics.RealPlantMode = RealPlantMode;
+        ConfigureHeartbeat();
         _aoChannels = Context.Project.IoPoints.Where(p => p.Direction == "AO").Select(p => p.Channel).Distinct().ToArray();
         // 가상 → 실장비로 바뀌는 순간에는 가상 운전에서 켜져 있던 출력이 실제 장비로 나가면 안 된다: 모두 OFF/0으로 시작
         var resetOutputs = coldStart || (RealPlantMode && !wasReal);
@@ -469,6 +603,8 @@ public sealed class EquipmentController : IDisposable
             Thread.Sleep(5);
         }
         AuditStore.Flush();
+        AlarmHistory.Flush();
+        Production.Flush();
     }
 
     private async Task DrainPersistenceLoopAsync()
@@ -522,6 +658,9 @@ public sealed class EquipmentController : IDisposable
         _persistWorker = Task.Run(DrainPersistenceLoopAsync);
 
         AuditStore = new AuditHistoryStore(auditStorageDirectory);
+        AlarmHistory = new AlarmHistoryStore(auditStorageDirectory);
+        Production = new ProductionHistoryStore(auditStorageDirectory);
+        _runtimeState = new RuntimeStateStore(auditStorageDirectory);
         Vision = new VisionPipelineService(project.Equipment.Id, auditStorageDirectory);
         Analytics = new FdcAnalyticsService(project.Equipment.Id, auditStorageDirectory, enableHistorianNetworkEndpoints);
         WaferMap = new SubstrateMapManager(project.Equipment.Id, project.Equipment.Domain);
@@ -533,6 +672,7 @@ public sealed class EquipmentController : IDisposable
         Drivers = new FieldDriverManager(project.FieldDrivers);
         RegisterBuiltInHooks();
         Context = new EquipmentRuntimeContext(project, bus);
+        if (_runtimeState.GetActiveRecipe(project.Equipment.Id) is { } lastRecipe) Context.Recipes.SelectRecipe(lastRecipe);
         FleetSupervisor = new MultiCellFleetSupervisor(project.Equipment.Domain, Context.Recipes.ActiveRecipe.Id);
         Simulator = new VirtualPlantSimulator(Context);
         ApplyPlantMode(coldStart: true);
@@ -542,8 +682,101 @@ public sealed class EquipmentController : IDisposable
         {
             LogEvent("PackML", $"State transition: {from} -> {to}");
             Drivers.NotifyPackMlStateChanged(from.ToString(), to.ToString(), Context.Recipes.ActiveRecipe.Id, ProductionCount);
+            TrackProductionRun(from, to);
         };
+        SubscribeContextEvents();
+    }
+
+    private void SubscribeContextEvents()
+    {
+        var equipmentId = Context.Project.Equipment.Id;
         Context.Alarms.AlarmRaised += OnAlarmRaised;
+        Context.Alarms.AlarmCleared += notice => AlarmHistory.RecordCleared(notice, equipmentId);
+        Context.Recipes.ActiveRecipeChanged += recipe => _runtimeState.SetActiveRecipe(equipmentId, recipe.Id);
+    }
+
+    /// <summary>운전 시작부터 완료·정지·비상정지까지를 한 건의 실적으로 묶는다. 일시정지 뒤 재개는 같은 운전이다.</summary>
+    private void TrackProductionRun(PackMlState from, PackMlState to)
+    {
+        if (to == PackMlState.Starting)
+        {
+            Production.BeginRun(Context.Project.Equipment.Id, Context.Recipes.ActiveRecipe.Id, (int)Context.Recipes.GetParam("TargetLotQuantity", 0));
+        }
+        else if (to is PackMlState.Complete or PackMlState.Stopped or PackMlState.Aborting)
+        {
+            Production.EndRun(to switch
+            {
+                PackMlState.Complete => "Complete",
+                PackMlState.Aborting => "Aborted",
+                _ => "Stopped"
+            });
+        }
+        if (to != PackMlState.Execute) CycleStopRequested = false;
+    }
+
+    /// <summary>레시피를 바꾼다. 운전·일시정지·전이 중에는 거부한다 — 어디서 요청했든(화면·상위 시스템·라인 관리) 같은 규칙이다.</summary>
+    public bool TrySelectRecipe(string recipeId, out string message)
+    {
+        lock (_sync)
+        {
+            if (!CanSwitchRecipe(out message)) return false;
+            if (!Context.Recipes.SelectRecipe(recipeId))
+            {
+                message = $"레시피 '{recipeId}'가 없습니다.";
+                return false;
+            }
+            message = $"레시피를 '{recipeId}'(으)로 바꿨습니다.";
+            return true;
+        }
+    }
+
+    /// <summary>[완료 후 정지]가 걸려 있는가: 지금 만드는 제품이 끝나면 일시정지한다.</summary>
+    public bool CycleStopRequested { get; private set; }
+    private int _cycleStopFromCount;
+
+    /// <summary>
+    /// 완료 후 정지를 걸거나 취소한다. 다음 제품이 완성되는 순간 일시정지(Held)로 가므로 공정 중인 자재와 신호가 그대로 남고,
+    /// [재개]로 이어서 생산하거나 [정지]로 끝낼 수 있다.
+    /// </summary>
+    public CommandResult RequestCycleStop(bool enabled)
+    {
+        lock (_sync)
+        {
+            if (!enabled)
+            {
+                CycleStopRequested = false;
+                LogEvent("Operator", "완료 후 정지를 취소했습니다.");
+                return CommandResult.Ok("완료 후 정지를 취소했습니다.");
+            }
+            if (PackMl.CurrentState != PackMlState.Execute) return CommandResult.Rejected("자동 운전 중에만 [완료 후 정지]를 걸 수 있습니다.");
+            if (!Units.Any(u => u.HasCycleCompleteNode)) return CommandResult.Rejected("프로젝트에 '사이클 완료' 스텝이 없어 제품이 끝나는 시점을 알 수 없습니다. [정지]나 [일시정지]를 쓰세요.");
+            CycleStopRequested = true;
+            _cycleStopFromCount = ProductionCount;
+            LogEvent("Operator", "완료 후 정지를 걸었습니다. 지금 만드는 제품이 끝나면 일시정지합니다.");
+            return CommandResult.Ok("지금 만드는 제품이 끝나면 일시정지합니다.");
+        }
+    }
+
+    /// <summary>
+    /// 알람으로 멈춘 스텝을 건너뛴다. 그 스텝에서 난 알람의 조치 목록에 'Ignore'가 있을 때만 된다.
+    /// 다음 스텝의 인터락은 그대로 적용된다. 건너뛴 뒤에도 일시정지 상태이며 [재개]를 눌러야 움직인다.
+    /// </summary>
+    public CommandResult SkipFaultedStep(string unitId, string? toStateId = null)
+    {
+        lock (_sync)
+        {
+            if (PackMl.CurrentState != PackMlState.Held) return CommandResult.Rejected("일시정지 상태에서만 스텝을 건너뛸 수 있습니다.");
+            var unit = Units.FirstOrDefault(u => u.UnitId.Equals(unitId, StringComparison.OrdinalIgnoreCase));
+            if (unit is null) return CommandResult.Rejected($"유닛 '{unitId}'가 없습니다.");
+            if (unit.FaultAlarmCode is not { } code) return CommandResult.Rejected($"'{unit.UnitName}'은(는) 알람으로 멈춘 스텝이 없습니다.");
+            var alarm = Context.Alarms.ActiveAlarms.FirstOrDefault(a => a.Code == code);
+            if (alarm is null || !alarm.RecoveryOptions.Contains("Ignore", StringComparer.OrdinalIgnoreCase))
+                return CommandResult.Rejected($"알람 #{code}은(는) 건너뛸 수 없는 알람입니다. 원인을 없앤 뒤 [재개]하세요. (허용하려면 알람 설정의 조치에 '무시(Ignore)'를 추가)", code);
+            if (!unit.TrySkipCurrentState(toStateId, out var message)) return CommandResult.Rejected(message);
+            Context.Alarms.AcknowledgeOne(code, "SkipStep");
+            LogEvent("Operator", message);
+            return CommandResult.Ok(message);
+        }
     }
 
     /// <summary>실장비 모드에서는 실제 DI 센서 상태로, 가상 모드에서는 시뮬레이터 상태로 실린더 텔레메트리를 돌려준다.</summary>
@@ -570,7 +803,9 @@ public sealed class EquipmentController : IDisposable
             .Select(d =>
             {
                 var vac = Context.Vacuums[d.Id];
-                return new VacuumTwinTelemetry(d.Id, vac.IsVacuumOk ? -80.0 : 0.0, vac.IsVacuumOk);
+                // 압력 센서(AI)를 연결하지 않았으면 압력을 지어내지 않는다. 화면은 센서 ON/OFF만 보여 준다.
+                var measured = d.Bindings.TryGetValue("pressureAi", out var ai) && Context.IoBySymbol.TryGetValue(ai, out var point) && point.Direction == "AI";
+                return new VacuumTwinTelemetry(d.Id, measured ? Math.Round(Context.ReadIoAnalog(d.Bindings["pressureAi"]), 2) : 0.0, vac.IsVacuumOk, measured);
             })
             .ToList();
     }
@@ -679,11 +914,21 @@ public sealed class EquipmentController : IDisposable
             {
                 throw new InvalidOperationException(reason);
             }
+            // 새 구성을 먼저 만들어 본다. 여기서 실패하면 지금 돌고 있는 구성은 그대로 남는다.
+            VerifyConstructible(updatedProject);
+            var previousAlarms = Context.Alarms.ActiveAlarms;
+            var sameEquipment = Context.Project.Equipment.Id.Equals(updatedProject.Equipment.Id, StringComparison.OrdinalIgnoreCase);
+            var previousRecipe = sameEquipment ? Context.Recipes.ActiveRecipe.Id : _runtimeState.GetActiveRecipe(updatedProject.Equipment.Id);
+
             PackMl.TryApplyCommand(PackMlCommand.Stop, out _);
             // 비상정지 래치는 유지한다. 저장으로 비상정지가 풀리면 안 된다(해제는 원인 제거 후 Clear/Reset으로만).
             ScriptCompiler.ResetAndUnloadCache();
             // 출력(DO)은 현재 상태 그대로 둔다. 다시 읽는다고 밸브가 움직이면 안 된다.
             Context = new EquipmentRuntimeContext(updatedProject, Context.Bus, initializeOutputs: false);
+            // 저장했다고 쓰던 레시피가 첫 번째로 되돌아가면 다른 조건으로 생산하게 된다
+            if (previousRecipe is not null && !Context.Recipes.SelectRecipe(previousRecipe) && sameEquipment)
+                LogEvent("Recipe", $"쓰던 레시피 '{previousRecipe}'가 새 프로젝트에 없어 '{Context.Recipes.ActiveRecipe.Id}'(으)로 바뀌었습니다.");
+            if (sameEquipment) Context.Alarms.CarryOver(previousAlarms);
             Simulator = new VirtualPlantSimulator(Context, initializeOutputs: false);
             Vision.SwitchEquipment(updatedProject.Equipment.Id);
             Analytics.EnsureBaselineSeedIfEmpty(updatedProject.Equipment.Id);
@@ -694,11 +939,24 @@ public sealed class EquipmentController : IDisposable
             FleetSupervisor.ReconfigureDomain(updatedProject.Equipment.Domain, Context.Recipes.ActiveRecipe.Id);
             Drivers.Rebuild(updatedProject.FieldDrivers);
             ApplyPlantMode(coldStart: false);
-            Context.Alarms.AlarmRaised += OnAlarmRaised;
+            SubscribeContextEvents();
+            _runtimeState.SetActiveRecipe(updatedProject.Equipment.Id, Context.Recipes.ActiveRecipe.Id);
             RebuildUnits();
             AuditStore.Append("ProjectReload", updatedProject.Equipment.Id, $"Hot-reloaded {updatedProject.Units.Count} units, {updatedProject.FieldDrivers.Count} drivers.");
             LogEvent("System", $"Reloaded equipment project '{updatedProject.Equipment.Id}'.");
         }
+    }
+
+    /// <summary>
+    /// 이 프로젝트로 제어기를 만들 수 있는지 시험한다 (실제 설비·통신은 건드리지 않는다). 만들 수 없으면 예외를 낸다.
+    /// 저장하기 전에 부르면, 저장 뒤 다음 기동에서 프로그램이 켜지지 않는 일을 막을 수 있다.
+    /// </summary>
+    public static void VerifyConstructible(EquipmentProject project)
+    {
+        using var probeBus = new FactoryBuilder.Core.Hal.ManagedProcessImageBus();
+        var ctx = new EquipmentRuntimeContext(project, probeBus);
+        using var compiler = new RoslynScriptCompiler();
+        foreach (var unit in project.Units) _ = new FsmUnitRunner(unit, ctx, null, compiler, _ => { }, new Dictionary<string, CustomSequenceHook>());
     }
 
     public IReadOnlyList<LadderRungSnapshot> GetLadderRungs()
@@ -742,9 +1000,9 @@ public sealed class EquipmentController : IDisposable
                         {
                             return (0x03, "Missing PPID parameter.");
                         }
-                        if (PackMl.CurrentState == PackMlState.Execute)
+                        if (!CanSwitchRecipe(out var switchRefused))
                         {
-                            return (0x02, "Cannot switch recipe while PackML is in Execute.");
+                            return (0x02, switchRefused);
                         }
                         if (!Context.Recipes.SelectRecipe(ppid))
                         {
@@ -757,8 +1015,13 @@ public sealed class EquipmentController : IDisposable
                     case "START":
                         if (PackMl.CurrentState is PackMlState.Stopped or PackMlState.Complete)
                         {
-                            PackMl.TryApplyCommand(PackMlCommand.Reset, out _);
-                            HandlePackMlTransientImmediate();
+                            var preReset = SendPackMlCommandInternal(PackMlCommand.Reset);
+                            if (!preReset.Accepted) return (0x02, preReset.Message);
+                        }
+                        if (PackMl.CurrentState == PackMlState.Resetting)
+                        {
+                            // 실장비는 원점 복귀에 시간이 걸린다. 끝난 뒤 다시 START를 보내야 한다 (HCACK 0x02 = 지금은 할 수 없음).
+                            return (0x02, "원점 초기화를 시작했습니다. 원점 복귀가 끝나 Idle이 되면 START를 다시 보내세요.");
                         }
                         var startRes = SendPackMlCommandInternal(PackMlCommand.Start);
                         if (!startRes.Accepted) return (0x02, startRes.Message);
@@ -816,7 +1079,10 @@ public sealed class EquipmentController : IDisposable
         {
             return Drivers.DispatchHostRecipeDownloadS7F3(ppid, displayName, parameters, spec =>
             {
-                Context.Recipes.UpsertRecipe(spec, activate: selectImmediately && PackMl.CurrentState != PackMlState.Execute);
+                // 쓰는 중인 레시피의 내용이 바뀌거나 레시피가 바뀌는 것은 설비가 서 있을 때만 허용한다
+                var affectsActive = selectImmediately || spec.Id.Equals(Context.Recipes.ActiveRecipe.Id, StringComparison.OrdinalIgnoreCase);
+                if (affectsActive && !CanSwitchRecipe(out var refused)) return (0x01, refused); // ACKC7 1: 허용되지 않음
+                Context.Recipes.UpsertRecipe(spec, activate: selectImmediately);
                 var existingIdx = Context.Project.Recipes.FindIndex(r => string.Equals(r.Id, spec.Id, StringComparison.OrdinalIgnoreCase));
                 if (existingIdx >= 0) Context.Project.Recipes[existingIdx] = spec;
                 else Context.Project.Recipes.Add(spec);
@@ -840,6 +1106,12 @@ public sealed class EquipmentController : IDisposable
     {
         if (cmd == PackMlCommand.Start)
         {
+            if (StartBlockers.Count > 0)
+            {
+                return CommandResult.Rejected(
+                    $"프로젝트에 오류가 {StartBlockers.Count}건 있어 자동 운전을 시작할 수 없습니다: {string.Join(" / ", StartBlockers.Take(3))}{(StartBlockers.Count > 3 ? " …" : "")}. Studio의 [검증] 탭에서 고친 뒤 저장하세요.");
+            }
+
             if (RealPlantMode && Commissioning.ActiveForceCount > 0)
             {
                 return CommandResult.Rejected(
@@ -980,12 +1252,17 @@ public sealed class EquipmentController : IDisposable
     {
         lock (_sync)
         {
+            var affectsThisCell = string.IsNullOrWhiteSpace(targetCellId) || targetCellId.Equals("ALL", StringComparison.OrdinalIgnoreCase) || targetCellId.Equals("CELL-02", StringComparison.OrdinalIgnoreCase);
+            if (affectsThisCell && !string.IsNullOrWhiteSpace(recipeId) && command.Contains("RECIPE", StringComparison.OrdinalIgnoreCase) && !CanSwitchRecipe(out var recipeRefused))
+            {
+                return (false, recipeRefused);
+            }
             var (accepted, msg, primaryCmd, primaryRecipe) = FleetSupervisor.ApplyFleetCommand(command, targetCellId, recipeId);
             if (!accepted) return (false, msg);
 
-            if (!string.IsNullOrWhiteSpace(primaryRecipe))
+            if (!string.IsNullOrWhiteSpace(primaryRecipe) && !TrySelectRecipe(primaryRecipe, out var recipeMessage))
             {
-                Context.Recipes.SelectRecipe(primaryRecipe);
+                return (false, recipeMessage);
             }
 
             if (primaryCmd.HasValue)
@@ -1033,6 +1310,9 @@ public sealed class EquipmentController : IDisposable
             topAlarm is null ? null : $"#{topAlarm.Code} {topAlarm.Name}");
     }
 
+    /// <summary>제어 스캔 중 난 예외 횟수. 0이 아니면 프로그램이나 프로젝트에 문제가 있다.</summary>
+    public long ScanFaultCount { get; private set; }
+
     public void StepCycle(double dtMs)
     {
         lock (_sync)
@@ -1041,16 +1321,172 @@ public sealed class EquipmentController : IDisposable
             {
                 StepCycleBody(dtMs);
             }
+            catch (Exception ex)
+            {
+                // 예외로 스캔이 끝나 버리면 출력이 마지막 상태로 남은 채 감시도 멈춘다. 비상정지로 세우고 스캔은 계속 돈다.
+                HandleScanFault(ex);
+            }
             finally
             {
+                UpdateSignalTower(dtMs);
                 // 스캔이 어느 지점에서 끝나든(중간 return 포함) 최종 출력 상태(256 DO + 32 AO)를 실장비 드라이버에 넘긴다
-                if (RealPlantMode)
-                {
-                    foreach (var ax in _plcAxes) ax.UpdateOutputs();
-                    Drivers.PublishRealOutputs(Context.Bus, _aoChannels);
-                }
+                if (RealPlantMode) PublishRealOutputs();
             }
         }
+    }
+
+    private void HandleScanFault(Exception ex)
+    {
+        ScanFaultCount++;
+        Context.Bus.TripEStop();
+        foreach (var axis in Context.Axes.Values) axis.Stop();
+        var detail = $"{ex.GetType().Name}: {ex.Message}";
+        if (ScanFaultCount == 1 || ScanFaultCount % 1000 == 0) Console.Error.WriteLine($"[Runtime] 제어 스캔 오류 #{ScanFaultCount}: {ex}");
+        try
+        {
+            Context.Alarms.Raise(AlarmScanFault, "Runtime.Scan", detail);
+            if (PackMl.CurrentState is not (PackMlState.Aborted or PackMlState.Aborting))
+            {
+                PackMl.TryApplyCommand(PackMlCommand.Abort, out _);
+                HandlePackMlTransientImmediate();
+            }
+        }
+        catch (Exception nested)
+        {
+            Console.Error.WriteLine($"[Runtime] 스캔 오류 처리 중 또 오류: {nested.Message}");
+        }
+    }
+
+    // ---- PC ↔ PLC 생존 신호 ------------------------------------------------------------
+
+    private static readonly TimeSpan HeartbeatHalfPeriod = TimeSpan.FromMilliseconds(500);
+    private int? _heartbeatDoCh, _plcHeartbeatDiCh;
+    private TimeSpan _plcHeartbeatTimeout;
+    private bool _heartbeatOn, _plcHeartbeatLast, _plcHeartbeatFault;
+    private long _heartbeatTs, _plcHeartbeatTs;
+
+    private void ConfigureHeartbeat()
+    {
+        var eq = Context.Project.Equipment;
+        int? Channel(string? id, string dir) => !string.IsNullOrWhiteSpace(id) && Context.IoBySymbol.TryGetValue(id, out var io) && io.Direction == dir ? io.Channel : null;
+        _heartbeatDoCh = Channel(eq.HeartbeatDo, "DO");
+        _plcHeartbeatDiCh = Channel(eq.PlcHeartbeatDi, "DI");
+        _plcHeartbeatTimeout = TimeSpan.FromMilliseconds(Math.Max(500, eq.PlcHeartbeatTimeoutMs));
+        _heartbeatTs = _plcHeartbeatTs = System.Diagnostics.Stopwatch.GetTimestamp();
+        _plcHeartbeatFault = false;
+    }
+
+    private void CheckPlcHeartbeat()
+    {
+        if (_plcHeartbeatDiCh is not { } ch) return;
+        var now = Context.Bus.ReadDi(ch);
+        if (now != _plcHeartbeatLast)
+        {
+            _plcHeartbeatLast = now;
+            _plcHeartbeatTs = System.Diagnostics.Stopwatch.GetTimestamp();
+            if (_plcHeartbeatFault) LogEvent("RealIO", "PLC 생존 신호가 돌아왔습니다.");
+            _plcHeartbeatFault = false;
+            return;
+        }
+        if (_plcHeartbeatFault || System.Diagnostics.Stopwatch.GetElapsedTime(_realIoStartedTimestamp) < RealIoStartupGrace) return;
+        if (System.Diagnostics.Stopwatch.GetElapsedTime(_plcHeartbeatTs) < _plcHeartbeatTimeout) return;
+        _plcHeartbeatFault = true;
+        Context.Alarms.Raise(AlarmPlcHeartbeatLost, "RealIO.Heartbeat", $"{Context.Project.Equipment.PlcHeartbeatDi} {_plcHeartbeatTimeout.TotalMilliseconds:F0}ms 동안 변화 없음");
+        if (PackMl.CurrentState is not (PackMlState.Aborted or PackMlState.Aborting))
+        {
+            PackMl.TryApplyCommand(PackMlCommand.Abort, out _);
+            HandlePackMlTransientImmediate();
+        }
+    }
+
+    private void PublishRealOutputs()
+    {
+        foreach (var ax in _plcAxes) ax.UpdateOutputs();
+        // 생존 신호와 적색등·부저는 설비를 움직이지 않으므로 비상정지(모든 출력 차단) 중에도 내보낸다
+        List<(int Channel, bool Value)>? overlay = null;
+        if (_heartbeatDoCh is { } hb)
+        {
+            if (System.Diagnostics.Stopwatch.GetElapsedTime(_heartbeatTs) >= HeartbeatHalfPeriod)
+            {
+                _heartbeatOn = !_heartbeatOn;
+                _heartbeatTs = System.Diagnostics.Stopwatch.GetTimestamp();
+            }
+            (overlay ??= []).Add((hb, _heartbeatOn));
+        }
+        if (LampChannel("DO_TowerLampRed") is { } red) (overlay ??= []).Add((red, SignalTower.Red));
+        if (LampChannel("DO_TowerLampBuzzer") is { } buzzer) (overlay ??= []).Add((buzzer, SignalTower.Buzzer));
+        Drivers.PublishRealOutputs(Context.Bus, _aoChannels, overlay);
+    }
+
+    /// <summary>
+    /// 프로그램 종료 전에 부른다. 실장비면 축을 세우고 출력을 모두 끈 뒤(설정이 Hold면 그대로) PLC에 전달될 때까지 기다린다.
+    /// </summary>
+    public void PrepareForShutdown()
+    {
+        lock (_sync)
+        {
+            Production.EndRun("Shutdown");
+            if (!RealPlantMode) return;
+            foreach (var axis in Context.Axes.Values)
+            {
+                axis.Stop();
+                axis.MotionProvider?.CancelHoming();
+            }
+            if (Context.Project.Equipment.OutputsOnShutdown.Equals("Hold", StringComparison.OrdinalIgnoreCase))
+            {
+                LogEvent("System", "종료: 설정에 따라 실장비 출력을 마지막 상태로 둡니다.");
+                PublishRealOutputs();
+            }
+            else
+            {
+                Context.Bus.TripEStop();
+                PublishRealOutputs();
+            }
+        }
+        // 통신 스레드가 마지막 출력을 PLC에 쓰고 확인할 시간을 준다
+        Drivers.WaitForOutputsSent(TimeSpan.FromSeconds(1.5));
+    }
+
+    // ---- 신호탑 ----------------------------------------------------------------------
+
+    public sealed record SignalTowerState(bool Red, bool Yellow, bool Green, bool Buzzer);
+
+    /// <summary>
+    /// 신호탑 상태: 적색 = 알람·비상정지, 황색 = 대기·일시정지·초기화, 녹색 = 자동 운전, 부저 = 확인하지 않은 알람.
+    /// I/O에 DO_TowerLampRed / Yellow / Green / Buzzer 가 있으면 그 출력으로 내보낸다.
+    /// </summary>
+    public SignalTowerState SignalTower { get; private set; } = new(false, false, false, false);
+    private long _buzzerSilencedOccurrence;
+
+    /// <summary>부저만 끈다. 알람은 그대로 남는다. 새 알람이 나면 다시 울린다.</summary>
+    public void SilenceBuzzer()
+    {
+        lock (_sync)
+        {
+            _buzzerSilencedOccurrence = Context.Alarms.ActiveAlarms.Select(a => a.OccurrenceId).DefaultIfEmpty(0).Max();
+        }
+    }
+
+    private int? LampChannel(string symbol) => Context.IoBySymbol.TryGetValue(symbol, out var io) && io.Direction == "DO" ? io.Channel : null;
+
+    private void UpdateSignalTower(double dtMs)
+    {
+        var alarms = Context.Alarms.ActiveAlarms;
+        var stopping = alarms.Where(a => a.Severity != "Warning").ToList();
+        var state = PackMl.CurrentState;
+        var executing = state is PackMlState.Execute or PackMlState.Starting or PackMlState.Unholding;
+        SignalTower = new SignalTowerState(
+            Red: stopping.Count > 0 || state is PackMlState.Aborted or PackMlState.Aborting,
+            Yellow: !executing && state is not (PackMlState.Aborted or PackMlState.Aborting) || alarms.Any(a => a.Severity == "Warning"),
+            Green: executing,
+            Buzzer: stopping.Any(a => a.OccurrenceId > _buzzerSilencedOccurrence));
+        void Lamp(string symbol, bool on)
+        {
+            if (LampChannel(symbol) is { } ch && Context.Bus.ReadDo(ch) != on) Context.Bus.WriteDo(ch, on);
+        }
+        Lamp("DO_TowerLampRed", SignalTower.Red);
+        Lamp("DO_TowerLampYellow", SignalTower.Yellow);
+        Lamp("DO_TowerLampBuzzer", SignalTower.Buzzer);
     }
 
     private void StepCycleBody(double dtMs)
@@ -1061,6 +1497,7 @@ public sealed class EquipmentController : IDisposable
             if (RealPlantMode)
             {
                 ExchangeRealInputs();
+                CheckPlcHeartbeat();
                 foreach (var ax in _plcAxes)
                 {
                     ax.UpdateFeedback();
@@ -1074,7 +1511,7 @@ public sealed class EquipmentController : IDisposable
                         }
                     }
                 }
-                if (PackMl.CurrentState == PackMlState.Resetting) ContinueRealHoming();
+                if (PackMl.CurrentState == PackMlState.Resetting) ContinueRealReset();
             }
             else if (SimulationEnabled)
             {
@@ -1134,7 +1571,9 @@ public sealed class EquipmentController : IDisposable
             Drivers.StepDrivers(Context, dtMs);
 
             // Capture 100Hz Digital Storage Oscilloscope Sample
-            TraceBuffer.CaptureCycle(Context, Simulator, PackMl.CurrentState.ToString(), dtMs);
+            var cylinders = GetCylinderTelemetry();
+            var vacuums = GetVacuumTelemetry();
+            TraceBuffer.CaptureCycle(Context, vacuums.FirstOrDefault()?.PressureKpa ?? 0.0, cylinders.FirstOrDefault()?.StrokeRatio ?? 0.0, PackMl.CurrentState.ToString(), dtMs);
 
             // Step L1 Real-Time Scan Jitter Histogram & Hardware Watchdog Petter (/dev/watchdog)
             // 이 함수는 시퀀스 주기(dtMs)마다 불린다 — 예전에는 고속 주기(2ms)와 비교해 늘 초과였고, 그 값을 가짜로 바꿔 보여 줬다
@@ -1145,8 +1584,8 @@ public sealed class EquipmentController : IDisposable
             }
 
             // Capture 50Hz Blackbox Flight Recorder Kinematic & I/O Frame
-            var cylMap = GetCylinderTelemetry().ToDictionary(c => c.Id, c => c.StrokeRatio, StringComparer.OrdinalIgnoreCase);
-            var vacMap = GetVacuumTelemetry().ToDictionary(v => v.Id, v => v.PressureKpa, StringComparer.OrdinalIgnoreCase);
+            var cylMap = cylinders.ToDictionary(c => c.Id, c => c.StrokeRatio, StringComparer.OrdinalIgnoreCase);
+            var vacMap = vacuums.ToDictionary(v => v.Id, v => v.PressureKpa, StringComparer.OrdinalIgnoreCase);
             var unitTuples = Units.Select(u => (u.UnitId, u.ActiveStateId, u.ActiveStateName)).ToList();
             Blackbox.RecordCyclicFrame(Context, PackMl.CurrentState.ToString(), unitTuples, cylMap, vacMap, dtMs);
 
@@ -1160,6 +1599,14 @@ public sealed class EquipmentController : IDisposable
                     HandlePackMlTransientImmediate();
                     return;
                 }
+            }
+
+            Production.AccumulateTime(dtMs, PackMl.CurrentState == PackMlState.Execute, PackMl.CurrentState == PackMlState.Held);
+
+            // 수동 이동 중에도 이동 인터락이 깨지면 그 축을 세운다. 원점 복귀 중에는 아직 위치를 믿을 수 없어 제외한다.
+            if (PackMl.CurrentState is PackMlState.Stopped or PackMlState.Idle or PackMlState.Held or PackMlState.Complete)
+            {
+                Context.Interlocks.StopAxesMovingAgainstInterlock();
             }
 
             if (PackMl.CurrentState is PackMlState.Execute or PackMlState.Starting or PackMlState.Unholding)
@@ -1219,6 +1666,13 @@ public sealed class EquipmentController : IDisposable
                         LogEvent("Lot", summary);
                     });
                 }
+                else if (CycleStopRequested && ProductionCount > _cycleStopFromCount)
+                {
+                    CycleStopRequested = false;
+                    LogEvent("Operator", $"완료 후 정지: {ProductionCount}번째 제품이 끝나 일시정지했습니다.");
+                    PackMl.TryApplyCommand(PackMlCommand.Hold, out _);
+                    HandlePackMlTransientImmediate();
+                }
             }
         }
     }
@@ -1248,13 +1702,9 @@ public sealed class EquipmentController : IDisposable
                         PackMl.RevertResetToStopped();
                         break;
                     }
-                    if (unhomedAxes.Count > 0)
-                    {
-                        foreach (var a in unhomedAxes) a.MotionProvider!.StartHoming();
-                        _realHomingStartedTimestamp = System.Diagnostics.Stopwatch.GetTimestamp();
-                        LogEvent("Homing", $"원점 복귀 요청: {string.Join(", ", unhomedAxes.Select(a => a.Spec.Id))}");
-                        break; // Resetting 유지
-                    }
+                    _realReset = BuildRealResetPlan(unhomedAxes);
+                    ContinueRealReset();
+                    break; // 끝날 때까지 Resetting 유지 (스캔마다 이어서 진행)
                 }
                 FinishReset();
                 break;
@@ -1271,7 +1721,7 @@ public sealed class EquipmentController : IDisposable
                 break;
 
             case PackMlState.Unholding:
-                Context.Alarms.ClearAll();
+                Context.Alarms.ClearAll("Unhold");
                 foreach (var unit in Units) unit.ReenterCurrentState();
                 SetTowerLampGreen(true);
                 PackMl.CompleteTransientState();
@@ -1294,21 +1744,140 @@ public sealed class EquipmentController : IDisposable
                     RefuseRecoveryWhileUnsafe("Clear", clearBlockedBy);
                     break;
                 }
-                Context.Alarms.ClearAll();
+                Context.Alarms.ClearAll("Clear");
                 PackMl.CompleteTransientState();
                 break;
         }
     }
 
-    private long _realHomingStartedTimestamp;
     public const int AlarmHomingTimeout = 8201;
     public const int AlarmAxisFault = 8202;
 
-    /// <summary>원점 초기화의 나머지 단계 (원점이 모두 잡힌 뒤): 알람·신호 초기화, 가상 원점, 진공·실린더 원위치, 유닛 초기화.</summary>
+    /// <summary>실장비 원점 초기화의 한 단계. Start가 거부되면 그 이유로 중단하고, Done이 될 때까지 Timeout만큼 기다린다.</summary>
+    private sealed record ResetPhase(
+        string Title,
+        Func<CommandResult> Start,
+        Func<IReadOnlyList<string>> Pending,
+        TimeSpan Timeout,
+        int TimeoutAlarm);
+
+    private Queue<ResetPhase>? _realReset;
+    private ResetPhase? _currentResetPhase;
+    private long _resetPhaseStartedTs;
+
+    /// <summary>
+    /// 실장비 초기화 순서: ① 먼저 후진할 실린더(retractBeforeHoming) → ② 축 원점(homeOrder 작은 것부터) → ③ 나머지 실린더 후진.
+    /// 각 단계는 센서로 끝난 것을 확인한 뒤 다음으로 간다. 한꺼번에 움직이면 기구끼리 부딪칠 수 있다.
+    /// </summary>
+    private Queue<ResetPhase> BuildRealResetPlan(IReadOnlyList<ServoAxisDevice> unhomedAxes)
+    {
+        _currentResetPhase = null;
+        var plan = new Queue<ResetPhase>();
+
+        void AddRetract(IReadOnlyList<DoubleActingCylinderDevice> cylinders, string title)
+        {
+            if (cylinders.Count == 0) return;
+            plan.Enqueue(new ResetPhase(
+                title,
+                () =>
+                {
+                    foreach (var cyl in cylinders)
+                    {
+                        var res = cyl.ActuateBwd();
+                        if (!res.Accepted) return res;
+                    }
+                    return CommandResult.Ok();
+                },
+                () => cylinders.Where(c => !c.IsBwd).Select(c => c.Spec.Id).ToList(),
+                TimeSpan.FromMilliseconds(Math.Max(500, cylinders.Max(c => c.Spec.Timing.TimeoutMs))),
+                AlarmRetractFailed));
+        }
+
+        AddRetract(Context.Cylinders.Values.Where(c => c.Spec.RetractBeforeHoming).ToList(), "실린더 먼저 후진");
+        foreach (var group in unhomedAxes.GroupBy(a => a.Spec.HomeOrder).OrderBy(g => g.Key))
+        {
+            var axes = group.ToList();
+            plan.Enqueue(new ResetPhase(
+                $"원점 복귀 {string.Join(", ", axes.Select(a => a.Spec.Id))}",
+                () =>
+                {
+                    foreach (var axis in axes)
+                    {
+                        var guard = Context.Interlocks.CheckCommandAllowed(axis.Spec.Id, "Home");
+                        if (!guard.Accepted) return guard;
+                    }
+                    foreach (var axis in axes) axis.MotionProvider!.StartHoming();
+                    return CommandResult.Ok();
+                },
+                () => axes.Where(a => !a.IsHomed).Select(a => a.Spec.Id).ToList(),
+                _plcAxes.Where(p => axes.Any(a => a.Spec.Id == p.AxisId)).Select(p => p.HomeTimeout).DefaultIfEmpty(TimeSpan.FromSeconds(60)).Max(),
+                AlarmHomingTimeout));
+        }
+        AddRetract(Context.Cylinders.Values.Where(c => !c.Spec.RetractBeforeHoming).ToList(), "실린더 후진");
+        return plan;
+    }
+
+    /// <summary>실장비 원점 초기화 진행 (Resetting 중 스캔마다). 모두 끝나면 초기화를 마치고, 막히거나 시간을 넘기면 정지로 되돌린다.</summary>
+    private void ContinueRealReset()
+    {
+        while (true)
+        {
+            if (_currentResetPhase is null)
+            {
+                if (_realReset is null || !_realReset.TryDequeue(out var next))
+                {
+                    _realReset = null;
+                    FinishReset();
+                    return;
+                }
+                _currentResetPhase = next;
+                _resetPhaseStartedTs = System.Diagnostics.Stopwatch.GetTimestamp();
+                LogEvent("Homing", next.Title);
+                var started = next.Start();
+                if (!started.Accepted)
+                {
+                    AbandonRealReset($"원점 초기화를 진행할 수 없습니다 ({next.Title}): {started.Message}");
+                    return;
+                }
+            }
+
+            var pending = _currentResetPhase.Pending();
+            if (pending.Count == 0)
+            {
+                _currentResetPhase = null;
+                continue;
+            }
+            if (System.Diagnostics.Stopwatch.GetElapsedTime(_resetPhaseStartedTs) > _currentResetPhase.Timeout)
+            {
+                var ids = string.Join(", ", pending);
+                var phase = _currentResetPhase;
+                AbandonRealReset($"{phase.Title} 시간 초과: {ids}");
+                Context.Alarms.Raise(phase.TimeoutAlarm, "Homing", $"{ids} ({phase.Timeout.TotalSeconds:0.#}초)");
+            }
+            return;
+        }
+    }
+
+    private void AbandonRealReset(string reason)
+    {
+        foreach (var axis in Context.Axes.Values)
+        {
+            axis.MotionProvider?.CancelHoming();
+            axis.Stop();
+        }
+        _realReset = null;
+        _currentResetPhase = null;
+        _lastRecoveryRefusal = reason;
+        LogEvent("Homing", reason);
+        PackMl.RevertResetToStopped();
+    }
+
+    /// <summary>원점 초기화의 마무리: 알람·신호 초기화, 가상 원점, 진공·실린더 원위치, 유닛 초기화.</summary>
     private void FinishReset()
     {
         Context.Alarms.ClearAll();
         Context.ResetSignalsToDefault();
+        Context.ClearPartJudgements();
         if (!RealPlantMode)
         {
             foreach (var axis in Context.Axes.Values)
@@ -1320,9 +1889,9 @@ public sealed class EquipmentController : IDisposable
         {
             vac.AllOff();
         }
-        foreach (var cyl in Context.Cylinders.Values)
+        if (!RealPlantMode)
         {
-            cyl.ActuateBwd();
+            foreach (var cyl in Context.Cylinders.Values) cyl.ActuateBwd();
         }
         foreach (var unit in Units)
         {
@@ -1330,27 +1899,6 @@ public sealed class EquipmentController : IDisposable
         }
         SetTowerLampGreen(false);
         PackMl.CompleteTransientState();
-    }
-
-    /// <summary>실장비 원점 복귀 진행 확인 (Resetting 중 스캔마다). 모두 끝나면 초기화를 마치고, 제한시간을 넘기면 정지로 되돌린다.</summary>
-    private void ContinueRealHoming()
-    {
-        var pending = Context.Axes.Values.Where(a => !a.IsHomed).ToList();
-        if (pending.Count == 0)
-        {
-            LogEvent("Homing", "모든 축 원점 복귀 완료.");
-            FinishReset();
-            return;
-        }
-        var timeout = _plcAxes.Where(p => pending.Any(a => a.Spec.Id == p.AxisId)).Select(p => p.HomeTimeout).DefaultIfEmpty(TimeSpan.FromSeconds(60)).Max();
-        if (System.Diagnostics.Stopwatch.GetElapsedTime(_realHomingStartedTimestamp) > timeout)
-        {
-            foreach (var a in pending) a.MotionProvider?.CancelHoming();
-            var ids = string.Join(", ", pending.Select(a => a.Spec.Id));
-            Context.Alarms.Raise(AlarmHomingTimeout, "Homing", $"{ids} ({timeout.TotalSeconds:F0}초)");
-            LogEvent("Homing", $"원점 복귀 시간 초과: {ids}");
-            PackMl.RevertResetToStopped();
-        }
     }
 
     /// <summary>
@@ -1388,6 +1936,7 @@ public sealed class EquipmentController : IDisposable
 
     private void OnAlarmRaised(ActiveAlarmEntry alm)
     {
+        AlarmHistory.RecordRaised(alm, Context.Project.Equipment.Id, PackMl.CurrentState.ToString(), Context.Recipes.ActiveRecipe.Id);
         Blackbox.TriggerCapture(alm.Code, alm.Name, alm.Message, Context.Project.Equipment.Id, Context.Recipes.ActiveRecipe.Id);
         Drivers.NotifyAlarmRaised(alm);
         AuditStore.Append("AlarmRaised", $"#{alm.Code} {alm.Name}", $"{alm.Severity}: {alm.Message} ({alm.SourceContext})");
@@ -1417,12 +1966,19 @@ public sealed class EquipmentController : IDisposable
 
     private void OnUnitCycleCompleted(string unitId, int cycleSeq, double tactMs)
     {
+        var judged = Context.DequeuePartJudgement();
+        if (RealPlantMode)
+        {
+            RecordRealUnitCompleted(unitId, cycleSeq, tactMs, judged != false);
+            return;
+        }
+
         var vis = Vision.LatestRecord;
         var recentScope = TraceBuffer.GetSamples(60);
         var peakVac = recentScope.Count > 0 ? recentScope.Min(s => s.VacuumKpa) : -82.0;
         if (peakVac > -10.0) peakVac = -82.0; // Default nominal if vacuum channel was idle in conveyor cell
 
-        var passed = vis?.Passed != false;
+        var passed = judged ?? vis?.Passed != false;
         var rawDx = vis?.OffsetDxMm ?? 0.0;
         var rawDy = vis?.OffsetDyMm ?? 0.0;
         var rawDTheta = vis?.OffsetDThetaDeg ?? 0.0;
@@ -1448,6 +2004,7 @@ public sealed class EquipmentController : IDisposable
                 tactMs,
                 passed ? "Good Bonded (Bin 1)" : (vis?.VerdictCode ?? "Process NG"));
             OeeTracker.RecordUnitProcessed(passed);
+            Production.RecordUnit(Context.Project.Equipment.Id, Context.Recipes.ActiveRecipe.Id, passed, tactMs);
 
             var fdcSnap = Analytics.GetHealthSnapshot();
             var servoTorque = fdcSnap.Channels.FirstOrDefault(c => c.ParameterName.Contains("Torque", StringComparison.OrdinalIgnoreCase))?.LatestValue ?? 34.5;
@@ -1497,10 +2054,46 @@ public sealed class EquipmentController : IDisposable
         });
     }
 
+    /// <summary>
+    /// 실장비 제품 1개 완료. 실제로 잰 값만 남긴다: 택트, 양품/불량 판정, 압력 센서가 연결돼 있으면 진공압.
+    /// 비전 오차·토크·진동처럼 재지 않은 값은 '측정 안 됨'으로 저장한다 (모의 값이 품질 기록에 섞이면 안 된다).
+    /// </summary>
+    private void RecordRealUnitCompleted(string unitId, int cycleSeq, double tactMs, bool passed)
+    {
+        const double none = MeasuredValue.NotMeasured;
+        var primary = Units.FirstOrDefault(u => u.HasCycleCompleteNode);
+        if (primary is not null && !string.Equals(primary.UnitId, unitId, StringComparison.OrdinalIgnoreCase)) return;
+
+        var eqId = Context.Project.Equipment.Id;
+        var rcpId = Context.Recipes.ActiveRecipe.Id;
+        var vacuum = GetVacuumTelemetry().FirstOrDefault(v => v.PressureMeasured);
+        double? peakVac = null;
+        if (vacuum is not null && TraceBuffer.GetSamples(60) is { Count: > 0 } trace) peakVac = trace.Min(x => x.VacuumKpa);
+
+        var die = WaferMap.RecordDieCompleted(passed, 0.0, 0.0, tactMs, passed ? "Good (Bin 1)" : "NG");
+        OeeTracker.RecordUnitProcessed(passed);
+        Production.RecordUnit(eqId, rcpId, passed, tactMs);
+        var genRec = Genealogy.CreateUnitRecord(eqId, rcpId, die?.Row ?? 0, die?.Col ?? cycleSeq, none, none, none, none, none, tactMs, peakVac ?? none, none, passed);
+        RunOrEnqueuePersistence(() =>
+        {
+            Analytics.Historian.InsertUnitGenealogy(genRec);
+            Analytics.RecordMeasuredCycle(eqId, rcpId, cycleSeq, tactMs, peakVac, passed ? "OK" : "NG");
+        });
+    }
+
+    /// <summary>스텝의 '사용자 동작(InvokeCustomHook)'에서 이름으로 부를 C# 동작을 등록한다. 같은 이름이 있으면 바꾼다.</summary>
+    public void RegisterHook(string name, CustomSequenceHook hook)
+    {
+        lock (_sync) _customHooks[name] = hook;
+    }
+
     private void RegisterBuiltInHooks()
     {
         _customHooks["VisionAlignCorrection"] = (ctx, sim, toleranceKey) =>
         {
+            // 이 훅은 모의 영상으로 계산한다. 실제 제품을 모의 결과로 합격시키면 안 된다.
+            if (ctx.RealPlantMode) return new CustomHookOutcome(false, 3001, ScriptExecutionContext.RealVisionUnavailable);
+
             if (ctx.IoBySymbol.TryGetValue("DO_VisionTrigger", out var trig))
             {
                 ctx.Bus.WriteDo(trig.Channel, true);
@@ -1541,7 +2134,7 @@ public sealed class EquipmentController : IDisposable
                     -80.0,
                     35.0,
                     passed: false);
-                Analytics.Historian.InsertUnitGenealogy(ngGen);
+                RunOrEnqueuePersistence(() => Analytics.Historian.InsertUnitGenealogy(ngGen));
                 AuditStore.Append("VisionNg", rec.InspectionId, $"{rec.VerdictCode}: {rec.VerdictDetail}");
                 return new CustomHookOutcome(false, 3001, rec.VerdictDetail);
             }
@@ -1581,6 +2174,8 @@ public sealed class EquipmentController : IDisposable
         _persistChannel.Writer.TryComplete();
         try { _persistWorker.Wait(3000); } catch { /* ignore */ }
         AuditStore.Dispose();
+        AlarmHistory.Dispose();
+        Production.Dispose();
         RtMonitor.Dispose();
         Analytics.Historian.Dispose();
         Drivers.Dispose();

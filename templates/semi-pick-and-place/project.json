@@ -1000,24 +1000,6 @@
               "label": "다음 픽업 대기"
             }
           ]
-        },
-        {
-          "id": "S170_NewStep",
-          "name": "신규 동작 스텝",
-          "nodeType": "Action",
-          "position": {
-            "x": 310,
-            "y": 595
-          },
-          "action": {
-            "command": "None",
-            "target": "",
-            "argument": "",
-            "scriptPreview": ""
-          },
-          "timeoutMs": 2000,
-          "timeoutAlarmCode": 1010,
-          "transitions": []
         }
       ]
     },

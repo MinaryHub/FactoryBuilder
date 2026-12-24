@@ -56,6 +56,18 @@ public sealed class ServoAxisDevice
         MotionProvider?.Stop();
     }
 
+    /// <summary>마지막으로 명령한 위치에 도착해 멈춰 있는가 (좌표로 직접 이동한 뒤 확인할 때 쓴다).</summary>
+    public bool IsInTargetPosition
+    {
+        get
+        {
+            var snap = Snapshot;
+            return !snap.IsBusy && Math.Abs(snap.ActualPos - snap.TargetPos) <= Spec.InPositionWindow;
+        }
+    }
+
+    public bool HasNamedPosition(string posId) => _positions.ContainsKey(posId);
+
     public bool IsInNamedPosition(string posId)
     {
         if (!_positions.TryGetValue(posId, out var pos)) return false;
@@ -92,13 +104,23 @@ public sealed class ServoAxisDevice
         {
             return guard;
         }
+        var actual = ActualPos;
+        if (Math.Abs(target - actual) > 1e-9)
+        {
+            guard = _interlockGuard(Spec.Id, target > actual ? "MovePositive" : "MoveNegative");
+            if (!guard.Accepted) return guard;
+        }
 
         var clampedVel = Math.Clamp(Math.Abs(velocity), 1.0, Spec.MaxVelocity);
         var ok = _bus.CommandAxisMove(Spec.AxisIndex, target, clampedVel, Spec.MaxAccel);
         if (ok && MotionProvider is not null)
         {
             var sent = MotionProvider.StartMove(target, clampedVel);
-            if (!sent.Accepted) return sent;
+            if (!sent.Accepted)
+            {
+                _bus.StopAxis(Spec.AxisIndex); // PLC로 못 보낸 이동을 '이동 중'으로 남겨 두지 않는다
+                return sent;
+            }
         }
         return ok
             ? CommandResult.Ok($"{Spec.Id} 이동 중 → {target:F2}{Spec.Unit} (속도 {clampedVel:F0}{Spec.Unit}/s)")
@@ -187,6 +209,10 @@ public sealed class VacuumPadDevice
 
     public CommandResult SuctionOn()
     {
+        // 흡착 시작도 인터락 대상이다 (예: 헤드가 올라간 상태에서 흡착 금지). 규칙이 없으면 그대로 허용된다.
+        var guard = _interlockGuard(Spec.Id, "Suction");
+        if (!guard.Accepted) return guard;
+
         _bus.WriteDo(_blowDoCh, false);
         return _bus.WriteDo(_suctionDoCh, true)
             ? CommandResult.Ok($"{Spec.Id} 흡착 시작")
@@ -202,6 +228,15 @@ public sealed class VacuumPadDevice
         _bus.WriteDo(_suctionDoCh, false);
         _bus.WriteDo(_blowDoCh, true);
         return CommandResult.Ok($"{Spec.Id} 흡착 해제 (파기)");
+    }
+
+    /// <summary>흡착·파기 모두 끈다. 흡착을 끄면 자재가 떨어질 수 있어 해제와 같은 인터락을 본다.</summary>
+    public CommandResult TurnOff()
+    {
+        var guard = _interlockGuard(Spec.Id, "Release");
+        if (!guard.Accepted) return guard;
+        AllOff();
+        return CommandResult.Ok($"{Spec.Id} 정지");
     }
 
     public void AllOff()

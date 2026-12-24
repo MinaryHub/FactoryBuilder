@@ -110,23 +110,24 @@ public static class SiemensS7Codec
     }
 }
 
-public sealed class SiemensS7FieldDriver : IFieldDriverPlugin
+public sealed class SiemensS7FieldDriver(FieldDriverSpec spec) : PolledPlcFieldDriver(spec)
 {
     private ushort _pduSeq = 1;
-    private long _txFrames;
-    private long _rxFrames;
-    private long _errors;
-    private string _lastHex = "";
-    private string _lastActivity = "Initialized (ISO-on-TCP Port 102)";
 
-    public FieldDriverSpec Spec { get; }
+    protected override string ProtocolName => "Siemens S7";
+    protected override string BitExample => "DB10.DBX0.0, M10.3, I0.0, Q0.0";
+    protected override string WordExample => "DB10.DBW4, MW20, IW64, QW80";
+    protected override string DoubleWordExample => "DB10.DBD8, MD20";
+    protected override AddressParser ParseBit => PlcAddress.TryParseS7Bit;
+    protected override AddressParser ParseWord => PlcAddress.TryParseS7Word;
+    protected override AddressParser ParseDoubleWord => PlcAddress.TryParseS7DoubleWord;
+    protected override PolledPlcIoClient CreateClient(PlcIoMap map) => new SiemensS7IoClient(Spec.Endpoint, map, Spec.PollIntervalMs);
 
-    public SiemensS7FieldDriver(FieldDriverSpec spec) => Spec = spec;
+    /// <summary>S7의 DINT는 항상 상위 워드가 먼저다. 프로젝트의 워드 순서 설정과 관계없이 PLC의 DINT 태그와 그대로 맞는다.</summary>
+    protected override bool LowWordFirst(AxisMotionSpec motion) => false;
 
-    public void SyncCycle(EquipmentRuntimeContext ctx)
+    protected override void LoopbackCycle(EquipmentRuntimeContext ctx)
     {
-        if (!Spec.Enabled) return;
-
         var xMm10 = ctx.Axes.TryGetValue("Axis_X", out var axX) ? (short)Math.Clamp(axX.ActualPos * 10, -32000, 32000) : (short)0;
         var zMm10 = ctx.Axes.TryGetValue("Axis_Z", out var axZ) ? (short)Math.Clamp(axZ.ActualPos * 10, -32000, 32000) : (short)0;
         ReadOnlySpan<ushort> dbWords =
@@ -139,39 +140,20 @@ public sealed class SiemensS7FieldDriver : IFieldDriverPlugin
 
         var pdu = _pduSeq++;
         var tx = SiemensS7Codec.BuildWriteDbWordsFrame(pdu, dbNumber: 100, startByteOffset: 0, dbWords);
-        _txFrames++;
-        _lastHex = Convert.ToHexString(tx);
+        LoopbackTx++;
+        LoopbackHex = Convert.ToHexString(tx);
 
-        if (Spec.UseLoopbackSimulation)
+        var rx = SiemensS7Codec.SimulateS7WriteAckResponse(pdu, 0xFF);
+        if (SiemensS7Codec.TryParseS7WriteAck(rx, out _, out var ok) && ok)
         {
-            var rx = SiemensS7Codec.SimulateS7WriteAckResponse(pdu, 0xFF);
-            if (SiemensS7Codec.TryParseS7WriteAck(rx, out _, out var ok) && ok)
-            {
-                _rxFrames++;
-                _lastActivity = $"S7Comm Write DB100.DBW0..6 OK (PDU #{pdu}, Ret=0xFF)";
-            }
-            else
-            {
-                _errors++;
-            }
+            LoopbackRx++;
+            Activity = $"S7Comm Write DB100.DBW0..6 OK (PDU #{pdu}, Ret=0xFF)";
+        }
+        else
+        {
+            LoopbackErrors++;
         }
     }
-
-    public DriverTelemetrySnapshot GetSnapshot() => new(
-        Spec.Id,
-        Spec.Name,
-        Spec.Protocol,
-        Spec.Endpoint,
-        Spec.Enabled,
-        Spec.UseLoopbackSimulation,
-        Spec.Enabled ? (Spec.UseLoopbackSimulation ? "LoopbackActive" : "Standby") : "Disabled",
-        _txFrames,
-        _rxFrames,
-        _errors,
-        _lastHex,
-        _lastActivity);
-
-    public void Dispose() { }
 }
 
 /// <summary>
@@ -250,23 +232,31 @@ public static class LsXgtFenetCodec
     }
 }
 
-public sealed class LsXgtFenetFieldDriver : IFieldDriverPlugin
+public sealed class LsXgtFenetFieldDriver(FieldDriverSpec spec) : PolledPlcFieldDriver(spec)
 {
     private ushort _invokeId = 1;
-    private long _txFrames;
-    private long _rxFrames;
-    private long _errors;
-    private string _lastHex = "";
-    private string _lastActivity = "Initialized (LSIS-XGT Port 2004)";
 
-    public FieldDriverSpec Spec { get; }
+    protected override string ProtocolName => "LS XGT";
+    protected override string BitExample => "M0010A, D100.0, %MX160";
+    protected override string WordExample => "D100, M0010, %DW100";
+    protected override string DoubleWordExample => "D100, %DD50";
+    protected override AddressParser ParseBit => PlcAddress.TryParseXgtBit;
+    protected override AddressParser ParseWord => PlcAddress.TryParseXgtWord;
+    protected override AddressParser ParseDoubleWord => PlcAddress.TryParseXgtDoubleWord;
+    protected override PolledPlcIoClient CreateClient(PlcIoMap map) => new LsXgtIoClient(Spec.Endpoint, map, Spec.PollIntervalMs);
 
-    public LsXgtFenetFieldDriver(FieldDriverSpec spec) => Spec = spec;
+    protected override bool LowWordFirst(AxisMotionSpec motion) => !string.Equals(motion.WordOrder, "HighLow", StringComparison.OrdinalIgnoreCase);
 
-    public void SyncCycle(EquipmentRuntimeContext ctx)
+    /// <summary>출력 워드는 PC가 통째로 쓴다. 같은 워드에서 입력을 읽으면 PLC가 켠 비트를 PC가 지우게 된다.</summary>
+    protected override IEnumerable<string> CheckMap(PlcIoMap map)
     {
-        if (!Spec.Enabled) return;
+        var outputWords = map.Bits.Where(b => !b.IsInput).Select(b => (b.Address.Area, b.Address.Byte / 2)).ToHashSet();
+        return map.Bits.Where(b => b.IsInput && outputWords.Contains((b.Address.Area, b.Address.Byte / 2)))
+            .Select(b => $"입력 채널 {b.Channel}이(가) 출력과 같은 워드({b.Address.Area}{b.Address.Byte / 2})에 있습니다. 출력 워드는 PC 전용이어야 합니다.");
+    }
 
+    protected override void LoopbackCycle(EquipmentRuntimeContext ctx)
+    {
         Span<byte> payload = stackalloc byte[8];
         BinaryPrimitives.WriteUInt16LittleEndian(payload.Slice(0, 2), (ushort)(ctx.Bus.ReadDiMask() & 0xFFFF));
         BinaryPrimitives.WriteUInt16LittleEndian(payload.Slice(2, 2), (ushort)(ctx.Bus.ReadDoMask() & 0xFFFF));
@@ -277,39 +267,20 @@ public sealed class LsXgtFenetFieldDriver : IFieldDriverPlugin
 
         var inv = _invokeId++;
         var tx = LsXgtFenetCodec.BuildContinuousWriteBytesFrame(inv, "%DB0200", payload);
-        _txFrames++;
-        _lastHex = Convert.ToHexString(tx);
+        LoopbackTx++;
+        LoopbackHex = Convert.ToHexString(tx);
 
-        if (Spec.UseLoopbackSimulation)
+        var rx = LsXgtFenetCodec.SimulateXgtWriteAckResponse(inv, 0x0000);
+        if (LsXgtFenetCodec.TryParseXgtWriteAck(rx, out _, out var err) && err == 0)
         {
-            var rx = LsXgtFenetCodec.SimulateXgtWriteAckResponse(inv, 0x0000);
-            if (LsXgtFenetCodec.TryParseXgtWriteAck(rx, out _, out var err) && err == 0)
-            {
-                _rxFrames++;
-                _lastActivity = $"XGT FENet Write %DB0200 (8B) OK (Invoke #{inv})";
-            }
-            else
-            {
-                _errors++;
-            }
+            LoopbackRx++;
+            Activity = $"XGT FENet Write %DB0200 (8B) OK (Invoke #{inv})";
+        }
+        else
+        {
+            LoopbackErrors++;
         }
     }
-
-    public DriverTelemetrySnapshot GetSnapshot() => new(
-        Spec.Id,
-        Spec.Name,
-        Spec.Protocol,
-        Spec.Endpoint,
-        Spec.Enabled,
-        Spec.UseLoopbackSimulation,
-        Spec.Enabled ? (Spec.UseLoopbackSimulation ? "LoopbackActive" : "Standby") : "Disabled",
-        _txFrames,
-        _rxFrames,
-        _errors,
-        _lastHex,
-        _lastActivity);
-
-    public void Dispose() { }
 }
 
 public sealed record OpcUaNodeValue(

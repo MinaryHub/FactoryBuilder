@@ -301,6 +301,8 @@ public sealed class MelsecMc3EFieldDriver : IFieldDriverPlugin, IRealIoDriver, I
     public void PublishOutputs(Core.Hal.DigitalBankSnapshot doBanks, IReadOnlyDictionary<int, double>? analogOutputs = null) =>
         _io?.SetDesiredOutputs(doBanks, analogOutputs);
 
+    public bool OutputsSent => _io?.OutputsSent ?? true;
+
     public bool TryGetRegister(string key, out int value)
     {
         value = 0;

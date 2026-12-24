@@ -1,5 +1,19 @@
 namespace FactoryBuilder.Core.Analytics;
 
+/// <summary>
+/// 측정하지 못한 값의 표시. 실장비에 센서가 없으면 그럴듯한 값을 지어내지 않고 이 값을 저장한다.
+/// (DB 열이 NOT NULL이고 JSON이 NaN을 실을 수 없어 약속된 숫자를 쓴다. 통계·CSV·화면에서는 빈칸으로 다룬다.)
+/// </summary>
+public static class MeasuredValue
+{
+    public const double NotMeasured = -999999;
+    public static bool IsMeasured(double value) => value > -999998;
+
+    /// <summary>DB가 만들어 준 CSV에서 '측정 안 됨' 표시를 빈칸으로 바꾼다.</summary>
+    public static string BlankOutInCsv(string csv) =>
+        System.Text.RegularExpressions.Regex.Replace(csv, @"(?<=^|,)-999999(\.0+)?(?=,|\r|\n|$)", "", System.Text.RegularExpressions.RegexOptions.Multiline);
+}
+
 public sealed record SpcRuleViolation(
     string RuleCode,
     int SampleIndex,
@@ -41,7 +55,8 @@ public sealed record FdcHealthSnapshot(
     string HealthGrade,
     bool TorqueOverloadInjected,
     bool VibrationDriftInjected,
-    IReadOnlyList<FdcChannelStatus> Channels);
+    IReadOnlyList<FdcChannelStatus> Channels,
+    bool HasData = true);
 
 /// <summary>
 /// Statistical Process Control (SPC Cp / Cpk / Ppk + Western Electric / Nelson Out-of-Control Rules)
@@ -56,7 +71,7 @@ public static class SpcCapabilityCalculator
         string parameterKey)
     {
         var (title, unit, target, lsl, usl, selector) = GetParameterSpec(parameterKey);
-        var values = samples.Select(selector).ToList();
+        var values = samples.Select(selector).Where(MeasuredValue.IsMeasured).ToList();
         var n = values.Count;
 
         if (n < 2)
@@ -65,7 +80,7 @@ public static class SpcCapabilityCalculator
             return new SpcCapabilityReport(
                 parameterKey, title, unit, n, target, lsl, usl,
                 single, 0.001, 0.001, target + (usl - lsl) * 0.25, target - (usl - lsl) * 0.25,
-                2.0, 2.0, 2.0, "Insufficient Data (<2)", values, []);
+                0.0, 0.0, 0.0, "Insufficient Data (<2)", values, []);
         }
 
         var mean = values.Average();
@@ -231,6 +246,9 @@ public sealed class FdcAnalyticsService
     private double _lastVacuum = -82.0;
     private double _lastVisionDx = 0.000;
 
+    /// <summary>실장비 모드: 모의 토크·진동·진공 값을 만들지 않는다.</summary>
+    public bool RealPlantMode { get; set; }
+
     public bool InjectServoTorqueOverload { get; set; }
     public bool InjectBearingVibrationDrift { get; set; }
     public BangDbHistorianDb Historian => _db;
@@ -352,6 +370,15 @@ public sealed class FdcAnalyticsService
         }
     }
 
+    /// <summary>실장비 사이클 기록: 실제로 잰 값(택트, 연결된 경우 진공압)만 남기고 나머지는 '측정 안 됨'으로 둔다.</summary>
+    public CycleSpcSample RecordMeasuredCycle(string equipmentId, string recipeId, int lotSeq, double cycleTactMs, double? peakVacuumKpa, string verdict)
+    {
+        const double none = MeasuredValue.NotMeasured;
+        var sample = new CycleSpcSample(0, DateTime.UtcNow, equipmentId, recipeId, lotSeq, Math.Round(cycleTactMs, 1),
+            none, none, none, none, peakVacuumKpa is { } v ? Math.Round(v, 2) : none, none, none, verdict);
+        return sample with { Id = _db.InsertCycleSample(sample) };
+    }
+
     public LotHistorySummary RecordLotCompleted(
         string equipmentId,
         string recipeId,
@@ -361,7 +388,7 @@ public sealed class FdcAnalyticsService
     {
         var recent = _db.QueryRecentSpcSamples(equipmentId, 50);
         var visSpc = SpcCapabilityCalculator.AnalyzeParameter(recent, "vision_dx");
-        var health = GetHealthSnapshot();
+        var health = RealPlantMode ? null : GetHealthSnapshot();
         var uph = avgTactMs > 0 ? Math.Round(3_600_000.0 / avgTactMs, 1) : 0.0;
 
         var summary = new LotHistorySummary(
@@ -373,8 +400,8 @@ public sealed class FdcAnalyticsService
             completedQty,
             Math.Round(avgTactMs, 1),
             uph,
-            visSpc.Cpk,
-            health.OverallHealthScore);
+            visSpc.SampleCount >= 2 ? visSpc.Cpk : MeasuredValue.NotMeasured,
+            health?.OverallHealthScore ?? MeasuredValue.NotMeasured);
 
         var id = _db.InsertLotSummary(summary);
         return summary with { Id = id };
@@ -382,6 +409,13 @@ public sealed class FdcAnalyticsService
 
     public FdcHealthSnapshot GetHealthSnapshot()
     {
+        if (RealPlantMode)
+        {
+            // 토크·진동 센서가 연결되지 않은 실장비에서 '정상 100%'라고 보여 주면 고장을 숨기게 된다
+            FdcChannelStatus NoData(string name, string unit) => new(name, unit, 0, 0, MeasuredValue.NotMeasured, MeasuredValue.NotMeasured, 0, "NO_DATA");
+            return new FdcHealthSnapshot(0, "NO DATA (측정 센서 없음)", false, false,
+                [NoData("ServoTorquePct", "%"), NoData("VibrationRmsG", "g"), NoData("PeakVacuumKpa", "kPa"), NoData("VisionOffsetDx", "mm")], HasData: false);
+        }
         lock (_sync)
         {
             var zTrq = (_lastTorque - 28.0) / 3.5;

@@ -228,6 +228,8 @@ public sealed class ModbusTcpFieldDriver : IFieldDriverPlugin, IRealIoDriver, IR
         return problems;
     }
 
+    public bool OutputsSent => _io?.OutputsSent ?? true;
+
     public bool TryGetRegister(string key, out int value)
     {
         value = 0;

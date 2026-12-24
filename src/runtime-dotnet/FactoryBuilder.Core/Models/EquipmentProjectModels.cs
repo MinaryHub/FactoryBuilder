@@ -40,15 +40,78 @@ public sealed class EquipmentProject
     public static EquipmentProject LoadFromFile(string path)
     {
         var json = File.ReadAllText(path);
-        return JsonSerializer.Deserialize<EquipmentProject>(json, JsonOptions)
+        var project = JsonSerializer.Deserialize<EquipmentProject>(json, JsonOptions)
                ?? throw new InvalidOperationException($"Failed to parse EquipmentProject from {path}");
+        return project.Normalize();
     }
 
-    public void SaveToFile(string path)
+    /// <summary>프로젝트를 저장한다. 쓰는 도중 꺼져도 파일이 반쯤 남지 않고, 직전 내용은 옆에 .bak으로 남는다.</summary>
+    public void SaveToFile(string path) =>
+        Management.AtomicFile.WriteAllText(path, JsonSerializer.Serialize(this, JsonOptions), keepBackup: true);
+
+    /// <summary>
+    /// JSON에 null이나 빠진 항목이 있어도 뒤에서 예외가 나지 않도록 빈 값으로 채운다.
+    /// 뜻이 바뀌는 값은 건드리지 않는다 — 틀린 값은 검증기가 알려 준다.
+    /// </summary>
+    public EquipmentProject Normalize()
     {
-        var json = JsonSerializer.Serialize(this, JsonOptions);
-        File.WriteAllText(path, json);
+        Equipment ??= new();
+        FieldDrivers = Clean(FieldDrivers);
+        HandshakeSignals = Clean(HandshakeSignals);
+        IoPoints = Clean(IoPoints);
+        Axes = Clean(Axes);
+        Devices = Clean(Devices);
+        Interlocks = Clean(Interlocks);
+        Alarms = Clean(Alarms);
+        Recipes = Clean(Recipes);
+        Units = Clean(Units);
+        foreach (var d in FieldDrivers) { d.Id ??= ""; d.Name ??= ""; d.Protocol ??= ""; d.Endpoint ??= ""; }
+        foreach (var s in HandshakeSignals) { s.Id ??= ""; s.Description ??= ""; }
+        foreach (var io in IoPoints) { io.Id ??= ""; io.Description ??= ""; io.Direction = (io.Direction ?? "").Trim().ToUpperInvariant(); }
+        foreach (var ax in Axes)
+        {
+            ax.Id ??= "";
+            ax.Name ??= "";
+            ax.Unit ??= "mm";
+            ax.Positions = Clean(ax.Positions);
+            foreach (var p in ax.Positions) { p.Id ??= ""; p.Description ??= ""; }
+        }
+        foreach (var dev in Devices)
+        {
+            dev.Id ??= "";
+            dev.Kind ??= "";
+            dev.Name ??= "";
+            dev.Bindings = (dev.Bindings ?? []).Where(kv => !string.IsNullOrWhiteSpace(kv.Value)).ToDictionary(kv => kv.Key, kv => kv.Value);
+            dev.Timing ??= new();
+        }
+        foreach (var r in Interlocks) { r.Id ??= ""; r.Name ??= ""; r.TargetDeviceOrAxis ??= ""; r.BlockedOperation ??= ""; r.GuardExpression ??= ""; }
+        foreach (var a in Alarms) { a.Name ??= ""; a.Severity ??= "Heavy"; a.Message ??= ""; a.CauseHint ??= ""; a.RecoveryOptions = Clean(a.RecoveryOptions); }
+        foreach (var r in Recipes) { r.Id ??= ""; r.Name ??= ""; r.Parameters ??= []; }
+        foreach (var u in Units)
+        {
+            u.Id ??= "";
+            u.Name ??= "";
+            u.InitialStateId ??= "";
+            u.States = Clean(u.States);
+            foreach (var st in u.States)
+            {
+                st.Id ??= "";
+                st.Name ??= "";
+                st.NodeType ??= "Action";
+                st.Position ??= new();
+                st.Action ??= new();
+                st.Action.Command ??= "None";
+                st.Action.Target ??= "";
+                st.Action.Argument ??= "";
+                st.Action.ScriptPreview ??= "";
+                st.Transitions = Clean(st.Transitions);
+                foreach (var t in st.Transitions) { t.ToStateId ??= ""; t.Condition ??= ""; t.Label ??= ""; }
+            }
+        }
+        return this;
     }
+
+    private static List<T> Clean<T>(List<T>? list) where T : class => list is null ? [] : list.Contains(null!) ? list.Where(x => x is not null).ToList() : list;
 }
 
 public sealed class EquipmentMetadata
@@ -65,6 +128,21 @@ public sealed class EquipmentMetadata
     /// 환경변수 FB_PLANT_MODE=Real|Simulation 이 있으면 그것이 우선한다.
     /// </summary>
     public string PlantMode { get; set; } = "Simulation";
+
+    /// <summary>
+    /// 실장비 모드에서 PC가 살아 있음을 PLC에 알리는 출력(DO) 이름 (선택). 0.5초마다 켜고 끈다.
+    /// PLC는 이 비트가 일정 시간 바뀌지 않으면 스스로 설비를 멈추게 짠다. 비상정지 중에도 계속 바뀐다.
+    /// </summary>
+    public string? HeartbeatDo { get; set; }
+
+    /// <summary>PLC가 살아 있음을 알리는 입력(DI) 이름 (선택). 제한 시간 동안 바뀌지 않으면 비상정지한다.</summary>
+    public string? PlcHeartbeatDi { get; set; }
+
+    /// <summary>PLC 생존 신호 제한 시간.</summary>
+    public int PlcHeartbeatTimeoutMs { get; set; } = 3000;
+
+    /// <summary>프로그램을 정상 종료할 때 실장비 출력을 어떻게 둘지: Off(모두 끔, 기본) | Hold(마지막 상태 유지).</summary>
+    public string OutputsOnShutdown { get; set; } = "Off";
 }
 
 public sealed class HandshakeSignalSpec
@@ -78,7 +156,7 @@ public sealed class FieldDriverSpec
 {
     public string Id { get; set; } = "";
     public string Name { get; set; } = "";
-    public string Protocol { get; set; } = "ModbusTcp"; // ModbusTcp | MelsecMc3E | MotionBoardSdk | SecsGemHsms
+    public string Protocol { get; set; } = "ModbusTcp"; // ModbusTcp | MelsecMc3E | SiemensS7 | LsXgtFenet | MotionBoardSdk | SecsGemHsms …
     public string Endpoint { get; set; } = "127.0.0.1:502";
     public bool Enabled { get; set; } = true;
     public bool UseLoopbackSimulation { get; set; } = true;
@@ -121,6 +199,13 @@ public sealed class AxisSpec
     public double MaxVelocity { get; set; } = 1000.0;
     public double MaxAccel { get; set; } = 5000.0;
     public double InPositionWindow { get; set; } = 0.05;
+
+    /// <summary>
+    /// 실장비 원점 복귀 순서. 작은 번호부터 하고, 같은 번호끼리는 함께 움직인다.
+    /// 예: 위아래 축(Z) 1, 수평 축(X·Y) 2 로 두면 Z가 올라간 뒤 X·Y가 움직인다.
+    /// </summary>
+    public int HomeOrder { get; set; }
+
     public List<TeachingPositionSpec> Positions { get; set; } = [];
 
     /// <summary>실장비 모드에서 이 축을 움직이는 PLC 위치결정 연결. 없으면 실장비에서 원점·이동을 할 수 없다.</summary>
@@ -174,6 +259,9 @@ public sealed class DeviceSpec
     public string Name { get; set; } = "";
     public Dictionary<string, string> Bindings { get; set; } = new();
     public DeviceTimingSpec Timing { get; set; } = new();
+
+    /// <summary>실린더 후진(원위치) 시점: false면 모든 축이 원점을 잡은 뒤(기본), true면 축이 움직이기 전에 먼저 후진시키고 센서로 확인한다.</summary>
+    public bool RetractBeforeHoming { get; set; }
 }
 
 public sealed class DeviceTimingSpec

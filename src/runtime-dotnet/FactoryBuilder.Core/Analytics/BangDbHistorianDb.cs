@@ -641,7 +641,7 @@ public sealed class BangDbHistorianDb : IDisposable
                 var csvBody = doc.RootElement.TryGetProperty("csv", out var csvEl) ? csvEl.GetString() ?? "" : "";
                 if (!string.IsNullOrWhiteSpace(csvBody))
                 {
-                    return csvBody;
+                    return MeasuredValue.BlankOutInCsv(csvBody);
                 }
             }
         }
@@ -654,7 +654,7 @@ public sealed class BangDbHistorianDb : IDisposable
             sb.AppendLine(string.Create(CultureInfo.InvariantCulture,
                 $"{r.Id},{r.TimestampUtc:O},{r.EquipmentId},{r.RecipeId},{r.LotSeq},{r.CycleTactMs:F1},{r.VisionDxMm:F4},{r.VisionDyMm:F4},{r.VisionDThetaDeg:F3},{r.BondZPosMm:F2},{r.PeakVacuumKpa:F2},{r.ServoTorquePct:F2},{r.VibrationRmsG:F4},{r.Verdict}"));
         }
-        return sb.ToString();
+        return MeasuredValue.BlankOutInCsv(sb.ToString());
     }
 
     public long InsertUnitGenealogy(UnitGenealogyRecord rec)
@@ -781,7 +781,7 @@ public sealed class BangDbHistorianDb : IDisposable
             sb.AppendLine(string.Create(CultureInfo.InvariantCulture,
                 $"{r.Id},{r.UnitSerialId},{r.CarrierId},{r.LotId},{r.SubstrateCoord},{r.EquipmentId},{r.RecipeId},{r.TimestampUtc:O},{r.RawVisionDxMm:F4},{r.RawVisionDyMm:F4},{r.AppliedR2ROffsetXUm:F2},{r.AppliedR2ROffsetYUm:F2},{r.ResidualErrorUm:F2},{r.BondTactMs:F1},{r.PeakVacuumKpa:F2},{r.ServoTorquePct:F2},{r.Verdict}"));
         }
-        return sb.ToString();
+        return MeasuredValue.BlankOutInCsv(sb.ToString());
     }
 
     private void ExecNonQuery(string sql, object?[]? args = null)

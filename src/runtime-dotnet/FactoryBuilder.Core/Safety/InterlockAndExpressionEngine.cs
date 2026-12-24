@@ -67,6 +67,31 @@ public sealed class EquipmentRuntimeContext
         ResetSignalsToDefault();
     }
 
+    /// <summary>실장비 모드인가. 스크립트·훅이 모의 비전 같은 가짜 결과를 쓰지 않도록 확인한다.</summary>
+    public bool RealPlantMode { get; set; }
+
+    private readonly Queue<bool> _partJudgements = new();
+
+    /// <summary>제품 하나의 양품/불량 판정을 순서대로 쌓는다. 완료 수량을 셀 때 먼저 쌓인 것부터 꺼내 쓴다.</summary>
+    public void EnqueuePartJudgement(bool good)
+    {
+        lock (_signalSync)
+        {
+            _partJudgements.Enqueue(good);
+            while (_partJudgements.Count > 1000) _partJudgements.Dequeue();
+        }
+    }
+
+    public bool? DequeuePartJudgement()
+    {
+        lock (_signalSync) return _partJudgements.TryDequeue(out var good) ? good : null;
+    }
+
+    public void ClearPartJudgements()
+    {
+        lock (_signalSync) _partJudgements.Clear();
+    }
+
     public void InitializeDefaultIo(bool includeOutputs = true)
     {
         foreach (var io in Project.IoPoints)
@@ -144,6 +169,17 @@ public sealed class EquipmentRuntimeContext
         };
     }
 
+    /// <summary>디지털 출력 하나를 켜고 끈다. 인터락(OutputOn/OutputOff)을 확인한다.</summary>
+    public CommandResult WriteDigitalOutput(string symbol, bool on)
+    {
+        if (!IoBySymbol.TryGetValue(symbol, out var spec) || spec.Direction != "DO") return CommandResult.Rejected($"디지털 출력 '{symbol}'이(가) 없습니다.");
+        var guard = Interlocks.CheckCommandAllowed(symbol, on ? "OutputOn" : "OutputOff");
+        if (!guard.Accepted) return guard;
+        return Bus.WriteDo(spec.Channel, on)
+            ? CommandResult.Ok($"{symbol} {(on ? "ON" : "OFF")}")
+            : CommandResult.Rejected($"{symbol} 출력 거부: 비상정지가 걸려 있어 출력을 바꿀 수 없습니다.");
+    }
+
     public bool WriteAnalogOutput(string symbol, double value)
     {
         if (!IoBySymbol.TryGetValue(symbol, out var spec) || spec.Direction != "AO") return false;
@@ -153,6 +189,14 @@ public sealed class EquipmentRuntimeContext
 
 public sealed class InterlockEngine
 {
+    /// <summary>인터락 규칙의 '막을 동작'에 쓸 수 있는 값. 여기 없는 값은 아무 동작도 막지 못하므로 검증기가 오류로 알린다.</summary>
+    public static readonly IReadOnlyList<string> KnownOperations =
+    [
+        "MoveAny", "MovePositive", "MoveNegative", "Home",
+        "ActuateFwd", "ActuateBwd", "Suction", "Release",
+        "OutputOn", "OutputOff", "SystemExecute"
+    ];
+
     private readonly EquipmentRuntimeContext _ctx;
 
     public InterlockEngine(EquipmentRuntimeContext ctx)
@@ -197,159 +241,230 @@ public sealed class InterlockEngine
         return null;
     }
 
-    public InterlockSpec? EvaluateCyclicSafetyWatchdog()
+    public InterlockSpec? EvaluateCyclicSafetyWatchdog() => EvaluateEmergencyInterlocks() ?? StopAxesMovingAgainstInterlock();
+
+    /// <summary>
+    /// 움직이는 도중에 조건이 깨진 축을 세운다. 자동 운전뿐 아니라 수동 이동 중에도 부른다.
+    /// 규칙 대상이 '*'이면 움직이는 모든 축이 해당된다.
+    /// </summary>
+    public InterlockSpec? StopAxesMovingAgainstInterlock()
     {
+        InterlockSpec? tripped = null;
         foreach (var rule in _ctx.Project.Interlocks)
         {
-            if (rule.EmergencyAbort)
+            if (rule.EmergencyAbort || rule.BlockedOperation is not ("MoveAny" or "MovePositive" or "MoveNegative")) continue;
+            foreach (var axis in _ctx.Axes.Values)
             {
-                if (!EquipmentExpressionEvaluator.EvaluateBoolean(rule.GuardExpression, _ctx))
-                {
-                    _ctx.Bus.TripEStop();
-                    _ctx.Alarms.Raise(rule.AlarmCode, $"Watchdog:{rule.Id}");
-                    return rule;
-                }
-            }
-            else if (rule.BlockedOperation == "MoveAny" &&
-                     _ctx.Axes.TryGetValue(rule.TargetDeviceOrAxis, out var axis) &&
-                     axis.IsBusy)
-            {
-                if (!EquipmentExpressionEvaluator.EvaluateBoolean(rule.GuardExpression, _ctx))
-                {
-                    axis.Stop();
-                    _ctx.Alarms.Raise(rule.AlarmCode, $"MidMotionWatchdog:{rule.Id}");
-                    return rule;
-                }
+                if (rule.TargetDeviceOrAxis != "*" && !rule.TargetDeviceOrAxis.Equals(axis.Spec.Id, StringComparison.OrdinalIgnoreCase)) continue;
+                if (!axis.IsBusy || !Applies(rule, axis)) continue;
+                if (EquipmentExpressionEvaluator.EvaluateBoolean(rule.GuardExpression, _ctx)) continue;
+                axis.Stop();
+                _ctx.Alarms.Raise(rule.AlarmCode, $"MidMotionWatchdog:{rule.Id}", axis.Spec.Id);
+                tripped ??= rule;
             }
         }
-        return null;
+        return tripped;
+
+        static bool Applies(InterlockSpec rule, ServoAxisDevice axis) => rule.BlockedOperation switch
+        {
+            "MovePositive" => axis.TargetPos > axis.ActualPos,
+            "MoveNegative" => axis.TargetPos < axis.ActualPos,
+            _ => true
+        };
     }
 }
 
+/// <summary>스텝 안에서만 의미가 있는 값 (전이 조건 평가에 쓴다).</summary>
+public readonly record struct ExpressionScope(
+    bool StepDwellCompleted = false,
+    bool CustomHookCompleted = false,
+    double StepElapsedMs = 0.0);
+
 public static class EquipmentExpressionEvaluator
 {
+    [Flags]
+    private enum EvalFault
+    {
+        None = 0,
+        UnknownName = 1,
+        Arithmetic = 2
+    }
+
+    /// <summary>조건식에서 쓸 수 있는 고정 이름 (프로젝트 I/O·축 이름이 아닌 것).</summary>
+    public static readonly IReadOnlyList<string> BuiltInSymbols =
+        ["true", "false", "StepDwellCompleted", "CustomHookCompleted", "StepElapsedMs"];
+
+    public static readonly IReadOnlyList<string> AxisProperties =
+        ["ActualPos", "TargetPos", "ActualVel", "IsBusy", "IsHomed", "InTarget"];
+
     public static bool EvaluateBoolean(
         string expression,
         EquipmentRuntimeContext ctx,
         bool stepDwellCompleted = false,
-        bool customHookCompleted = false)
+        bool customHookCompleted = false) =>
+        EvaluateBoolean(expression, ctx, new ExpressionScope(stepDwellCompleted, customHookCompleted));
+
+    /// <summary>
+    /// 조건식을 참/거짓으로 평가한다. 빈 식은 참이다.
+    /// 문법이 틀렸거나 프로젝트에 없는 이름을 만나면 거짓이다 — 인터락이면 막는 쪽, 전이면 넘어가지 않는 쪽으로 안전하다.
+    /// ('!없는이름'이 참이 되어 인터락이 풀리는 일이 없다.)
+    /// </summary>
+    public static bool EvaluateBoolean(string? expression, EquipmentRuntimeContext ctx, in ExpressionScope scope)
     {
-        if (string.IsNullOrWhiteSpace(expression)) return true;
+        var parsed = EquipmentExpression.Parse(expression);
+        if (!parsed.Succeeded) return false;
+        if (parsed.Root is null) return true;
+        var fault = EvalFault.None;
+        var value = EvalBool(parsed.Root, ctx, scope, ref fault);
+        return fault == EvalFault.None && value;
+    }
 
-        var orParts = expression.Split("||", StringSplitOptions.TrimEntries | StringSplitOptions.RemoveEmptyEntries);
-        if (orParts.Length > 1)
+    /// <summary>숫자 식을 계산한다 (예: "120", "Recipe.PickX + 0.5"). 이름이 없거나 문법이 틀리면 false.</summary>
+    public static bool TryEvaluateNumber(string? expression, EquipmentRuntimeContext ctx, out double value, out string? error)
+    {
+        value = 0.0;
+        error = null;
+        var parsed = EquipmentExpression.Parse(expression);
+        if (!parsed.Succeeded || parsed.Root is null)
         {
-            return orParts.Any(p => EvaluateBoolean(p, ctx, stepDwellCompleted, customHookCompleted));
+            error = parsed.Error ?? "값이 비어 있습니다.";
+            return false;
         }
-
-        var andParts = expression.Split("&&", StringSplitOptions.TrimEntries | StringSplitOptions.RemoveEmptyEntries);
-        if (andParts.Length > 1)
+        // 움직일 위치·출력 값에 없는 레시피 항목을 쓰면 0으로 간주하지 않고 거부한다
+        foreach (var leaf in EquipmentExpression.Leaves(parsed.Root).OfType<SymbolExpr>())
         {
-            return andParts.All(p => EvaluateBoolean(p, ctx, stepDwellCompleted, customHookCompleted));
-        }
-
-        var atom = expression.Trim();
-        if (atom.StartsWith('!'))
-        {
-            return !EvaluateBoolean(atom[1..].Trim(), ctx, stepDwellCompleted, customHookCompleted);
-        }
-
-        if (atom.Equals("true", StringComparison.OrdinalIgnoreCase)) return true;
-        if (atom.Equals("false", StringComparison.OrdinalIgnoreCase)) return false;
-        if (atom.Equals("StepDwellCompleted", StringComparison.OrdinalIgnoreCase)) return stepDwellCompleted;
-        if (atom.Equals("CustomHookCompleted", StringComparison.OrdinalIgnoreCase)) return customHookCompleted;
-
-        var inPosIdx = atom.IndexOf(".InPos(", StringComparison.OrdinalIgnoreCase);
-        if (inPosIdx > 0 && atom.EndsWith(')'))
-        {
-            var axisId = atom[..inPosIdx].Trim();
-            var posId = atom[(inPosIdx + 7)..^1].Trim();
-            return ctx.Axes.TryGetValue(axisId, out var axis) && axis.IsInNamedPosition(posId);
-        }
-
-        if (atom.EndsWith(".IsFwd", StringComparison.OrdinalIgnoreCase))
-        {
-            var cylId = atom[..^6].Trim();
-            return ctx.Cylinders.TryGetValue(cylId, out var cyl) && cyl.IsFwd;
-        }
-        if (atom.EndsWith(".IsBwd", StringComparison.OrdinalIgnoreCase))
-        {
-            var cylId = atom[..^6].Trim();
-            return ctx.Cylinders.TryGetValue(cylId, out var cyl) && cyl.IsBwd;
-        }
-
-        if (atom.EndsWith(".IsVacuumOk", StringComparison.OrdinalIgnoreCase))
-        {
-            var vacId = atom[..^11].Trim();
-            return ctx.Vacuums.TryGetValue(vacId, out var vac) && vac.IsVacuumOk;
-        }
-
-        ReadOnlySpan<string> ops = ["<=", ">=", "==", "!=", "<", ">"];
-        foreach (var op in ops)
-        {
-            var idx = atom.IndexOf(op, StringComparison.Ordinal);
-            if (idx > 0)
+            if (leaf.Name.StartsWith("Recipe.", StringComparison.OrdinalIgnoreCase) && !ctx.Recipes.HasParam(leaf.Name[7..]))
             {
-                var lhs = ResolveNumericValue(atom[..idx].Trim(), ctx);
-                var rhs = ResolveNumericValue(atom[(idx + op.Length)..].Trim(), ctx);
-                return op switch
+                error = $"현재 레시피 '{ctx.Recipes.ActiveRecipe.Id}'에 '{leaf.Name[7..]}' 항목이 없습니다.";
+                return false;
+            }
+        }
+        var fault = EvalFault.None;
+        value = EvalNumber(parsed.Root, ctx, default, ref fault);
+        if (fault != EvalFault.None || double.IsNaN(value) || double.IsInfinity(value))
+        {
+            error = $"'{expression}'을(를) 계산할 수 없습니다. 이름을 확인하세요.";
+            value = 0.0;
+            return false;
+        }
+        return true;
+    }
+
+    private static bool EvalBool(ExprNode node, EquipmentRuntimeContext ctx, in ExpressionScope scope, ref EvalFault fault)
+    {
+        switch (node)
+        {
+            case NotExpr n:
+                return !EvalBool(n.Operand, ctx, scope, ref fault);
+            case BinaryExpr { Op: "&&" or "||" } b:
+            {
+                var isOr = b.Op == "||";
+                var left = EvalBool(b.Left, ctx, scope, ref fault);
+                var rightFault = EvalFault.None;
+                var right = EvalBool(b.Right, ctx, scope, ref rightFault);
+                // 왼쪽만으로 결과가 정해져도 오른쪽의 '없는 이름'은 놓치지 않는다. 그러지 않으면 'A || 오타'가 A가 켜진 동안만 멀쩡해 보인다.
+                // 0으로 나누기 같은 계산 오류는 'N == 0 || X / N > 2'처럼 왼쪽이 막아 주면 문제 삼지 않는다.
+                var decidedByLeft = left == isOr;
+                fault |= decidedByLeft ? rightFault & EvalFault.UnknownName : rightFault;
+                return isOr ? left || right : left && right;
+            }
+            case BinaryExpr { IsComparison: true } b:
+            {
+                var l = EvalNumber(b.Left, ctx, scope, ref fault);
+                var r = EvalNumber(b.Right, ctx, scope, ref fault);
+                if (double.IsNaN(l) || double.IsNaN(r)) { fault |= EvalFault.Arithmetic; return false; }
+                return b.Op switch
                 {
-                    "<=" => lhs <= rhs,
-                    ">=" => lhs >= rhs,
-                    "==" => Math.Abs(lhs - rhs) < 1e-6,
-                    "!=" => Math.Abs(lhs - rhs) >= 1e-6,
-                    "<" => lhs < rhs,
-                    ">" => lhs > rhs,
+                    "<=" => l <= r,
+                    ">=" => l >= r,
+                    "==" => Math.Abs(l - r) < 1e-6,
+                    "!=" => Math.Abs(l - r) >= 1e-6,
+                    "<" => l < r,
+                    ">" => l > r,
                     _ => false
                 };
             }
+            case InPosExpr p:
+                if (!ctx.Axes.TryGetValue(p.AxisId, out var axis) || !axis.HasNamedPosition(p.PositionId))
+                {
+                    fault |= EvalFault.UnknownName;
+                    return false;
+                }
+                return axis.IsInNamedPosition(p.PositionId);
+            default:
+                return Math.Abs(EvalNumber(node, ctx, scope, ref fault)) >= 0.5;
         }
-
-        if (atom.StartsWith("Signal.", StringComparison.OrdinalIgnoreCase))
-        {
-            return ctx.ReadSignal(atom[7..].Trim());
-        }
-        if (ctx.SignalsBySymbol.ContainsKey(atom))
-        {
-            return ctx.ReadSignal(atom);
-        }
-
-        return ctx.ReadIoBit(atom);
     }
 
-    private static double ResolveNumericValue(string token, EquipmentRuntimeContext ctx)
+    private static double EvalNumber(ExprNode node, EquipmentRuntimeContext ctx, in ExpressionScope scope, ref EvalFault fault)
     {
-        if (double.TryParse(token, NumberStyles.Float, CultureInfo.InvariantCulture, out var literal))
+        switch (node)
         {
-            return literal;
+            case NumberExpr n:
+                return n.Value;
+            case NegateExpr n:
+                return -EvalNumber(n.Operand, ctx, scope, ref fault);
+            case SymbolExpr s:
+                return ResolveSymbol(s.Name, ctx, scope, ref fault);
+            case BinaryExpr { Op: "+" or "-" or "*" or "/" } b:
+            {
+                var l = EvalNumber(b.Left, ctx, scope, ref fault);
+                var r = EvalNumber(b.Right, ctx, scope, ref fault);
+                if (b.Op == "/" && Math.Abs(r) < 1e-12) { fault |= EvalFault.Arithmetic; return 0.0; }
+                return b.Op switch { "+" => l + r, "-" => l - r, "*" => l * r, _ => l / r };
+            }
+            default:
+                return EvalBool(node, ctx, scope, ref fault) ? 1.0 : 0.0;
+        }
+    }
+
+    private static double ResolveSymbol(string name, EquipmentRuntimeContext ctx, in ExpressionScope scope, ref EvalFault fault)
+    {
+        static double B(bool v) => v ? 1.0 : 0.0;
+
+        if (name.Equals("true", StringComparison.OrdinalIgnoreCase)) return 1.0;
+        if (name.Equals("false", StringComparison.OrdinalIgnoreCase)) return 0.0;
+        if (name.Equals("StepDwellCompleted", StringComparison.OrdinalIgnoreCase)) return B(scope.StepDwellCompleted);
+        if (name.Equals("CustomHookCompleted", StringComparison.OrdinalIgnoreCase)) return B(scope.CustomHookCompleted);
+        if (name.Equals("StepElapsedMs", StringComparison.OrdinalIgnoreCase)) return scope.StepElapsedMs;
+
+        // 같은 이름이면 신호가 I/O보다 먼저다 (기존 해석 순서)
+        if (ctx.SignalsBySymbol.ContainsKey(name)) return B(ctx.ReadSignal(name));
+        if (ctx.IoBySymbol.ContainsKey(name)) return ctx.ReadIoAnalog(name);
+
+        var dot = name.LastIndexOf('.');
+        if (dot <= 0) { fault |= EvalFault.UnknownName; return 0.0; }
+        if (name.StartsWith("Recipe.", StringComparison.OrdinalIgnoreCase)) return ctx.Recipes.GetParam(name[7..]);
+        if (name.StartsWith("Signal.", StringComparison.OrdinalIgnoreCase))
+        {
+            var sig = name[7..];
+            if (ctx.SignalsBySymbol.ContainsKey(sig)) return B(ctx.ReadSignal(sig));
+            fault |= EvalFault.UnknownName;
+            return 0.0;
         }
 
-        if (token.EndsWith(".ActualPos", StringComparison.OrdinalIgnoreCase))
+        var owner = name[..dot];
+        var prop = name[(dot + 1)..].ToUpperInvariant();
+        if (ctx.Axes.TryGetValue(owner, out var axis))
         {
-            var axisId = token[..^10].Trim();
-            return ctx.Axes.TryGetValue(axisId, out var axis) ? axis.ActualPos : double.NaN;
+            switch (prop)
+            {
+                case "ACTUALPOS": return axis.ActualPos;
+                case "TARGETPOS": return axis.TargetPos;
+                case "ACTUALVEL": return axis.ActualVel;
+                case "ISBUSY": return B(axis.IsBusy);
+                case "ISHOMED": return B(axis.IsHomed);
+                case "INTARGET": return B(axis.IsInTargetPosition);
+            }
         }
-
-        if (token.StartsWith("Recipe.", StringComparison.OrdinalIgnoreCase))
+        if (ctx.Cylinders.TryGetValue(owner, out var cyl))
         {
-            return ctx.Recipes.GetParam(token[7..].Trim());
+            if (prop == "ISFWD") return B(cyl.IsFwd);
+            if (prop == "ISBWD") return B(cyl.IsBwd);
         }
+        if (ctx.Vacuums.TryGetValue(owner, out var vac) && prop == "ISVACUUMOK") return B(vac.IsVacuumOk);
 
-        if (token.StartsWith("Signal.", StringComparison.OrdinalIgnoreCase))
-        {
-            return ctx.ReadSignal(token[7..].Trim()) ? 1.0 : 0.0;
-        }
-
-        if (ctx.SignalsBySymbol.ContainsKey(token))
-        {
-            return ctx.ReadSignal(token) ? 1.0 : 0.0;
-        }
-
-        if (ctx.IoBySymbol.ContainsKey(token))
-        {
-            return ctx.ReadIoAnalog(token);
-        }
-
+        fault |= EvalFault.UnknownName;
         return 0.0;
     }
 }

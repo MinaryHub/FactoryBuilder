@@ -17,7 +17,7 @@ using FactoryBuilder.Sequencer;
 using FactoryBuilder.Sequencer.Scripting;
 using FactoryBuilder.Sequencer.Testing;
 
-Console.WriteLine("=== FactoryBuilder v1.9 (Phase 1~13) End-to-End Verification Suite ===");
+Console.WriteLine("=== FactoryBuilder v2.0 End-to-End Verification Suite ===");
 
 var repoRoot = FindRepoRoot(AppContext.BaseDirectory)
                ?? throw new InvalidOperationException("Could not locate FactoryBuilder repository root.");
@@ -25,6 +25,14 @@ var samplePath = Path.Combine(repoRoot, "templates", "semi-pick-and-place", "pro
 var project = EquipmentProject.LoadFromFile(samplePath);
 
 var passed = 0;
+
+// 두 묶음을 나눠 동시에 돌릴 수 있다: `-- --new` 는 76번부터, `-- --core` 는 75번까지
+if (args.Contains("--new"))
+{
+    var only = CompletenessTests.RunAll(repoRoot);
+    Console.WriteLine($"=== ALL {only}/{only} NEW TESTS PASSED ===");
+    return 0;
+}
 
 // Test 1: L1 Native Rust HAL Process Image & Atomic E-Stop Verification
 {
@@ -1025,11 +1033,19 @@ var batteryProject = EquipmentProject.LoadFromFile(batteryPath);
 
         // Broadcast alternate recipe across all 4 cells
         var altRecipe = cloneProj.Recipes.Last().Id;
+        // 운전 중에는 거부되고 어느 셀의 레시피도 바뀌지 않아야 한다 (화면·상위 시스템과 같은 규칙)
+        var runningRecipe = ctrl.Context.Recipes.ActiveRecipe.Id;
+        Assert(!ctrl.DispatchFleetCommand("BROADCAST_RECIPE", "ALL", altRecipe).Accepted && ctrl.Context.Recipes.ActiveRecipe.Id == runningRecipe,
+            "Recipe broadcast must be refused while the live cell is in Execute.");
+        ctrl.SendPackMlCommand(PackMlCommand.Stop);
         var syncRes = ctrl.DispatchFleetCommand("BROADCAST_RECIPE", "ALL", altRecipe);
         Assert(syncRes.Accepted, $"Expected recipe broadcast accepted: {syncRes.Message}");
         var fleetSynced = ctrl.GetFleetDashboardSnapshot();
         Assert(fleetSynced.Cells.All(c => c.ActiveRecipeId == altRecipe),
             $"All 4 fleet cells must synchronize to recipe '{altRecipe}'.");
+        ctrl.SendPackMlCommand(PackMlCommand.Reset);
+        ctrl.SendPackMlCommand(PackMlCommand.Start);
+        for (var i = 0; i < 20; i++) ctrl.StepCycle(10.0);
 
         // Inject sudden servo fault on downstream CELL-03 -> Bottleneck must shift to CELL-03 and Line UPH drops to 0!
         var downRes = ctrl.DispatchFleetCommand("INJECT_PEER_DOWN", "CELL-03");
@@ -1779,6 +1795,7 @@ var batteryProject = EquipmentProject.LoadFromFile(batteryPath);
         }
         srv.DiscreteInputs[proj.IoPoints.First(p => p.Id == "DI_EmoOk").Channel] = true;
         srv.DiscreteInputs[proj.IoPoints.First(p => p.Id == "DI_SafetyDoorClosed").Channel] = true;
+        foreach (var ch in RetractedCylinderSensors(proj)) srv.DiscreteInputs[ch] = true; // 원점 초기화는 후진 센서까지 확인해야 끝난다
         return (proj, srv, emus);
     }
 
@@ -1876,6 +1893,7 @@ var batteryProject = EquipmentProject.LoadFromFile(batteryPath);
     }
     srv.DiscreteInputs[proj.IoPoints.First(p => p.Id == "DI_EmoOk").Channel] = true;
     srv.DiscreteInputs[proj.IoPoints.First(p => p.Id == "DI_SafetyDoorClosed").Channel] = true;
+    foreach (var ch in RetractedCylinderSensors(proj)) srv.DiscreteInputs[ch] = true;
 
     var issues = ProjectValidatorAndCodegen.Validate(proj).Where(i => i.Severity == "Error").ToList();
     Assert(issues.Count == 0, $"Project with StopDo/TargetVelRegister must validate cleanly: {string.Join(" | ", issues.Select(i => i.Message))}");
@@ -1959,7 +1977,11 @@ var batteryProject = EquipmentProject.LoadFromFile(batteryPath);
     WaitUntil(() => { ctrl.StepCycle(10.0); return bus.ReadDi(emo.Channel); }, 2000);
     if (ctrl.PackMl.CurrentState == PackMlState.Aborted) ctrl.SendPackMlCommand(PackMlCommand.Clear);
     foreach (var ax in ctrl.Context.Axes.Values) ax.HomeImmediate(0.0);
-    Assert(ctrl.SendPackMlCommand(PackMlCommand.Reset).Accepted && ctrl.PackMl.CurrentState == PackMlState.Idle, "Should reach Idle.");
+    Assert(ctrl.SendPackMlCommand(PackMlCommand.Reset).Accepted && ctrl.PackMl.CurrentState == PackMlState.Resetting,
+        "Reset must wait while a cylinder is still extended (forward sensor ON).");
+    srv.DiscreteInputs[fwdDi.Channel] = false;
+    foreach (var ch in RetractedCylinderSensors(real)) srv.DiscreteInputs[ch] = true;
+    Assert(WaitUntil(() => { ctrl.StepCycle(10.0); return ctrl.PackMl.CurrentState == PackMlState.Idle; }, 3000), "Should reach Idle.");
 
     var nonSafetyDi = real.IoPoints.First(p => p.Direction == "DI" && p.Id != "DI_EmoOk" && p.Id != "DI_SafetyDoorClosed");
     Assert(ctrl.Commissioning.SetForce(ctrl.Context, nonSafetyDi.Id, true, realPlantMode: true).Accepted, "Non-safety DI force allowed while Idle.");
@@ -2152,11 +2174,15 @@ var batteryProject = EquipmentProject.LoadFromFile(batteryPath);
         io.Address = io.Direction == "DI" ? $"X:{io.Channel}" : $"Y:{io.Channel}";
     }
 
+    // 샘플의 모의 비전 스텝은 실장비에서 오류로 알려야 하고, 그것 말고는 오류가 없어야 한다
     var melsecErrs = ProjectValidatorAndCodegen.Validate(proj).Where(i => i.Severity == "Error").ToList();
+    Assert(melsecErrs.RemoveAll(i => i.Code == "VAL_REAL_SIM_VISION") == proj.Units.Sum(u => u.States.Count(st => st.Action.Target == "VisionAlignCorrection")),
+        "Real mode must flag every simulated-vision step.");
     Assert(melsecErrs.Count == 0, $"MELSEC 3E real project must validate: {string.Join(" | ", melsecErrs.Select(e => e.Message))}");
 
     var emoCh = proj.IoPoints.First(p => p.Id == "DI_EmoOk").Channel;
     var doorCh = proj.IoPoints.First(p => p.Id == "DI_SafetyDoorClosed").Channel;
+    foreach (var ch in RetractedCylinderSensors(proj)) srv.X[ch] = true;
     srv.X[emoCh] = true;
     srv.X[doorCh] = true;
     srv.X[0x20] = true;
@@ -2224,7 +2250,20 @@ var batteryProject = EquipmentProject.LoadFromFile(batteryPath);
     passed++;
 }
 
-Console.WriteLine($"\nALL {passed}/75 FACTORYBUILDER v1.9 VERIFICATION TESTS PASSED SUCCESSFULLY.");
+if (args.Contains("--core"))
+{
+    Console.WriteLine($"\n=== ALL {passed}/75 CORE TESTS PASSED ===");
+    return 0;
+}
+var added = CompletenessTests.RunAll(repoRoot);
+passed += added;
+Console.WriteLine($"\nALL {passed}/{75 + added} FACTORYBUILDER v2.0 VERIFICATION TESTS PASSED SUCCESSFULLY.");
+return 0;
+
+/// <summary>실제 설비라면 서 있는 동안 켜져 있을 실린더 후진 센서의 DI 채널들.</summary>
+static IEnumerable<int> RetractedCylinderSensors(EquipmentProject project) =>
+    project.Devices.Where(d => d.Kind == "DoubleActingCylinder")
+        .Select(d => project.IoPoints.First(p => p.Id == d.Bindings["bwdDi"]).Channel);
 
 static bool WaitUntil(Func<bool> condition, int timeoutMs)
 {

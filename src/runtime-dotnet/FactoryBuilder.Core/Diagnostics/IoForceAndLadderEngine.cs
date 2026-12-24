@@ -356,18 +356,20 @@ public static class LadderLogicCompiler
         foreach (var rule in ctx.Project.Interlocks)
         {
             var expr = string.IsNullOrWhiteSpace(rule.GuardExpression) ? "true" : rule.GuardExpression;
-            var orParts = expr.Split("||", StringSplitOptions.TrimEntries | StringSplitOptions.RemoveEmptyEntries);
-            var branches = new List<LadderBranchGroup>(Math.Max(1, orParts.Length));
-
-            foreach (var branchExpr in orParts)
+            var parsed = EquipmentExpression.Parse(expr);
+            var paths = parsed.Root is null ? null : EquipmentExpression.ToBranches(parsed.Root);
+            // 접점으로 풀 수 없는 식(문법 오류, 가지가 너무 많음)은 식 전체를 접점 하나로 보여 준다
+            var branches = (paths ?? [])
+                .Select(path => path.Select(node => EvaluateContact(node, ctx)).ToList())
+                .Select(contacts => new LadderBranchGroup(contacts, contacts.All(c => c.IsEnergized)))
+                .ToList();
+            // 코일은 그림에서 추정하지 않고 실제 인터락과 같은 평가기로 정한다
+            var coilSafe = EquipmentExpressionEvaluator.EvaluateBoolean(expr, ctx);
+            if (branches.Count == 0)
             {
-                var andParts = branchExpr.Split("&&", StringSplitOptions.TrimEntries | StringSplitOptions.RemoveEmptyEntries);
-                var contacts = andParts.Select(atom => EvaluateContact(atom, ctx)).ToList();
-                var branchEnergized = contacts.All(c => c.IsEnergized);
-                branches.Add(new LadderBranchGroup(contacts, branchEnergized));
+                var whole = new LadderContactNode(expr.Trim(), expr.Trim(), parsed.Error is null ? "NO" : "ERROR", false, coilSafe, parsed.Error ?? (coilSafe ? "TRUE" : "FALSE"));
+                branches.Add(new LadderBranchGroup([whole], coilSafe));
             }
-
-            var coilSafe = branches.Any(b => b.IsBranchEnergized);
             var ascii = BuildAsciiRung(idx, rule, branches, coilSafe);
 
             rungs.Add(new LadderRungSnapshot(
@@ -387,44 +389,20 @@ public static class LadderLogicCompiler
         return rungs;
     }
 
-    private static LadderContactNode EvaluateContact(string rawAtom, EquipmentRuntimeContext ctx)
+    private static LadderContactNode EvaluateContact(ExprNode node, EquipmentRuntimeContext ctx)
     {
-        var atom = rawAtom.Trim();
-        var energized = EquipmentExpressionEvaluator.EvaluateBoolean(atom, ctx);
-
-        var isNc = false;
-        var clean = atom;
-        if (clean.StartsWith('!'))
+        var raw = node.ToString() ?? "";
+        var energized = EquipmentExpressionEvaluator.EvaluateBoolean(raw, ctx);
+        if (node is BinaryExpr { IsComparison: true } cmp)
         {
-            isNc = true;
-            clean = clean[1..].Trim();
+            var left = cmp.Left.ToString() ?? "";
+            var right = cmp.Right.ToString() ?? "";
+            var comparesToFalse = cmp.Op == "==" && (right == "0" || right.Equals("false", StringComparison.OrdinalIgnoreCase));
+            return new LadderContactNode(raw, left, $"{cmp.Op} {right}", comparesToFalse, energized, ResolveLiveDisplayValue(left, ctx));
         }
-        else if (clean.EndsWith("== 0", StringComparison.Ordinal) ||
-                 clean.EndsWith("== false", StringComparison.OrdinalIgnoreCase))
-        {
-            isNc = true;
-        }
-
-        var symbol = clean;
-        var condTag = isNc ? "NC" : "NO";
-        var liveVal = ResolveLiveDisplayValue(clean, ctx);
-
-        ReadOnlySpan<string> ops = ["<=", ">=", "==", "!=", "<", ">"];
-        foreach (var op in ops)
-        {
-            var opIdx = clean.IndexOf(op, StringComparison.Ordinal);
-            if (opIdx > 0)
-            {
-                var lhs = clean[..opIdx].Trim();
-                var rhs = clean[(opIdx + op.Length)..].Trim();
-                symbol = lhs;
-                condTag = $"{op} {rhs}";
-                liveVal = ResolveLiveDisplayValue(lhs, ctx);
-                break;
-            }
-        }
-
-        return new LadderContactNode(rawAtom.Trim(), symbol, condTag, isNc, energized, liveVal);
+        var negated = node is NotExpr;
+        var symbol = (node is NotExpr not ? not.Operand.ToString() : raw) ?? "";
+        return new LadderContactNode(raw, symbol, negated ? "NC" : "NO", negated, energized, ResolveLiveDisplayValue(symbol, ctx));
     }
 
     private static string ResolveLiveDisplayValue(string token, EquipmentRuntimeContext ctx)
@@ -475,6 +453,7 @@ public static class LadderLogicCompiler
 
         if (ctx.IoBySymbol.TryGetValue(token, out var io))
         {
+            if (io.Direction is "AI" or "AO") return ctx.ReadIoAnalog(token).ToString("0.###", CultureInfo.InvariantCulture);
             var bit = io.Direction == "DI" ? ctx.Bus.ReadDi(io.Channel) : ctx.Bus.ReadDo(io.Channel);
             return bit ? "ON (1)" : "OFF (0)";
         }
