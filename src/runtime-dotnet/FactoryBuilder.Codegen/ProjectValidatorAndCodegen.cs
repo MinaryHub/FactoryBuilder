@@ -33,7 +33,7 @@ public static class ProjectValidatorAndCodegen
         "VAL_DUP_ALARM", "VAL_DUP_RECIPE", "VAL_DUP_DRIVER", "VAL_DUP_POSITION",
         "VAL_IO_DIRECTION", "VAL_IO_RANGE", "VAL_AXIS_INDEX", "VAL_DUP_AXIS_INDEX",
         "VAL_MISSING_BINDING", "VAL_BINDING_REQUIRED", "VAL_DEVICE_KIND",
-        "VAL_NO_STATE", "VAL_INIT_STATE", "VAL_BAD_TRANSITION"
+        "VAL_NO_UNIT", "VAL_NO_STATE", "VAL_INIT_STATE", "VAL_BAD_TRANSITION"
     };
 
     public static bool IsBlocking(ValidationIssue issue) => issue.Severity == "Error" && BlockingCodes.Contains(issue.Code);
@@ -230,7 +230,7 @@ public static class ProjectValidatorAndCodegen
         }
         foreach (var bad in FindUnknownSymbols(expression, project))
         {
-            warn("VAL_EXPR_SYMBOL", path, $"{where} '{expression}'의 '{bad}'를 찾을 수 없습니다. {consequence}");
+            error("VAL_EXPR_SYMBOL", path, $"{where} '{expression}'의 '{bad}'를 찾을 수 없습니다. {consequence}");
         }
         if (!allowStepSymbols && EquipmentExpression.Leaves(parsed.Root).OfType<SymbolExpr>().Any(x =>
                 x.Name.Equals("StepDwellCompleted", StringComparison.OrdinalIgnoreCase) ||
@@ -258,6 +258,9 @@ public static class ProjectValidatorAndCodegen
             if (!parsed.Succeeded) { error("VAL_EXPR_SYNTAX", path, $"{label} '{text}': {parsed.Error}"); return; }
             foreach (var bad in FindUnknownSymbols(text, project)) error("VAL_STEP_VALUE", path, $"{label} '{text}'의 '{bad}'를 찾을 수 없습니다.");
         }
+
+        // 빈 파일이나 다른 종류의 JSON을 저장해 쓰던 프로젝트를 덮어쓰는 일도 여기서 걸린다
+        if (project.Units.Count == 0) error("VAL_NO_UNIT", "units", "유닛이 하나도 없습니다. 유닛과 스텝을 하나 이상 만드세요.");
 
         foreach (var unit in project.Units)
         {

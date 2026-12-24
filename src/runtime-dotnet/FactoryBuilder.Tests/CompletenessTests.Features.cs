@@ -152,6 +152,28 @@ public static partial class CompletenessTests
         Check(!axis.MoveAbsolute(0, 200).Accepted, "조건이 돌아올 때까지 다시 움직이지 않는다");
     }
 
+    private static void ManualCommands()
+    {
+        var p = Mini(St("A", "None", "", "", ("A", "false")));
+        p.Interlocks.Add(new() { Id = "IL_L", Name = "램프 조건", TargetDeviceOrAxis = "DO_Lamp", BlockedOperation = "OutputOn", GuardExpression = "SIG_A", AlarmCode = 200 });
+        using var ctrl = new EquipmentController(p, new ManagedProcessImageBus());
+        ctrl.StepCycle(10);
+        bool Ok(string kind, string target, string arg = "") => ctrl.ExecuteManualCommand(kind, target, arg).Accepted;
+        var axis = ctrl.Context.Axes["Axis_X"];
+        Check(Ok("AxisHome", "Axis_X") && axis.IsHomed, "원점");
+        Check(Ok("AxisMoveRel", "Axis_X", "12.5 @ 200") && RunUntil(ctrl, () => !axis.IsBusy), "상대 이동");
+        Check(Ok("AxisMoveRel", "Axis_X", "-2.5") && RunUntil(ctrl, () => !axis.IsBusy) && Math.Abs(axis.ActualPos - 10) < 0.05, $"12.5 - 2.5 = 10 (실제 {axis.ActualPos})");
+        Check(!Ok("AxisMoveRel", "Axis_X", "99999") && !Ok("AxisMoveAbs", "Axis_X", "어디") && !Ok("AxisMoveAbs", "없는축", "1"), "범위 밖·숫자 아님·없는 축은 거부");
+        Check(!Ok("DigitalOut", "DO_Lamp", "On"), "수동 출력에도 인터락이 걸린다");
+        ctrl.Context.WriteSignal("SIG_A", true);
+        Check(Ok("DigitalOut", "DO_Lamp", "On") && ctrl.Context.ReadIoBit("DO_Lamp") && Ok("DigitalOut", "DO_Lamp", "Off") && !ctrl.Context.ReadIoBit("DO_Lamp"), "출력 켜고 끄기");
+        Check(Ok("Vacuum", "Vac_1", "Suction") && ctrl.Context.ReadIoBit("DO_Suck") && Ok("Vacuum", "Vac_1", "Off") && !ctrl.Context.ReadIoBit("DO_Suck") && !ctrl.Context.ReadIoBit("DO_Blow"), "진공");
+        Check(!Ok("Vacuum", "Vac_1", "뭐") && !Ok("Cylinder", "Cyl_1", "") && !Ok("Nope", "Axis_X"), "모르는 값을 다른 동작으로 바꿔 실행하지 않는다");
+        Check(ctrl.SendPackMlCommand(PackMlCommand.Reset).Accepted && ctrl.SendPackMlCommand(PackMlCommand.Start).Accepted, "운전 시작");
+        ctrl.StepCycle(10);
+        Check(!Ok("DigitalOut", "DO_Lamp", "On") && !Ok("AxisHome", "Axis_X") && Ok("AxisStop", "Axis_X"), "자동 운전 중에는 정지만 받는다");
+    }
+
     private static void SignalTowerFollowsState()
     {
         var p = Mini(St("A", "None", "", "", ("A", "false")));

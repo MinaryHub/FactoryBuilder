@@ -779,6 +779,116 @@ public sealed class EquipmentController : IDisposable
         }
     }
 
+    /// <summary>수동 조작이 되는 상태: 시퀀스와 수동 명령이 같은 출력을 다투지 않는 때.</summary>
+    public bool IsManualAllowed(out string reason)
+    {
+        var state = PackMl.CurrentState;
+        if (state is PackMlState.Stopped or PackMlState.Idle or PackMlState.Held or PackMlState.Complete or PackMlState.Aborted)
+        {
+            reason = "";
+            return true;
+        }
+        reason = $"자동 운전 중({state})에는 수동 조작을 할 수 없습니다. [일시정지] 또는 [정지]를 누른 뒤 사용하세요.";
+        return false;
+    }
+
+    /// <summary>
+    /// 화면에서 누른 수동 조작 하나를 실행한다. 상태 확인과 실행을 한 번에 하므로 그 사이에 자동 운전이 시작될 수 없다.
+    /// 인터락과 소프트 리밋은 자동 운전과 똑같이 적용된다.
+    /// </summary>
+    public CommandResult ExecuteManualCommand(string? kind, string? target, string? argument)
+    {
+        target ??= "";
+        argument ??= "";
+        lock (_sync)
+        {
+            // 축 정지는 멈추는 쪽이라 언제나 받는다
+            if (kind != "AxisStop" && !IsManualAllowed(out var busy)) return CommandResult.Rejected(busy);
+
+            if (kind is "AxisMoveNamed" or "AxisMoveAbs" or "AxisMoveRel" or "AxisHome" or "AxisStop")
+            {
+                if (!Context.Axes.TryGetValue(target, out var axis)) return CommandResult.Rejected($"축 '{target}'이(가) 없습니다.");
+                switch (kind)
+                {
+                    case "AxisMoveNamed":
+                        return axis.MoveNamed(argument);
+                    case "AxisStop":
+                        axis.Stop();
+                        axis.MotionProvider?.CancelHoming();
+                        return CommandResult.Ok($"{target} 정지");
+                    case "AxisHome":
+                        return HomeAxisManually(axis);
+                }
+                var (posText, velText) = StepArgument.SplitMove(argument);
+                if (!EquipmentExpressionEvaluator.TryEvaluateNumber(posText, Context, out var pos, out var posError)) return CommandResult.Rejected($"이동 위치: {posError}");
+                var velocity = axis.Spec.MaxVelocity * 0.5;
+                if (velText is not null && !EquipmentExpressionEvaluator.TryEvaluateNumber(velText, Context, out velocity, out var velError)) return CommandResult.Rejected($"이동 속도: {velError}");
+                return axis.MoveAbsolute(kind == "AxisMoveRel" ? axis.ActualPos + pos : pos, velocity);
+            }
+
+            switch (kind)
+            {
+                case "Cylinder":
+                    if (!Context.Cylinders.TryGetValue(target, out var cylinder)) return CommandResult.Rejected($"실린더 '{target}'이(가) 없습니다.");
+                    return argument.ToLowerInvariant() switch
+                    {
+                        "fwd" => cylinder.ActuateFwd(),
+                        "bwd" => cylinder.ActuateBwd(),
+                        _ => CommandResult.Rejected($"실린더 동작은 Fwd 또는 Bwd여야 합니다 (받은 값 '{argument}').")
+                    };
+                case "Vacuum":
+                    if (!Context.Vacuums.TryGetValue(target, out var vacuum)) return CommandResult.Rejected($"진공 패드 '{target}'이(가) 없습니다.");
+                    return argument.ToLowerInvariant() switch
+                    {
+                        "suction" => vacuum.SuctionOn(),
+                        "release" => vacuum.ReleaseWithBlow(),
+                        "off" => vacuum.TurnOff(),
+                        _ => CommandResult.Rejected($"진공 동작은 Suction, Release, Off 중 하나여야 합니다 (받은 값 '{argument}').")
+                    };
+                case "DigitalOut":
+                    return StepArgument.ParseOnOff(argument) is { } on
+                        ? Context.WriteDigitalOutput(target, on)
+                        : CommandResult.Rejected($"출력 값은 On 또는 Off여야 합니다 (받은 값 '{argument}').");
+                case "AnalogOut":
+                    if (!double.TryParse(argument, System.Globalization.NumberStyles.Float, System.Globalization.CultureInfo.InvariantCulture, out var value) || !double.IsFinite(value))
+                        return CommandResult.Rejected("올바른 아날로그 출력 숫자를 입력하세요.");
+                    return Context.WriteAnalogOutput(target, value)
+                        ? CommandResult.Ok($"AO {target} = {value:F2}")
+                        : CommandResult.Rejected($"아날로그 출력 '{target}' 쓰기 거부 (미정의 또는 비상정지 상태).");
+                default:
+                    return CommandResult.Rejected($"모르는 수동 조작입니다: {kind}");
+            }
+        }
+    }
+
+    private CommandResult HomeAxisManually(ServoAxisDevice axis)
+    {
+        if (Context.Bus.IsEStopLatched) return CommandResult.Rejected($"{axis.Spec.Id} 원점 복귀 거부: 비상정지가 걸려 있습니다.");
+        var guard = Context.Interlocks.CheckCommandAllowed(axis.Spec.Id, "Home");
+        if (!guard.Accepted) return guard;
+        if (!RealPlantMode)
+        {
+            axis.HomeImmediate();
+            return CommandResult.Ok($"{axis.Spec.Id} 원점 완료 (가상)");
+        }
+        if (axis.MotionProvider is not { SupportsHoming: true } provider) return CommandResult.Rejected($"{axis.Spec.Id} 원점 복귀는 서보 드라이브·모션 컨트롤러에서 해야 합니다.");
+        if (axis.IsHomed) return CommandResult.Ok($"{axis.Spec.Id}은(는) 이미 원점이 잡혀 있습니다.");
+        provider.StartHoming();
+        return CommandResult.Ok($"{axis.Spec.Id} 원점 복귀 시작");
+    }
+
+    /// <summary>수동으로 시작한 원점 복귀가 제한 시간을 넘기면 요청을 거두고 알람을 낸다 (초기화 중의 원점은 초기화 순서가 감시한다).</summary>
+    private void WatchManualHoming()
+    {
+        if (PackMl.CurrentState == PackMlState.Resetting) return;
+        foreach (var axis in _plcAxes)
+        {
+            if (!axis.HomingInProgress || axis.HomingElapsed <= axis.HomeTimeout) continue;
+            axis.CancelHoming();
+            Context.Alarms.Raise(AlarmHomingTimeout, "Homing", $"{axis.AxisId} ({axis.HomeTimeout.TotalSeconds:0.#}초)");
+        }
+    }
+
     /// <summary>실장비 모드에서는 실제 DI 센서 상태로, 가상 모드에서는 시뮬레이터 상태로 실린더 텔레메트리를 돌려준다.</summary>
     public IReadOnlyList<CylinderTwinTelemetry> GetCylinderTelemetry()
     {
@@ -1109,7 +1219,7 @@ public sealed class EquipmentController : IDisposable
             if (StartBlockers.Count > 0)
             {
                 return CommandResult.Rejected(
-                    $"프로젝트에 오류가 {StartBlockers.Count}건 있어 자동 운전을 시작할 수 없습니다: {string.Join(" / ", StartBlockers.Take(3))}{(StartBlockers.Count > 3 ? " …" : "")}. Studio의 [검증] 탭에서 고친 뒤 저장하세요.");
+                    $"프로젝트에 오류가 {StartBlockers.Count}건 있어 자동 운전을 시작할 수 없습니다: {string.Join(" / ", StartBlockers.Take(3).Select(b => b.TrimEnd('.', ' ')))}{(StartBlockers.Count > 3 ? " …" : "")}. Studio의 [검증] 탭에서 고친 뒤 저장하세요.");
             }
 
             if (RealPlantMode && Commissioning.ActiveForceCount > 0)
@@ -1317,6 +1427,7 @@ public sealed class EquipmentController : IDisposable
     {
         lock (_sync)
         {
+            if (_shutdownPrepared) return; // 마지막 출력을 내보낸 뒤에는 시퀀스가 더 움직이면 안 된다
             try
             {
                 StepCycleBody(dtMs);
@@ -1418,13 +1529,18 @@ public sealed class EquipmentController : IDisposable
         Drivers.PublishRealOutputs(Context.Bus, _aoChannels, overlay);
     }
 
+    private bool _shutdownPrepared;
+
     /// <summary>
     /// 프로그램 종료 전에 부른다. 실장비면 축을 세우고 출력을 모두 끈 뒤(설정이 Hold면 그대로) PLC에 전달될 때까지 기다린다.
+    /// 부른 뒤에는 스캔이 아무 일도 하지 않는다.
     /// </summary>
     public void PrepareForShutdown()
     {
         lock (_sync)
         {
+            if (_shutdownPrepared) return;
+            _shutdownPrepared = true;
             Production.EndRun("Shutdown");
             if (!RealPlantMode) return;
             foreach (var axis in Context.Axes.Values)
@@ -1498,6 +1614,7 @@ public sealed class EquipmentController : IDisposable
             {
                 ExchangeRealInputs();
                 CheckPlcHeartbeat();
+                WatchManualHoming();
                 foreach (var ax in _plcAxes)
                 {
                     ax.UpdateFeedback();

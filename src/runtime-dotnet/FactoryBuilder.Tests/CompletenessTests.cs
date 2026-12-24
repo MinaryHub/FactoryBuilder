@@ -38,6 +38,7 @@ public static partial class CompletenessTests
         Run("양품 판정 스텝: 불량이 생산 실적에 불량으로 남는다", JudgePartCountsNg);
         Run("오류가 있는 프로젝트는 이유를 알려 주며 시작을 거부한다", StartBlockedByProjectErrors);
         Run("이동 중 인터락이 깨지면 자동 운전이 아니어도 축이 선다", InterlockStopsManualMotion);
+        Run("수동 조작: 상대 이동·원점·출력·진공, 자동 운전 중에는 정지만 받는다", ManualCommands);
         Run("신호탑: 상태별 색과 부저, 부저 끄기", SignalTowerFollowsState);
         Run("알람 이력: 재시작 후에도 남고, 해제 시각을 모르면 지어내지 않는다", AlarmHistoryPersists);
         Run("생산 실적: 운전별·시간대별로 남고 CSV로 나온다", ProductionHistoryPersists);
@@ -262,9 +263,11 @@ public static partial class CompletenessTests
         Blocks("스텝 이름 중복", p => p.Units[0].States.Add(St("A", "None", "", "", ("A", "true"))));
         Blocks("I/O 이름 중복", p => p.IoPoints.Add(new() { Id = "DI_Emo", Direction = "DI", Channel = 9 }));
         Blocks("필수 연결 누락", p => p.Devices[0].Bindings.Remove("bwdDi"));
+        Check(ProjectValidatorAndCodegen.Validate(new EquipmentProject().Normalize()).Any(ProjectValidatorAndCodegen.IsBlocking), "빈 프로젝트가 쓰던 프로젝트를 덮어쓰면 안 된다");
 
         bool Has(string code, Action<EquipmentProject> breakIt) => V(breakIt).Any(i => i.Code == code && i.Severity == "Error");
         Check(Has("VAL_EXPR_SYNTAX", p => p.Units[0].States[0].Transitions[0].Condition = "SIG_A && ("), "조건식 문법 오류");
+        Check(Has("VAL_EXPR_SYMBOL", p => p.Units[0].States[0].Transitions[0].Condition = "SIG_A || SIG_Typo"), "없는 이름은 자동 운전을 막는 오류");
         Check(Has("VAL_POSITION_RANGE", p => p.Axes[0].Positions[1].Target = 9999), "이동 범위를 벗어난 티칭 위치");
         Check(V(p => p.Units[0].States[0].Action.Command = "FlyToMoon").Any(i => i.Severity == "Error"), "모르는 스텝 명령");
     }

@@ -31,10 +31,30 @@ builder.Services.AddCors(options =>
         }
     });
 });
+// 요청마다 남는 웹 서버 기록이 설비 기록을 덮고 디스크를 채우지 않게 한다 (Logging__LogLevel__Microsoft.AspNetCore 로 바꿀 수 있다)
+builder.Logging.AddFilter("Microsoft.AspNetCore", LogLevel.Warning);
 
 var app = builder.Build();
 if (corsOrigins.Length > 0) app.UseCors();
 app.UseWebSockets();
+
+// 처리하지 못한 오류도 화면이 읽을 수 있는 이유로 돌려준다 (빈 500 응답이면 화면에는 '실패'만 보인다)
+app.Use(async (ctx, next) =>
+{
+    try
+    {
+        await next(ctx);
+    }
+    catch (Exception ex) when (ctx.Request.Path.StartsWithSegments("/api") && !ctx.Response.HasStarted && ex is not OperationCanceledException)
+    {
+        var badInput = ex is BadHttpRequestException or JsonException;
+        if (!badInput) Console.Error.WriteLine($"[Host] {ctx.Request.Method} {ctx.Request.Path} 처리 오류: {ex}");
+        ctx.Response.Clear();
+        ctx.Response.StatusCode = badInput ? StatusCodes.Status400BadRequest : StatusCodes.Status500InternalServerError;
+        var reason = ReadableError(ex.InnerException as JsonException ?? ex);
+        await ctx.Response.WriteAsJsonAsync(new { accepted = false, message = badInput ? $"요청 내용을 읽을 수 없습니다: {reason}" : $"서버 처리 오류: {reason}" }, EquipmentProject.JsonOptions);
+    }
+});
 
 var repoRoot = FindRepoRoot(AppContext.BaseDirectory) ?? Directory.GetCurrentDirectory();
 var templatesRoot = Path.Combine(repoRoot, "templates");
@@ -94,9 +114,125 @@ if (Directory.Exists(studioStaticDir))
     app.UseStaticFiles(new StaticFileOptions { FileProvider = provider });
 }
 
-var initialProject = EquipmentProject.LoadFromFile(currentProjectPath);
+// 프로젝트 파일이 깨졌거나 설비를 만들 수 없는 내용이면 직전 저장본(.bak) → 기본 템플릿 순으로 켠다.
+// 프로그램이 아예 켜지지 않으면 화면에서 고칠 수도 없다. 대신 확인하고 다시 저장하기 전에는 자동 운전을 막는다.
+string? bootNotice = null;
+var initialProject = LoadBootProject();
 var halBus = NativeRustProcessImageBus.CreatePreferred();
 using var controller = new EquipmentController(initialProject, halBus, auditDataDir, enableHistorianNetworkEndpoints: true);
+RefreshStartBlockers(ProjectValidatorAndCodegen.Validate(initialProject));
+if (bootNotice is not null)
+{
+    Console.Error.WriteLine($"[FactoryBuilder] 경고: {bootNotice}");
+    controller.AuditStore.Append("BootFallback", activeProjectKey, bootNotice);
+    controller.LogEvent("System", bootNotice);
+}
+
+EquipmentProject LoadBootProject()
+{
+    EquipmentProject? TryLoad(string path, out string? error)
+    {
+        try
+        {
+            var p = EquipmentProject.LoadFromFile(path);
+            EquipmentController.VerifyConstructible(p);
+            error = null;
+            return p;
+        }
+        catch (Exception ex)
+        {
+            error = ReadableError(ex);
+            return null;
+        }
+    }
+
+    if (TryLoad(currentProjectPath, out var reason) is { } normal) return normal;
+    var backup = currentProjectPath + ".bak";
+    if (File.Exists(backup) && TryLoad(backup, out _) is { } previous)
+    {
+        bootNotice = $"프로젝트 파일을 읽을 수 없어 직전 저장본으로 켰습니다 ({reason?.TrimEnd('.')}). 내용을 확인하고 다시 저장하면 운전할 수 있습니다.";
+        return previous;
+    }
+    var broken = activeProjectKey;
+    activeProjectSource = "template";
+    activeTemplateId = "semi-pick-and-place";
+    activeProjectKey = $"template:{activeTemplateId}";
+    currentProjectPath = Path.Combine(templatesRoot, activeTemplateId, "project.json");
+    bootNotice = $"프로젝트 '{broken}'를 읽을 수 없어 기본 템플릿으로 켰습니다 ({reason?.TrimEnd('.')}). 쓰던 프로젝트를 고쳐서 다시 여세요.";
+    return EquipmentProject.LoadFromFile(currentProjectPath);
+}
+
+// 저장은 되지만 이대로 움직이면 안 되는 오류가 있으면 자동 운전 시작만 막는다
+void RefreshStartBlockers(IEnumerable<ValidationIssue> issues)
+{
+    var blockers = issues.Where(i => i.Severity == "Error").Select(i => i.Message).ToList();
+    if (bootNotice is not null) blockers.Insert(0, bootNotice);
+    controller.StartBlockers = blockers;
+}
+
+// 이 내용으로는 설비를 만들 수 없는가. 저장하거나 전환하기 전에 부른다 — 저장부터 하면 다음 기동에서 프로그램이 켜지지 않는다.
+IResult? RejectIfUnusable(EquipmentProject candidate, string label, out CodegenReport report)
+{
+    candidate.Normalize();
+    report = ProjectValidatorAndCodegen.ValidateAndGenerate(candidate);
+    var fatal = report.Issues.Where(ProjectValidatorAndCodegen.IsBlocking).Select(i => i.Message).ToList();
+    if (fatal.Count == 0)
+    {
+        try { EquipmentController.VerifyConstructible(candidate); }
+        catch (Exception ex) { fatal.Add(ex.Message); }
+    }
+    if (fatal.Count == 0) return null;
+    return Results.BadRequest(new { accepted = false, message = $"{label}: {string.Join(" | ", fatal.Take(5))}{(fatal.Count > 5 ? $" 외 {fatal.Count - 5}건" : "")}", report });
+}
+
+// 저장·전환 결과 문구: 남은 오류가 있으면 운전할 수 없다는 것까지 알려 준다
+string WithRemainingErrors(string message, CodegenReport report)
+{
+    var errors = report.Issues.Count(i => i.Severity == "Error");
+    return errors == 0 ? message : $"{message} — 오류 {errors}건이 남아 있어 고칠 때까지 자동 운전을 시작할 수 없습니다.";
+}
+
+static string ReadableError(Exception ex) => ex is JsonException { LineNumber: { } line } json
+    ? $"JSON {line + 1}번째 줄이 잘못되었거나 중간에 끊겼습니다{(string.IsNullOrEmpty(json.Path) || json.Path == "$" ? "" : $" ({json.Path})")}."
+    : ex.Message;
+
+IResult? TryLoadProject(string path, string label, out EquipmentProject project)
+{
+    try
+    {
+        project = EquipmentProject.LoadFromFile(path);
+        return null;
+    }
+    catch (Exception ex) when (ex is JsonException or IOException or InvalidOperationException or UnauthorizedAccessException)
+    {
+        project = null!;
+        return Results.BadRequest(new { accepted = false, message = $"{label} 파일을 읽을 수 없습니다: {ReadableError(ex)}" });
+    }
+}
+
+IResult? TrySaveProject(EquipmentProject project, string path)
+{
+    try
+    {
+        project.SaveToFile(path);
+        return null;
+    }
+    catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+    {
+        controller.AuditStore.Append("ProjectSaveFailed", path, ex.Message);
+        return Results.Json(new { accepted = false, message = $"파일에 저장하지 못했습니다. 디스크 공간과 폴더 권한을 확인하세요: {ex.Message}" }, EquipmentProject.JsonOptions, statusCode: 500);
+    }
+}
+
+// 실장비에서는 가상으로 값을 만들어 넣는 시험 기능이 실제 기록과 알람을 더럽힌다
+IResult? RejectInRealMode(string what) => controller.RealPlantMode
+    ? Results.Json(new { accepted = false, message = $"실장비 모드에서는 {what}을(를) 할 수 없습니다. 가상 모드에서 사용하세요." }, EquipmentProject.JsonOptions, statusCode: 409)
+    : null;
+
+// 엑셀은 BOM이 없는 UTF-8 CSV의 한글을 깨뜨린다
+IResult CsvFile(string csv, string fileName) =>
+    Results.File([0xEF, 0xBB, 0xBF, .. Encoding.UTF8.GetBytes(csv.TrimStart('\uFEFF'))], "text/csv; charset=utf-8", fileName);
+
 var authManager = new UserRoleAuthManager();
 var snapshotStore = new ProjectSnapshotStore(auditDataDir);
 var bindCfg = ServerNetworkBindResolver.Resolve();
@@ -163,7 +299,15 @@ var runtimeLoop = Task.Run(async () =>
         var tickStart = System.Diagnostics.Stopwatch.GetTimestamp();
         var elapsedMs = Math.Clamp(System.Diagnostics.Stopwatch.GetElapsedTime(prevTickTs, tickStart).TotalMilliseconds, 1.0, 250.0);
         prevTickTs = tickStart;
-        controller.StepCycle(elapsedMs);
+        try
+        {
+            controller.StepCycle(elapsedMs);
+        }
+        catch (Exception ex)
+        {
+            // 스캔 안의 오류는 컨트롤러가 비상정지로 처리한다. 여기까지 온 오류로 제어 루프가 조용히 끝나는 일만은 막는다.
+            Console.Error.WriteLine($"[FactoryBuilder] 제어 루프 오류: {ex}");
+        }
         scanProbe.Record(tickStart, System.Diagnostics.Stopwatch.GetElapsedTime(tickStart).TotalMilliseconds);
 
         var desiredPeriodMs = Math.Clamp(controller.Context.Project.Equipment.SequenceScanCycleMs, 2, 100);
@@ -248,6 +392,11 @@ object BuildTelemetrySnapshot(bool forceFreshHeavy = false)
         realIoProblems = controller.RealIoProblems,
         scanCount = ctx.Bus.ScanCount,
         estopLatched = ctx.Bus.IsEStopLatched,
+        scanFaultCount = controller.ScanFaultCount,
+        startBlockers = controller.StartBlockers,
+        cycleStopRequested = controller.CycleStopRequested,
+        signalTower = controller.SignalTower,
+        currentRun = DescribeRun(controller.Production.CurrentRun),
         packMlState = controller.PackMl.CurrentState.ToString(),
         singleStepMode = controller.SingleStepMode,
         traceFrozen = controller.TraceBuffer.IsFrozen,
@@ -318,6 +467,7 @@ object BuildTelemetrySnapshot(bool forceFreshHeavy = false)
             u.LastCycleTimeMs,
             u.HasCycleCompleteNode,
             u.IsStepPaused,
+            u.FaultAlarmCode,
             breakpoints = u.Breakpoints
         }),
         drivers = driversSnap,
@@ -349,6 +499,12 @@ object BuildTelemetrySnapshot(bool forceFreshHeavy = false)
         auditRecords = auditSnap
     };
 }
+
+object? DescribeRun(ProductionRunRecord? run) => run is null ? null : new
+{
+    run.Id, run.EquipmentId, run.RecipeId, run.StartedAtUtc, run.EndedAtUtc, run.TargetQuantity,
+    run.GoodCount, run.NgCount, run.TotalCount, run.AvgTactMs, run.ExecuteMs, run.HeldMs, run.EndReason
+};
 
 byte[] GetSharedWebSocketTelemetryBytes()
 {
@@ -456,12 +612,7 @@ app.MapPost("/api/auth/logout", (HttpRequest req) =>
 // 예측할 수 없는 동작이 된다. 일시정지(Held)·정지·비상정지 후 상태에서는 복구 작업을 위해 허용한다.
 IResult? CheckManualAllowed(string operationName)
 {
-    var state = controller.PackMl.CurrentState;
-    if (state is PackMlState.Stopped or PackMlState.Idle or PackMlState.Held or PackMlState.Complete or PackMlState.Aborted)
-    {
-        return null;
-    }
-    var msg = $"자동 운전 중({state})에는 수동 조작을 할 수 없습니다. [일시정지] 또는 [정지]를 누른 뒤 사용하세요.";
+    if (controller.IsManualAllowed(out var msg)) return null;
     controller.AuditStore.Append("ManualBlocked", operationName, msg);
     return Results.Json(new { accepted = false, message = msg }, EquipmentProject.JsonOptions, statusCode: 409);
 }
@@ -474,16 +625,19 @@ IResult? CheckReloadAllowed(string operationName)
     return Results.Json(new { accepted = false, message = reason }, EquipmentProject.JsonOptions, statusCode: 409);
 }
 
-IResult ActivateAndReloadProject(EquipmentProject loaded, string source, string slug, string targetPath, string auditAction, string successMessage)
+IResult ActivateAndReloadProject(EquipmentProject loaded, CodegenReport report, string source, string slug, string targetPath, string auditAction, string successMessage)
 {
     if (CheckReloadAllowed(auditAction) is { } busy) return busy;
+    // 먼저 전환해 본다. 실패하면 화면에 보이는 프로젝트 이름과 실제로 도는 프로젝트가 어긋나지 않는다.
+    controller.ReloadProject(loaded);
+    bootNotice = null;
+    RefreshStartBlockers(report.Issues);
     activeProjectSource = source;
     activeTemplateId = slug;
     activeProjectKey = $"{source}:{slug}";
     currentProjectPath = targetPath;
     latestFatReport = null;
     EnsureBaselineSnapshot(loaded);
-    controller.ReloadProject(loaded);
     PersistActiveProject();
     controller.AuditStore.Append(auditAction, loaded.Equipment.Id, $"{successMessage} ({activeProjectKey})");
     return Results.Json(new
@@ -493,7 +647,8 @@ IResult ActivateAndReloadProject(EquipmentProject loaded, string source, string 
         projectKey = activeProjectKey,
         source = activeProjectSource,
         slug = activeTemplateId,
-        message = successMessage,
+        message = WithRemainingErrors(successMessage, report),
+        report,
         project = loaded
     }, EquipmentProject.JsonOptions);
 }
@@ -510,15 +665,11 @@ app.MapPost("/api/templates/load", (HttpRequest req, TemplateLoadDto dto) =>
         return Results.NotFound(new { accepted = false, message = $"프로젝트 또는 템플릿 '{dto.TemplateId}'을(를) 찾을 수 없습니다." });
     }
 
-    var loaded = EquipmentProject.LoadFromFile(targetPath);
-    var validation = ProjectValidatorAndCodegen.ValidateAndGenerate(loaded);
-    if (!validation.IsValid)
-    {
-        return Results.BadRequest(new { accepted = false, message = "선택한 프로젝트가 정적 검증에 실패했습니다.", report = validation });
-    }
+    if (TryLoadProject(targetPath, "선택한 프로젝트", out var loaded) is { } unreadable) return unreadable;
+    if (RejectIfUnusable(loaded, "선택한 프로젝트로 설비를 만들 수 없습니다", out var report) is { } unusable) return unusable;
 
     var label = source == "project" ? "사용자 프로젝트 열기 완료" : "도메인 템플릿 전환 완료";
-    return ActivateAndReloadProject(loaded, source, slug, targetPath, "ProjectOpened", $"{label}: {loaded.Equipment.Name}");
+    return ActivateAndReloadProject(loaded, report, source, slug, targetPath, "ProjectOpened", $"{label}: {loaded.Equipment.Name}");
 });
 
 app.MapGet("/api/projects", () =>
@@ -547,15 +698,10 @@ app.MapPost("/api/projects/open", (HttpRequest req, ProjectOpenDto dto) =>
         return Results.NotFound(new { accepted = false, message = $"지정한 프로젝트('{dto.ProjectKey}') 파일을 찾을 수 없습니다." });
     }
 
-    var loaded = EquipmentProject.LoadFromFile(targetPath);
-    var report = ProjectValidatorAndCodegen.ValidateAndGenerate(loaded);
-    if (!report.IsValid)
-    {
-        var errMsg = string.Join(" | ", report.Issues.Where(i => i.Severity == "Error").Select(i => i.Message));
-        return Results.BadRequest(new { accepted = false, message = $"정적 검증 실패: {errMsg}", report });
-    }
+    if (TryLoadProject(targetPath, "프로젝트", out var loaded) is { } unreadable) return unreadable;
+    if (RejectIfUnusable(loaded, "이 프로젝트로 설비를 만들 수 없습니다", out var report) is { } unusable) return unusable;
 
-    return ActivateAndReloadProject(loaded, source, slug, targetPath, "ProjectOpened", $"프로젝트 열기 및 핫리로드 완료: {loaded.Equipment.Name}");
+    return ActivateAndReloadProject(loaded, report, source, slug, targetPath, "ProjectOpened", $"프로젝트 열기 및 핫리로드 완료: {loaded.Equipment.Name}");
 });
 
 app.MapPost("/api/projects/create", (HttpRequest req, ProjectCreateDto dto) =>
@@ -591,7 +737,7 @@ app.MapPost("/api/projects/create", (HttpRequest req, ProjectCreateDto dto) =>
     }
     else if (projectWorkspace.TryResolvePath(starter, out _, out _, out var basePath))
     {
-        var baseProj = EquipmentProject.LoadFromFile(basePath);
+        if (TryLoadProject(basePath, "기반 프로젝트", out var baseProj) is { } unreadable) return unreadable;
         created = ProjectWorkspaceManager.CloneProject(baseProj, eqId, dto.Name, dto.Domain);
     }
     else
@@ -602,16 +748,11 @@ app.MapPost("/api/projects/create", (HttpRequest req, ProjectCreateDto dto) =>
     if (dto.FastScanCycleMs.HasValue) created.Equipment.FastScanCycleMs = Math.Clamp(dto.FastScanCycleMs.Value, 1, 50);
     if (dto.SequenceScanCycleMs.HasValue) created.Equipment.SequenceScanCycleMs = Math.Clamp(dto.SequenceScanCycleMs.Value, 2, 200);
 
-    var report = ProjectValidatorAndCodegen.ValidateAndGenerate(created);
-    if (!report.IsValid)
-    {
-        var errMsg = string.Join(" | ", report.Issues.Where(i => i.Severity == "Error").Select(i => i.Message));
-        return Results.BadRequest(new { accepted = false, message = $"신규 프로젝트 정적 검증 실패: {errMsg}", report });
-    }
+    if (RejectIfUnusable(created, "새 프로젝트를 만들 수 없습니다", out var report) is { } unusable) return unusable;
 
     var targetPath = projectWorkspace.GetUserProjectFilePath(slug);
-    created.SaveToFile(targetPath);
-    return ActivateAndReloadProject(created, "project", slug, targetPath, "ProjectCreated", $"새 프로젝트 생성 및 로드 완료: projects/{slug}/project.json");
+    if (TrySaveProject(created, targetPath) is { } saveFailed) return saveFailed;
+    return ActivateAndReloadProject(created, report, "project", slug, targetPath, "ProjectCreated", $"새 프로젝트 생성 및 로드 완료: projects/{slug}/project.json");
 });
 
 app.MapPost("/api/projects/save-as", (HttpRequest req, ProjectSaveAsDto dto) =>
@@ -619,7 +760,7 @@ app.MapPost("/api/projects/save-as", (HttpRequest req, ProjectSaveAsDto dto) =>
     if (CheckRoleGuard(req, UserRole.Engineer, "SaveProjectAs") is { } denied) return denied;
     if (CheckReloadAllowed("SaveProjectAs") is { } busy) return busy;
 
-    var baseProj = dto.Project ?? controller.Context.Project;
+    var baseProj = dto.Project?.Normalize() ?? controller.Context.Project;
     var eqId = ProjectWorkspaceManager.SanitizeEquipmentId(
         string.IsNullOrWhiteSpace(dto.EquipmentId) ? baseProj.Equipment.Id : dto.EquipmentId,
         baseProj.Equipment.Id);
@@ -636,16 +777,11 @@ app.MapPost("/api/projects/save-as", (HttpRequest req, ProjectSaveAsDto dto) =>
     }
 
     var cloned = ProjectWorkspaceManager.CloneProject(baseProj, eqId, dto.Name, dto.Domain);
-    var report = ProjectValidatorAndCodegen.ValidateAndGenerate(cloned);
-    if (!report.IsValid)
-    {
-        var errMsg = string.Join(" | ", report.Issues.Where(i => i.Severity == "Error").Select(i => i.Message));
-        return Results.BadRequest(new { accepted = false, message = $"정적 검증 실패: {errMsg}", report });
-    }
+    if (RejectIfUnusable(cloned, "저장할 수 없습니다", out var report) is { } unusable) return unusable;
 
     var targetPath = projectWorkspace.GetUserProjectFilePath(slug);
-    cloned.SaveToFile(targetPath);
-    return ActivateAndReloadProject(cloned, "project", slug, targetPath, "ProjectSavedAs", $"다른 이름으로 저장 및 활성화 완료: projects/{slug}/project.json");
+    if (TrySaveProject(cloned, targetPath) is { } saveFailed) return saveFailed;
+    return ActivateAndReloadProject(cloned, report, "project", slug, targetPath, "ProjectSavedAs", $"다른 이름으로 저장 및 활성화 완료: projects/{slug}/project.json");
 });
 
 app.MapPost("/api/projects/import", (HttpRequest req, ProjectImportDto dto) =>
@@ -657,6 +793,7 @@ app.MapPost("/api/projects/import", (HttpRequest req, ProjectImportDto dto) =>
         return Results.BadRequest(new { accepted = false, message = "가져올 프로젝트 JSON 데이터가 비어 있습니다." });
     }
 
+    dto.Project.Normalize();
     dto.Project.Equipment.Id = ProjectWorkspaceManager.SanitizeEquipmentId(dto.Project.Equipment.Id, "ImportedEquip_01");
     var slug = ProjectWorkspaceManager.SanitizeSlug(
         string.IsNullOrWhiteSpace(dto.Slug) ? dto.Project.Equipment.Id : dto.Slug,
@@ -667,16 +804,11 @@ app.MapPost("/api/projects/import", (HttpRequest req, ProjectImportDto dto) =>
         slug = $"{slug}-{DateTime.UtcNow:HHmmss}";
     }
 
-    var report = ProjectValidatorAndCodegen.ValidateAndGenerate(dto.Project);
-    if (!report.IsValid)
-    {
-        var errMsg = string.Join(" | ", report.Issues.Where(i => i.Severity == "Error").Select(i => i.Message));
-        return Results.BadRequest(new { accepted = false, message = $"가져온 파일 정적 검증 실패: {errMsg}", report });
-    }
+    if (RejectIfUnusable(dto.Project, "가져온 파일로 설비를 만들 수 없습니다", out var report) is { } unusable) return unusable;
 
     var targetPath = projectWorkspace.GetUserProjectFilePath(slug);
-    dto.Project.SaveToFile(targetPath);
-    return ActivateAndReloadProject(dto.Project, "project", slug, targetPath, "ProjectImported", $"로컬 프로젝트 파일 가져오기 및 로드 완료: projects/{slug}/project.json");
+    if (TrySaveProject(dto.Project, targetPath) is { } saveFailed) return saveFailed;
+    return ActivateAndReloadProject(dto.Project, report, "project", slug, targetPath, "ProjectImported", $"로컬 프로젝트 파일 가져오기 및 로드 완료: projects/{slug}/project.json");
 });
 
 app.MapGet("/api/projects/export", (string? projectKey) =>
@@ -684,7 +816,7 @@ app.MapGet("/api/projects/export", (string? projectKey) =>
     EquipmentProject targetProj;
     if (!string.IsNullOrWhiteSpace(projectKey) && projectWorkspace.TryResolvePath(projectKey, out _, out _, out var pPath))
     {
-        targetProj = EquipmentProject.LoadFromFile(pPath);
+        if (TryLoadProject(pPath, "프로젝트", out targetProj) is { } unreadable) return unreadable;
     }
     else
     {
@@ -713,7 +845,7 @@ app.MapDelete("/api/projects/{slug}", (HttpRequest req, string slug) =>
     if (deletingActive && projectWorkspace.TryResolvePath("template:semi-pick-and-place", out var fbSource, out var fbSlug, out var fbPath))
     {
         var fallbackProj = EquipmentProject.LoadFromFile(fbPath);
-        return ActivateAndReloadProject(fallbackProj, fbSource, fbSlug, fbPath, "ProjectFallback", $"{msg} (기본 템플릿으로 자동 전환됨)");
+        return ActivateAndReloadProject(fallbackProj, ProjectValidatorAndCodegen.ValidateAndGenerate(fallbackProj), fbSource, fbSlug, fbPath, "ProjectFallback", $"{msg} (기본 템플릿으로 자동 전환됨)");
     }
 
     return Results.Json(new { accepted = true, message = msg, activeKey = activeProjectKey }, EquipmentProject.JsonOptions);
@@ -728,22 +860,19 @@ app.MapPut("/api/project", async (HttpRequest req) =>
     var updated = await JsonSerializer.DeserializeAsync<EquipmentProject>(req.Body, EquipmentProject.JsonOptions);
     if (updated is null) return Results.BadRequest(new { accepted = false, message = "Invalid project payload." });
 
-    var report = ProjectValidatorAndCodegen.ValidateAndGenerate(updated);
-    if (!report.IsValid)
-    {
-        var errMsg = string.Join(" | ", report.Issues.Where(i => i.Severity == "Error").Select(i => i.Message));
-        return Results.BadRequest(new { accepted = false, message = $"정적 검증 실패: {errMsg}", report });
-    }
+    if (RejectIfUnusable(updated, "저장할 수 없습니다", out var report) is { } unusable) return unusable;
 
-    updated.SaveToFile(currentProjectPath);
+    if (TrySaveProject(updated, currentProjectPath) is { } saveFailed) return saveFailed;
     controller.ReloadProject(updated);
+    bootNotice = null;
+    RefreshStartBlockers(report.Issues);
     var relPath = $"{(activeProjectSource == "project" ? "projects" : "templates")}/{activeTemplateId}/project.json";
     return Results.Json(new
     {
         accepted = true,
         projectKey = activeProjectKey,
         relativePath = relPath,
-        message = $"저장 및 핫리로드 완료 ({relPath})",
+        message = WithRemainingErrors($"저장 및 핫리로드 완료 ({relPath})", report),
         report
     }, EquipmentProject.JsonOptions);
 });
@@ -793,10 +922,13 @@ app.MapPost("/api/snapshots/restore", (HttpRequest req, SnapshotRestoreDto dto) 
     }
 
     var restored = loaded.Value.Project;
-    restored.SaveToFile(currentProjectPath);
+    if (RejectIfUnusable(restored, "이 스냅샷으로 설비를 만들 수 없습니다", out var report) is { } unusable) return unusable;
+    if (TrySaveProject(restored, currentProjectPath) is { } saveFailed) return saveFailed;
     controller.ReloadProject(restored);
+    bootNotice = null;
+    RefreshStartBlockers(report.Issues);
     controller.AuditStore.Append("SnapshotRestored", loaded.Value.Meta.SnapshotId, $"Restored snapshot '{loaded.Value.Meta.Label}'.");
-    return Results.Json(new { accepted = true, message = $"스냅샷 '{loaded.Value.Meta.Label}' 복원 완료!", project = restored }, EquipmentProject.JsonOptions);
+    return Results.Json(new { accepted = true, message = WithRemainingErrors($"스냅샷 '{loaded.Value.Meta.Label}' 복원 완료", report), project = restored }, EquipmentProject.JsonOptions);
 });
 
 app.MapGet("/api/drivers/opcua/nodes", () => Results.Json(controller.Drivers.GetOpcUaNodes(), EquipmentProject.JsonOptions));
@@ -935,6 +1067,7 @@ app.MapGet("/api/analytics/dashboard", (string? param, int? window) =>
 app.MapPost("/api/analytics/fdc-simulate", (HttpRequest req, FdcSimulateDto dto) =>
 {
     if (CheckRoleGuard(req, UserRole.Engineer, "FdcSimulate") is { } denied) return denied;
+    if (RejectInRealMode("예지보전 시뮬레이션") is { } real) return real;
     var eqId = controller.Context.Project.Equipment.Id;
     var rcpId = controller.Context.Recipes.ActiveRecipe.Id;
 
@@ -995,7 +1128,7 @@ app.MapGet("/api/analytics/spc/export.csv", () =>
 {
     var eqId = controller.Context.Project.Equipment.Id;
     var csv = controller.Analytics.Historian.ExportSpcSamplesCsv(eqId, 500);
-    return Results.File(Encoding.UTF8.GetBytes(csv), "text/csv; charset=utf-8", $"spc_historian_{eqId}.csv");
+    return CsvFile(csv, $"spc_historian_{eqId}.csv");
 });
 
 app.MapGet("/api/trace/oscilloscope", (int? samples) =>
@@ -1018,7 +1151,7 @@ app.MapPost("/api/trace/freeze", (TraceFreezeDto dto) =>
 app.MapGet("/api/trace/export.csv", () =>
 {
     var csv = controller.TraceBuffer.ExportCsv();
-    return Results.File(Encoding.UTF8.GetBytes(csv), "text/csv; charset=utf-8", "motion_oscilloscope_100hz.csv");
+    return CsvFile(csv, "motion_oscilloscope_100hz.csv");
 });
 
 app.MapPost("/api/scenarios/run", (HttpRequest req) =>
@@ -1338,12 +1471,13 @@ app.MapGet("/api/traceability/genealogy/export.csv", () =>
 {
     var eqId = controller.Context.Project.Equipment.Id;
     var csv = controller.Analytics.Historian.ExportUnitGenealogyCsv(eqId, 500);
-    return Results.File(Encoding.UTF8.GetBytes(csv), "text/csv; charset=utf-8", $"unit_genealogy_edhr_{eqId}.csv");
+    return CsvFile(csv, $"unit_genealogy_edhr_{eqId}.csv");
 });
 
 app.MapPost("/api/traceability/r2r/config", (HttpRequest req, R2RConfigDto dto) =>
 {
     if (CheckRoleGuard(req, UserRole.Engineer, "R2rConfig") is { } denied) return denied;
+    if ((dto.InjectThermalDrift == true || dto.SimulateDriftCycles is > 0) && RejectInRealMode("열변위 시뮬레이션") is { } real) return real;
     var r2r = controller.R2RController;
     if (dto.Enabled.HasValue) r2r.Enabled = dto.Enabled.Value;
     if (dto.InjectThermalDrift.HasValue) r2r.InjectThermalDrift = dto.InjectThermalDrift.Value;
@@ -1430,29 +1564,8 @@ app.MapPost("/api/command/packml", (HttpRequest req, PackMlCommandDto dto) =>
 app.MapPost("/api/command/manual", (HttpRequest req, ManualCommandDto dto) =>
 {
     if (CheckRoleGuard(req, UserRole.Engineer, "ManualDeviceJog") is { } denied) return denied;
-    if (CheckManualAllowed("ManualDeviceJog") is { } busy) return busy;
-    var ctx = controller.Context;
-    var res = dto.Kind switch
-    {
-        "AxisMoveNamed" => ctx.Axes.TryGetValue(dto.Target, out var ax)
-            ? ax.MoveNamed(dto.Argument)
-            : FactoryBuilder.Core.Devices.CommandResult.Rejected($"Axis '{dto.Target}' not found."),
-        "AxisMoveAbs" => ctx.Axes.TryGetValue(dto.Target, out var axAbs) && double.TryParse(dto.Argument, out var pos)
-            ? axAbs.MoveAbsolute(pos, axAbs.Spec.MaxVelocity * 0.5)
-            : FactoryBuilder.Core.Devices.CommandResult.Rejected("Invalid axis or target position."),
-        "Cylinder" => ctx.Cylinders.TryGetValue(dto.Target, out var cyl)
-            ? (dto.Argument.Equals("Fwd", StringComparison.OrdinalIgnoreCase) ? cyl.ActuateFwd() : cyl.ActuateBwd())
-            : FactoryBuilder.Core.Devices.CommandResult.Rejected($"Cylinder '{dto.Target}' not found."),
-        "Vacuum" => ctx.Vacuums.TryGetValue(dto.Target, out var vac)
-            ? (dto.Argument.Equals("Suction", StringComparison.OrdinalIgnoreCase) ? vac.SuctionOn() : vac.ReleaseWithBlow())
-            : FactoryBuilder.Core.Devices.CommandResult.Rejected($"Vacuum '{dto.Target}' not found."),
-        "AnalogOut" => double.TryParse(dto.Argument, System.Globalization.NumberStyles.Float, System.Globalization.CultureInfo.InvariantCulture, out var aoVal)
-            ? (ctx.WriteAnalogOutput(dto.Target, aoVal)
-                ? FactoryBuilder.Core.Devices.CommandResult.Ok($"AO {dto.Target} = {aoVal:F2}")
-                : FactoryBuilder.Core.Devices.CommandResult.Rejected($"아날로그 출력 '{dto.Target}' 쓰기 거부 (미정의 또는 비상정지 상태)."))
-            : FactoryBuilder.Core.Devices.CommandResult.Rejected("올바른 아날로그 출력 숫자를 입력하세요."),
-        _ => FactoryBuilder.Core.Devices.CommandResult.Rejected($"Unsupported manual command kind: {dto.Kind}")
-    };
+    if (dto.Kind != "AxisStop" && CheckManualAllowed("ManualDeviceJog") is { } busy) return busy;
+    var res = controller.ExecuteManualCommand(dto.Kind, dto.Target, dto.Argument);
     var summary = $"{dto.Kind} {dto.Target}({dto.Argument}) -> {(res.Accepted ? "OK" : res.Message)}";
     controller.AuditStore.Append("ManualCommand", $"{dto.Kind}:{dto.Target}", summary, ResolveActor(req));
     controller.LogEvent("Manual", summary);
@@ -1473,19 +1586,70 @@ app.MapPost("/api/command/signal", (HttpRequest req, SignalToggleDto dto) =>
 
 app.MapPost("/api/command/recipe", (HttpRequest req, RecipeSelectDto dto) =>
 {
-    if (!controller.CanSwitchRecipe(out var busyReason))
+    if (!controller.TrySelectRecipe(dto.RecipeId ?? "", out var message))
     {
-        controller.AuditStore.Append("RecipeSwitchBlocked", dto.RecipeId, busyReason, ResolveActor(req));
-        return Results.Json(new { accepted = false, message = busyReason }, EquipmentProject.JsonOptions, statusCode: 409);
+        controller.AuditStore.Append("RecipeSwitchBlocked", dto.RecipeId ?? "", message, ResolveActor(req));
+        return Results.Json(new { accepted = false, message }, EquipmentProject.JsonOptions, statusCode: 409);
     }
-    var ok = controller.Context.Recipes.SelectRecipe(dto.RecipeId);
-    if (ok)
-    {
-        controller.AuditStore.Append("RecipeSelected", dto.RecipeId, $"Switched active process recipe to '{dto.RecipeId}'.", ResolveActor(req));
-        controller.LogEvent("Recipe", $"Switched active recipe to '{dto.RecipeId}'.");
-    }
-    return Results.Json(new { accepted = ok, message = ok ? $"Active recipe: {dto.RecipeId}" : "Recipe not found." });
+    controller.AuditStore.Append("RecipeSelected", dto.RecipeId!, $"Switched active process recipe to '{dto.RecipeId}'.", ResolveActor(req));
+    controller.LogEvent("Recipe", $"Switched active recipe to '{dto.RecipeId}'.");
+    return Results.Json(new { accepted = true, message }, EquipmentProject.JsonOptions);
 });
+
+// 완료 후 정지: 지금 만드는 제품이 끝나면 일시정지한다. 운전자가 쓰는 기능이라 권한을 요구하지 않는다(정지·일시정지와 같다).
+app.MapPost("/api/command/cycle-stop", (HttpRequest req, ToggleDto dto) =>
+{
+    var res = controller.RequestCycleStop(dto.Enabled);
+    controller.AuditStore.Append("CycleStop", dto.Enabled ? "On" : "Off", res.Message, ResolveActor(req));
+    return Results.Json(res, EquipmentProject.JsonOptions);
+});
+
+// 알람으로 멈춘 스텝 건너뛰기: 알람 설정에서 '무시(Ignore)'를 허용한 알람만 된다
+app.MapPost("/api/command/skip-step", (HttpRequest req, SkipStepDto dto) =>
+{
+    var res = controller.SkipFaultedStep(dto.UnitId ?? "", string.IsNullOrWhiteSpace(dto.ToStateId) ? null : dto.ToStateId);
+    controller.AuditStore.Append("SkipStep", dto.UnitId ?? "", res.Message, ResolveActor(req));
+    return Results.Json(res, EquipmentProject.JsonOptions);
+});
+
+app.MapPost("/api/command/buzzer-off", (HttpRequest req) =>
+{
+    controller.SilenceBuzzer();
+    controller.AuditStore.Append("BuzzerOff", "SignalTower", "부저를 껐습니다.", ResolveActor(req));
+    return Results.Json(new { accepted = true, message = "부저를 껐습니다. 알람은 그대로 남아 있습니다." }, EquipmentProject.JsonOptions);
+});
+
+// 이력 조회: from/to는 시간대가 붙은 ISO 8601 시각
+app.MapGet("/api/alarms/history", (DateTimeOffset? from, DateTimeOffset? to, int? code, string? severity, string? text, int? limit) =>
+{
+    var entries = controller.AlarmHistory.Query(from?.UtcDateTime, to?.UtcDateTime, code, severity, text, limit ?? 200);
+    return Results.Json(new
+    {
+        writeError = controller.AlarmHistory.LastWriteError,
+        entries = entries.Select(e => new
+        {
+            e.Id, e.EquipmentId, e.Code, e.Name, e.Severity, e.Message, e.SourceContext, e.PackMlState, e.RecipeId,
+            e.OccurredAtUtc, e.ClearedAtUtc, e.ClearedBy, e.DurationMs
+        })
+    }, EquipmentProject.JsonOptions);
+});
+
+app.MapGet("/api/alarms/statistics", (DateTimeOffset? from, DateTimeOffset? to) =>
+    Results.Json(controller.AlarmHistory.GetStatistics(from?.UtcDateTime, to?.UtcDateTime), EquipmentProject.JsonOptions));
+
+app.MapGet("/api/alarms/history/export.csv", (DateTimeOffset? from, DateTimeOffset? to) =>
+    CsvFile(controller.AlarmHistory.ExportCsv(from?.UtcDateTime, to?.UtcDateTime), $"alarm_history_{controller.Context.Project.Equipment.Id}.csv"));
+
+app.MapGet("/api/production/runs", (DateTimeOffset? from, DateTimeOffset? to, int? limit) => Results.Json(new
+{
+    writeError = controller.Production.LastWriteError,
+    current = DescribeRun(controller.Production.CurrentRun),
+    runs = controller.Production.QueryRuns(from?.UtcDateTime, to?.UtcDateTime, limit ?? 100).Select(DescribeRun),
+    hours = controller.Production.QueryHours(from?.UtcDateTime, to?.UtcDateTime)
+}, EquipmentProject.JsonOptions));
+
+app.MapGet("/api/production/runs/export.csv", (DateTimeOffset? from, DateTimeOffset? to) =>
+    CsvFile(controller.Production.ExportRunsCsv(from?.UtcDateTime, to?.UtcDateTime), $"production_{controller.Context.Project.Equipment.Id}.csv"));
 
 app.MapPost("/api/debug/mode", (HttpRequest req, DebugModeDto dto) =>
 {
@@ -1511,7 +1675,7 @@ app.MapPost("/api/debug/breakpoint", (HttpRequest req, BreakpointDto dto) =>
 app.MapGet("/api/audit/export.csv", () =>
 {
     var csv = controller.AuditStore.ExportCsv();
-    return Results.File(Encoding.UTF8.GetBytes(csv), "text/csv; charset=utf-8", "equipment_audit_history.csv");
+    return CsvFile(csv, "equipment_audit_history.csv");
 });
 
 app.MapPost("/api/sim/fault", (HttpRequest req, FaultToggleDto dto) =>
@@ -1544,11 +1708,20 @@ app.Map("/ws/telemetry", async context =>
     }
 
     using var ws = await context.WebSockets.AcceptWebSocketAsync();
+    // 종료할 때 열린 화면이 연결을 붙잡고 있으면 프로그램이 30초 동안 꺼지지 않는다
+    using var stop = CancellationTokenSource.CreateLinkedTokenSource(context.RequestAborted, app.Lifetime.ApplicationStopping);
     using var timer = new PeriodicTimer(TimeSpan.FromMilliseconds(50));
-    while (ws.State == WebSocketState.Open && await timer.WaitForNextTickAsync(context.RequestAborted))
+    try
     {
-        var bytes = GetSharedWebSocketTelemetryBytes();
-        await ws.SendAsync(bytes, WebSocketMessageType.Text, endOfMessage: true, context.RequestAborted);
+        while (ws.State == WebSocketState.Open && await timer.WaitForNextTickAsync(stop.Token))
+        {
+            var bytes = GetSharedWebSocketTelemetryBytes();
+            await ws.SendAsync(bytes, WebSocketMessageType.Text, endOfMessage: true, stop.Token);
+        }
+    }
+    catch (Exception ex) when (ex is OperationCanceledException or WebSocketException)
+    {
+        // 화면을 닫았거나 프로그램을 끄는 중
     }
 });
 
@@ -1593,6 +1766,7 @@ app.MapPost("/api/rt-motion/scurve", (HttpRequest req, SCurveComputeDto dto) =>
 app.MapPost("/api/rt-motion/watchdog", (HttpRequest req, RtWatchdogConfigDto dto) =>
 {
     if (CheckRoleGuard(req, UserRole.Engineer, "RtWatchdog") is { } denied) return denied;
+    if (dto.InjectJitterSpike == true && RejectInRealMode("스캔 지터 주입") is { } real) return real;
     if (dto.GuardbandLimitUs.HasValue)
     {
         controller.RtMonitor.GuardbandLimitUs = Math.Clamp(dto.GuardbandLimitUs.Value, 200.0, 20000.0);
@@ -1624,7 +1798,10 @@ app.MapPost("/api/rt-motion/watchdog", (HttpRequest req, RtWatchdogConfigDto dto
     }, EquipmentProject.JsonOptions);
 });
 
+// 종료 신호를 받자마자 실장비 출력을 정리한다. 웹 연결이 다 닫힐 때까지 기다리는 동안 설비가 계속 움직이면 안 된다.
+app.Lifetime.ApplicationStopping.Register(controller.PrepareForShutdown);
 app.Run(bindCfg.KestrelListenUrl);
+controller.PrepareForShutdown();
 
 await loopCts.CancelAsync();
 try
@@ -1655,6 +1832,8 @@ public sealed record PackMlCommandDto(string Command);
 public sealed record ManualCommandDto(string Kind, string Target, string Argument);
 public sealed record SignalToggleDto(string SignalId, bool Value);
 public sealed record RecipeSelectDto(string RecipeId);
+public sealed record ToggleDto(bool Enabled);
+public sealed record SkipStepDto(string? UnitId, string? ToStateId = null);
 public sealed record DebugModeDto(bool SingleStep);
 public sealed record DebugStepDto(string? UnitId);
 public sealed record BreakpointDto(string UnitId, string StateId);
