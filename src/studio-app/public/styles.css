@@ -83,6 +83,7 @@ body {
 }
 .btn:hover { filter: brightness(1.18); border-color: var(--accent-blue); }
 .btn-sm { padding: 4px 8px; font-size: 11px; }
+.btn:disabled { opacity: 0.45; cursor: not-allowed; }
 .btn-start { background: #15803d; border-color: #22c55e; color: #fff; }
 .btn-reset { background: #0369a1; border-color: #38bdf8; color: #fff; }
 .btn-hold { background: #b45309; border-color: #f59e0b; color: #fff; }
@@ -1632,3 +1633,139 @@ body.real-mode-active .tab-btn[data-tab="tab-trace-apc"]::after {
   color: #fbbf24;
   font-weight: 700;
 }
+
+/* ===== 연결 끊김: 옛 값을 지금 값으로 착각하지 않게 흐리게 ===== */
+body.fb-offline .workspace .twin-panel, body.fb-offline .axis-bars, body.fb-offline .device-mini-grid, body.fb-offline .io-matrix-grid,
+body.fb-offline #hmiUnitsGrid, body.fb-offline .kpi-grid { opacity: 0.4; filter: grayscale(1); }
+
+.issue-badge {
+  background: rgba(239, 68, 68, 0.16); color: #fca5a5; border: 1px solid #ef4444; border-radius: 5px;
+  padding: 3px 9px; font-size: 11px; font-weight: 700; cursor: pointer;
+}
+.issue-badge:hover { background: rgba(239, 68, 68, 0.3); }
+/* 알림은 화면 위에 띄운다. 끼워 넣으면 아래 버튼이 밀려 엉뚱한 버튼을 누르게 된다 */
+#manualFeedbackToast, #hmiToast {
+  position: fixed; left: 20px; bottom: 20px; z-index: 10000; max-width: min(620px, 60vw); margin: 0; padding: 12px 16px;
+  font-size: 13.5px; line-height: 1.5; cursor: pointer; box-shadow: 0 8px 30px rgba(0, 0, 0, 0.6);
+}
+#hmiToast { font-size: 16px; }
+#manualFeedbackToast.ok, #hmiToast.ok { background: #0f2a1c; }
+#manualFeedbackToast.err, #hmiToast.err { background: #3b1016; }
+#manualFeedbackToast.warn { background: #33240b; }
+
+/* ===== 알람 목록 ===== */
+.alarm-list { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 4px; max-height: 132px; overflow-y: auto; }
+.alarm-item { display: flex; align-items: flex-start; gap: 8px; font-weight: 500; }
+.alarm-body { flex: 1; min-width: 0; }
+.alarm-body small { display: block; color: #fecaca; opacity: 0.85; font-size: 11px; }
+.alarm-sev {
+  flex-shrink: 0; display: inline-block; padding: 1px 7px; border-radius: 4px; font-size: 11px; font-weight: 700; white-space: nowrap;
+  background: #7c2d12; color: #fed7aa;
+}
+.sev-CriticalAbort .alarm-sev, .alarm-sev.sev-CriticalAbort { background: #b91c1c; color: #fff; }
+.sev-Warning .alarm-sev, .alarm-sev.sev-Warning { background: #713f12; color: #fde68a; }
+
+/* ===== 축 조그 ===== */
+.axis-jog { display: flex; align-items: center; gap: 5px; margin-bottom: 7px; }
+.axis-jog .inline-input { width: 74px; text-align: right; }
+#tab-hal .pos-edit-row { grid-template-columns: 120px 82px 82px minmax(60px, 1fr) auto; }
+#interlockTable .cond-readable { margin-top: 3px; }
+#interlockTable td:nth-child(5) { min-width: 260px; }
+
+/* ===== 설비 구성 편집기 ===== */
+.eq-root { display: flex; flex-direction: column; gap: 10px; height: 100%; }
+.eq-nav, .hist-seg { display: flex; flex-wrap: wrap; gap: 2px; background: #0d131f; border: 1px solid var(--border); border-radius: 7px; padding: 3px; align-self: flex-start; }
+.eq-nav button, .hist-seg button {
+  background: transparent; color: var(--text-muted); border: 0; border-radius: 5px; padding: 6px 12px; font-size: 12px; font-weight: 600; cursor: pointer; white-space: nowrap;
+}
+.eq-nav button:hover, .hist-seg button:hover { color: var(--text-main); }
+.eq-nav button.active, .hist-seg button.active { background: var(--bg-elevated); color: var(--accent-blue); }
+.eq-nav button:focus-visible, .hist-seg button:focus-visible, .eq-use:focus-visible, .issue-badge:focus-visible { outline: 2px solid var(--accent-blue); outline-offset: 1px; }
+.eq-count { color: var(--text-muted); font-size: 11px; font-weight: 500; }
+.eq-body { flex: 1; min-height: 0; }
+.eq-tools { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+.eq-tools > .subtext { flex: 1 1 320px; margin: 0; font-size: 12px; }
+.eq-filter { display: flex; gap: 4px; align-items: center; }
+.eq-filter .inline-input { width: 150px; }
+.eq-table-wrap { flex: 1; min-height: 0; overflow: auto; border: 1px solid var(--border); border-radius: 6px; }
+.eq-table { min-width: 100%; }
+.eq-table thead th { position: sticky; top: 0; z-index: 1; white-space: nowrap; font-size: 11.5px; }
+.eq-table td { padding: 5px 6px; vertical-align: top; }
+.eq-table .eq-id { min-width: 150px; font-weight: 700; color: #7dd3fc; }
+.eq-table .eq-num { width: 88px; text-align: right; }
+.eq-table .eq-short { width: 62px; }
+.eq-table .eq-id[type="number"] { min-width: 84px; width: 84px; }
+.eq-table [data-eq-field="name"] { min-width: 180px; }
+.eq-table .eq-wide { min-width: 190px; width: 26%; }
+.eq-table select.inline-input { width: auto; min-width: 110px; max-width: 220px; }
+.eq-center { text-align: center !important; }
+.eq-na { color: #475569; text-align: center !important; }
+.eq-tip { color: var(--accent-blue); font-weight: 700; }
+.eq-actions { display: flex; gap: 4px; align-items: center; white-space: nowrap; }
+.eq-binds { display: grid; grid-template-columns: repeat(2, auto); gap: 4px 10px; }
+.eq-binds label { display: flex; align-items: center; gap: 5px; font-size: 11px; color: var(--text-muted); white-space: nowrap; }
+.eq-binds label span { width: 58px; }
+.eq-recovery { display: flex; gap: 8px; font-size: 11.5px; white-space: nowrap; }
+.eq-recovery label { display: flex; gap: 3px; align-items: center; }
+.eq-table tr.eq-err td:first-child { box-shadow: inset 3px 0 0 #ef4444; }
+.eq-table tr.eq-warn td:first-child { box-shadow: inset 3px 0 0 #f59e0b; }
+.eq-usage td { background: #0d131f; padding: 10px 12px !important; line-height: 1.6; }
+.eq-uses { display: flex; flex-wrap: wrap; gap: 5px; margin: 6px 0; }
+.eq-use { background: var(--bg-elevated); color: #bae6fd; border: 1px solid var(--border); border-radius: 4px; padding: 3px 8px; font-size: 11.5px; cursor: pointer; }
+.eq-use:hover { border-color: var(--accent-blue); }
+.eq-usage-actions { display: flex; gap: 6px; }
+.eq-empty, .hist-empty { padding: 28px !important; text-align: center !important; color: var(--text-muted); }
+.eq-missing { border-color: #f59e0b !important; }
+.eq-recipes thead th { vertical-align: top; min-width: 170px; }
+.eq-recipes thead th .inline-input { display: block; width: 100%; box-sizing: border-box; margin-bottom: 4px; }
+.eq-recipes .eq-num { width: 100%; }
+.eq-issues { background: #0d131f; border: 1px solid var(--border); border-radius: 6px; padding: 8px 12px; font-size: 12.5px; }
+.eq-issues summary { cursor: pointer; }
+.eq-issues ul { list-style: none; margin: 8px 0 0; padding: 0; max-height: 168px; overflow-y: auto; }
+.eq-issues li { display: flex; gap: 10px; align-items: baseline; padding: 3px 0 3px 10px; border-left: 3px solid #f59e0b; margin-bottom: 3px; }
+.eq-issues li.err { border-left-color: #ef4444; }
+.eq-issues li button { flex: 1; background: none; border: 0; color: var(--text-main); text-align: left; font-size: 12.5px; cursor: pointer; padding: 0; }
+.eq-issues li button:hover { text-decoration: underline; }
+.eq-issues li span { color: var(--text-muted); font-size: 11px; white-space: nowrap; }
+.eq-form { max-width: 980px; display: flex; flex-direction: column; gap: 9px; overflow-y: auto; }
+.eq-form h3 { font-size: 13px; margin: 12px 0 0; }
+.eq-form-row { display: grid; grid-template-columns: 190px 300px 1fr; gap: 12px; align-items: center; font-size: 12.5px; }
+.eq-form-row .subtext { margin: 0; font-size: 12px; line-height: 1.5; }
+
+/* ===== 이력 ===== */
+.hist-root { display: flex; flex-direction: column; gap: 10px; height: 100%; min-height: 0; }
+.hist-bar { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; font-size: 12px; }
+.hist-bar .inline-input { width: auto; padding: 6px 8px; }
+.hist-bar a.btn { text-decoration: none; display: inline-flex; align-items: center; }
+.hist-gap { flex: 1; }
+.hist-body { flex: 1; min-height: 0; display: flex; flex-direction: column; gap: 10px; overflow: auto; }
+.hist-note { font-size: 12px; color: var(--text-muted); }
+.hist-table { overflow: auto; border: 1px solid var(--border); border-radius: 6px; flex-shrink: 0; }
+.hist-body > .hist-table:last-child { flex: 0 1 auto; min-height: 160px; }
+.hist-table .data-table { font-size: 12.5px; }
+.hist-table th { position: sticky; top: 0; white-space: nowrap; }
+.hist-table td small { display: block; color: var(--text-muted); font-size: 11.5px; }
+.hist-table td.mono { white-space: nowrap; font-variant-numeric: tabular-nums; }
+.hist-tiles { display: flex; flex-wrap: wrap; gap: 10px; }
+.hist-tile { background: #0d131f; border: 1px solid var(--border); border-radius: 6px; padding: 9px 16px; min-width: 130px; }
+.hist-tile span { display: block; font-size: 11.5px; color: var(--text-muted); }
+.hist-tile strong { font-size: 20px; }
+.hist-barcol { min-width: 200px; width: 30%; }
+.hist-hbar { display: flex; align-items: center; gap: 7px; }
+.hist-hbar i { height: 12px; min-width: 3px; background: #3987e5; border-radius: 0 4px 4px 0; }
+.hist-chart { position: relative; margin: 0; background: #0d131f; border: 1px solid var(--border); border-radius: 6px; padding: 10px 14px 28px 54px; flex-shrink: 0; }
+.hist-chart figcaption { margin: 0 0 12px -40px; font-size: 12.5px; font-weight: 700; display: flex; gap: 16px; }
+.hist-legend { font-weight: 500; color: var(--text-muted); display: flex; gap: 5px; align-items: center; }
+.hist-legend i { width: 10px; height: 10px; border-radius: 2px; display: inline-block; margin-left: 6px; }
+.hist-chart i.ok { background: #3987e5; }
+.hist-chart i.ng { background: #d95926; }
+.hist-plot { position: relative; }
+.hist-grid { position: absolute; left: 0; right: 0; height: 0; border-top: 1px solid #1f2a40; }
+.hist-grid span { position: absolute; right: calc(100% + 8px); top: -8px; font-size: 11px; color: var(--text-muted); font-variant-numeric: tabular-nums; }
+.hist-cols { position: absolute; inset: 0; display: flex; }
+.hist-col { flex: 1; position: relative; display: flex; flex-direction: column; justify-content: flex-end; align-items: center; gap: 2px; min-width: 0; }
+.hist-col:hover, .hist-col:focus-visible { background: rgba(148, 163, 184, 0.1); outline: none; }
+.hist-col i { width: min(24px, 70%); flex-shrink: 0; }
+.hist-col i.ng, .hist-col i.cap { border-radius: 4px 4px 0 0; }
+.hist-col > span { position: absolute; top: calc(100% + 6px); font-size: 11px; color: var(--text-muted); white-space: nowrap; }
+.hist-tip { position: absolute; top: 6px; background: #1a2234; border: 1px solid #3b4a69; border-radius: 6px; padding: 7px 11px; font-size: 12px; line-height: 1.55; pointer-events: none; min-width: 110px; }

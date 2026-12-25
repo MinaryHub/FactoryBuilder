@@ -46,7 +46,7 @@
   const commandLabel = cmd => COMMANDS[cmd] || cmd;
 
   // 지금 할 일 한 줄. 비상정지 래치·알람이 있으면 그것을 먼저 안내한다.
-  function hint(state, { estopLatched = false, alarm = null } = {}) {
+  function hint(state, { estopLatched = false, alarm = null, startBlockers = [], cycleStop = false } = {}) {
     if (!state) return '설비와 연결하는 중입니다…';
     if (estopLatched && state !== 'Aborted') {
       return '비상정지 스위치나 안전문이 걸려 있습니다. 원인을 해제한 뒤 진행하세요.';
@@ -54,6 +54,11 @@
     if (alarm && state === 'Held') {
       return `알람 ${alarm.code}: ${alarm.causeHint || alarm.message || '원인을 확인하세요'} → 조치 후 [운전 재개]`;
     }
+    // 고칠 것이 남아 있으면 [자동 시작]을 눌러도 거부된다. 누르기 전에 알려 준다.
+    if (startBlockers?.length && ['Stopped', 'Idle', 'Complete'].includes(state)) {
+      return `아직 자동 운전을 시작할 수 없습니다: ${startBlockers[0]}${startBlockers.length > 1 ? ` (외 ${startBlockers.length - 1}건)` : ''}`;
+    }
+    if (cycleStop && state === 'Execute') return '지금 만드는 제품이 끝나면 일시정지합니다.';
     return STATES[state]?.hint || '';
   }
 

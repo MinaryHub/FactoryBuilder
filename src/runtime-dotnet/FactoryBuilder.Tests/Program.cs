@@ -1705,9 +1705,11 @@ var batteryProject = EquipmentProject.LoadFromFile(batteryPath);
 
     var cyl = ctrl.Context.Cylinders.Values.First();
     var fwdDo = real.IoPoints.First(p => p.Id == cyl.Spec.Bindings["fwdDo"]);
+    // 바쁜 PC에서는 첫 응답이 첫 스캔보다 늦어 (유예 0이므로) #8100 비상정지로 시작할 수 있다 → 입력 정상 후 [알람 해제]
+    if (ctrl.PackMl.CurrentState == PackMlState.Aborted) ctrl.SendPackMlCommand(PackMlCommand.Clear);
     var act = cyl.ActuateFwd();
     var outputReached = WaitUntil(() => { ctrl.StepCycle(10.0); return server.Coils[fwdDo.Channel]; }, 3000);
-    Assert(act.Accepted && outputReached, $"Output must reach the Modbus server coil {fwdDo.Channel}.");
+    Assert(act.Accepted && outputReached, $"Output must reach the Modbus server coil {fwdDo.Channel}. (accepted={act.Accepted} {act.Message}, state={ctrl.PackMl.CurrentState}, latched={bus.IsEStopLatched}, alarms={string.Join(" / ", ctrl.Context.Alarms.ActiveAlarms.Select(x => $"{x.Code} {x.Message}"))})");
 
     if (ctrl.PackMl.CurrentState == PackMlState.Aborted) ctrl.SendPackMlCommand(PackMlCommand.Clear);
     var reset = ctrl.SendPackMlCommand(PackMlCommand.Reset);

@@ -1,3 +1,4 @@
+using System.Text.Json;
 using System.Diagnostics;
 using FactoryBuilder.Codegen;
 using FactoryBuilder.Core.Analytics;
@@ -50,6 +51,7 @@ public static partial class CompletenessTests
         Run("PLC 생존 신호가 멈추면 비상정지, PC 생존 신호는 비상정지 중에도 뛴다", PlcHeartbeat);
         Run("프로그램 종료 때 실장비 출력을 끄고, Hold 설정이면 유지한다", ShutdownOutputs);
         Run("실장비에서는 재지 않은 값을 지어내지 않는다", RealModeDoesNotFabricate);
+        Run("프로젝트 스키마와 Studio 목록이 모델·검증기와 맞는다", SchemaMatchesModel);
         if (_failed > 0) throw new InvalidOperationException($"새 테스트 {_failed}개 실패");
         return _passed;
     }
@@ -308,6 +310,39 @@ public static partial class CompletenessTests
         using var restarted = new EquipmentController(EquipmentProject.LoadFromFile(sample), new ManagedProcessImageBus(), dir);
         Check(restarted.Context.Recipes.ActiveRecipe.Id == second, "재시작해도 쓰던 레시피로 떠야 한다");
     });
+
+    /// <summary>모델에 항목이나 명령을 더하고 스키마·Studio를 빠뜨리면 여기서 걸린다.</summary>
+    private static void SchemaMatchesModel()
+    {
+        var root = AppContext.BaseDirectory;
+        while (root is not null && !File.Exists(Path.Combine(root, "schemas", "project-dsl", "equipment-project.schema.json"))) root = Path.GetDirectoryName(root);
+        Check(root is not null, "저장소에서 스키마를 찾지 못했다");
+        using var doc = JsonDocument.Parse(File.ReadAllText(Path.Combine(root!, "schemas", "project-dsl", "equipment-project.schema.json")));
+
+        void Compare(JsonElement node, Type type, string at)
+        {
+            if (node.TryGetProperty("items", out var items)) { Compare(items, type.GetGenericArguments()[0], at + "[]"); return; }
+            if (!node.TryGetProperty("properties", out var schemaProps)) return;
+            var model = type.GetProperties(System.Reflection.BindingFlags.Public | System.Reflection.BindingFlags.Instance)
+                .Where(p => p.GetCustomAttributes(typeof(System.Text.Json.Serialization.JsonIgnoreAttribute), false).Length == 0)
+                .ToDictionary(p => JsonNamingPolicy.CamelCase.ConvertName(p.Name), p => p.PropertyType);
+            var schema = schemaProps.EnumerateObject().ToDictionary(p => p.Name, p => p.Value);
+            Check(model.Keys.ToHashSet().SetEquals(schema.Keys), $"{at}: 모델에만 [{string.Join(",", model.Keys.Except(schema.Keys))}], 스키마에만 [{string.Join(",", schema.Keys.Except(model.Keys))}]");
+            foreach (var (name, child) in schema) Compare(child, model[name], $"{at}.{name}");
+        }
+        Compare(doc.RootElement, typeof(EquipmentProject), "project");
+
+        HashSet<string> Enum(params string[] path) =>
+            path.Aggregate(doc.RootElement, (e, k) => e.GetProperty(k)).GetProperty("enum").EnumerateArray().Select(x => x.GetString()!).ToHashSet();
+        var commands = Enum("properties", "units", "items", "properties", "states", "items", "properties", "action", "properties", "command");
+        var operations = Enum("properties", "interlocks", "items", "properties", "blockedOperation");
+        Check(commands.SetEquals(ProjectValidatorAndCodegen.KnownCommands), "스텝 명령 목록이 검증기와 다르다");
+        Check(operations.SetEquals(InterlockEngine.KnownOperations), "인터락 동작 목록이 엔진과 다르다");
+
+        var studio = File.ReadAllText(Path.Combine(root!, "src", "studio-app", "public", "app.js"));
+        var absent = commands.Concat(operations).Where(x => !studio.Contains($"'{x}'")).ToList();
+        Check(absent.Count == 0, $"Studio에서 고를 수 없는 항목: {string.Join(", ", absent)}");
+    }
 
     private static void ScanFaultStopsMachineButKeepsScanning()
     {

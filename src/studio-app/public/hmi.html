@@ -4,7 +4,7 @@
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <title>FactoryBuilder Touch HMI v1.9 — Shop-Floor Operator Panel (OEE · Wafer Map · GEM)</title>
-  <link rel="stylesheet" href="/styles.css?v=7" />
+  <link rel="stylesheet" href="/styles.css?v=12" />
   <style>
     .hmi-topbar {
       display: flex; align-items: center; justify-content: space-between;
@@ -22,8 +22,13 @@
 
     .hmi-grid {
       display: grid; grid-template-columns: 1.35fr 1fr; gap: 14px;
-      padding: 14px 20px; height: calc(100vh - 68px); overflow: auto;
+      padding: 14px 20px; flex: 1; min-height: 0; overflow: auto;
     }
+    .hmi-body { display: flex; flex-direction: column; height: 100vh; }
+    /* 알람은 감시 쪽 열에 띄운다. 조작 버튼 위에 끼워 넣으면 누르는 순간 버튼이 밀릴 수 있다 */
+    #hmiAlarmBanner { border-radius: 10px; border: 1px solid #ef4444; flex-wrap: wrap; position: sticky; top: 0; z-index: 5; }
+    .hmi-manual { flex: 1; min-height: 200px; display: flex; flex-direction: column; overflow: hidden; }
+    .hmi-col { min-height: 0; display: flex; flex-direction: column; gap: 12px; }
     .kpi-grid { display: grid; grid-template-columns: repeat(2, 1fr); gap: 10px; }
     .kpi-box {
       background: #0d1424; border: 1px solid #263450; border-radius: 10px; padding: 12px 14px;
@@ -52,6 +57,18 @@
       padding: 14px; border-radius: 8px; background: rgba(15, 23, 42, 0.85);
       border: 1px dashed #475569; text-align: center; color: #94a3b8; font-weight: 600;
     }
+    .touch-wide { grid-column: 1 / -1; min-height: 44px; font-size: 14px; background: #1e293b; border-color: #475569; }
+    .touch-wide[aria-pressed="true"] { background: #92400e; border-color: #f59e0b; }
+    .touch-btn:disabled { opacity: 0.4; cursor: not-allowed; }
+    .hmi-offline {
+      position: fixed; left: 0; right: 0; bottom: 0; z-index: 95;
+      padding: 14px 20px; background: #7f1d1d; border-top: 2px solid #f87171; color: #fff; font-size: 17px; font-weight: 800; text-align: center;
+    }
+    #hmiManualControlsBox .btn { min-height: 38px; min-width: 44px; }
+    #hmiManualControlsBox .dev-row { align-items: flex-start; }
+    .jog-steps button[aria-pressed="true"] { border-color: #38bdf8; color: #7dd3fc; }
+    .hist-overlay { position: fixed; inset: 0; z-index: 90; background: #0b0f17; padding: 14px 20px; display: flex; flex-direction: column; gap: 10px; }
+    .hist-overlay .btn, .hist-overlay .hist-seg button { min-height: 42px; font-size: 14px; }
     .pin-modal {
       position: fixed; inset: 0; background: rgba(4, 8, 16, 0.78);
       display: grid; place-items: center; z-index: 100;
@@ -64,7 +81,7 @@
     .pin-key { min-height: 46px; font-size: 18px; font-weight: 700; border-radius: 8px; }
   </style>
 </head>
-<body>
+<body class="hmi-body">
   <header class="hmi-topbar">
     <div style="display:flex;align-items:center;gap:14px;">
       <div class="tower-lamp" title="설비 3색 타워 경광등">
@@ -87,25 +104,30 @@
       <select id="hmiRecipeSelect" class="recipe-select" style="padding:8px 10px;font-size:13px;"></select>
       <span id="hmiRoleBadge" class="role-badge operator">🔒 OPERATOR (운전자)</span>
       <button class="btn btn-reset" id="hmiRoleBtn" style="padding:8px 12px;">권한 잠금해제 (PIN)</button>
+      <button class="btn" id="hmiHistoryBtn" style="padding:8px 12px;">📋 알람 이력 · 실적</button>
       <a class="btn" href="/" style="padding:8px 12px;text-decoration:none;">⚙️ 엔지니어링 Studio</a>
     </div>
   </header>
 
-  <div id="hmiAlarmBanner" class="alarm-banner hidden">
-    <div id="hmiAlarmText" style="font-size:14px;"></div>
-    <div style="display:flex;gap:8px;">
-      <button class="btn btn-unhold" data-packml="Unhold">운전 재개 (UNHOLD)</button>
-      <button class="btn btn-clear" data-packml="Clear">알람 해제 (CLEAR)</button>
-    </div>
+  <div id="hmiOffline" class="hmi-offline hidden" role="alert">
+    설비와 연결이 끊겼습니다. 화면의 값은 끊기기 직전 값입니다.<br>설비를 멈춰야 하면 설비의 비상정지(EMO) 버튼을 누르세요. 연결은 자동으로 다시 시도합니다.
   </div>
 
   <main class="hmi-grid">
-    <div style="display:flex;flex-direction:column;gap:12px;">
+    <div class="hmi-col">
+      <div id="hmiAlarmBanner" class="alarm-banner hidden" role="alert">
+        <div id="hmiAlarmText" style="font-size:14px;flex:1;"></div>
+        <div style="display:flex;gap:8px;flex-wrap:wrap;">
+          <button class="btn hidden" data-ops-buzzer>🔕 부저 끄기</button>
+          <button class="btn btn-unhold" data-packml="Unhold">운전 재개 (UNHOLD)</button>
+          <button class="btn btn-clear" data-packml="Clear">알람 해제 (CLEAR)</button>
+        </div>
+      </div>
       <div class="card">
         <div class="card-header">
           <div>
             <h2>실시간 서보축 &amp; 액추에이터 운전 모니터</h2>
-            <span class="subtext">현재 엔코더 위치, 구동 상태(MOVING / IN-POS), 공압 실린더 및 진공 흡착 실시간 피드백</span>
+            <span class="subtext">현재 엔코더 위치, 구동 상태, 공압 실린더 및 진공 흡착 실시간 피드백</span>
           </div>
         </div>
         <div class="axis-bars" id="hmiAxisReadout"></div>
@@ -126,7 +148,7 @@
       </div>
     </div>
 
-    <div style="display:flex;flex-direction:column;gap:12px;">
+    <div class="hmi-col">
       <div id="hmiToast" class="toast hidden"></div>
 
       <div class="kpi-grid">
@@ -162,6 +184,7 @@
           <button class="touch-btn btn-unhold" data-packml="Unhold">운전 재개<br><small>UNHOLD</small></button>
           <button class="touch-btn" style="background:#334155;border-color:#64748b;" data-packml="Stop">정지<br><small>STOP</small></button>
           <button class="touch-btn btn-clear" data-packml="Clear">알람 해제<br><small>CLEAR</small></button>
+          <button class="touch-btn touch-wide" data-ops-cycle-stop aria-pressed="false" disabled>완료 후 정지 <small>지금 만드는 제품까지 끝내고 일시정지 (다시 누르면 취소)</small></button>
           <button class="touch-btn touch-emo" data-packml="Abort">🚨 비상정지 <small>모든 출력 즉시 차단</small></button>
         </div>
         <div id="hmiE84SimBar" style="display:grid;grid-template-columns:1fr 1fr;gap:8px;margin-top:8px;">
@@ -170,7 +193,7 @@
         </div>
       </div>
 
-      <div class="card" style="flex:1;">
+      <div class="card hmi-manual">
         <div class="card-header">
           <div>
             <h2>수동 유지보수 조그 &amp; 액추에이터 조작 (Engineer 전용)</h2>
@@ -181,10 +204,18 @@
           🔒 현재 <strong>OPERATOR (운전자)</strong> 보호 모드입니다.<br/>
           수동 축 이동 및 실린더 강제 구동은 상단 <strong>[권한 잠금해제 (PIN)]</strong> 후 사용하십시오.
         </div>
-        <div id="hmiManualControlsBox" class="hidden" style="display:flex;flex-direction:column;gap:8px;overflow-y:auto;max-height:220px;"></div>
+        <div id="hmiManualControlsBox" class="hidden" style="display:flex;flex-direction:column;gap:8px;overflow-y:auto;flex:1;min-height:0;"></div>
       </div>
     </div>
   </main>
+
+  <div id="hmiHistory" class="hist-overlay hidden">
+    <div style="display:flex;justify-content:space-between;align-items:center;">
+      <strong style="font-size:17px;">알람 이력 · 생산 실적</strong>
+      <button class="btn" id="hmiHistoryClose">닫기</button>
+    </div>
+    <div id="hmiHistoryView" class="hist-root" style="flex:1;"></div>
+  </div>
 
   <!-- Touch PIN Pad Modal -->
   <div id="pinModal" class="pin-modal hidden">
@@ -212,9 +243,11 @@
     </div>
   </div>
 
-  <script src="/packml-guard.js?v=3"></script>
-  <script src="/glossary.js?v=4"></script>
-  <script src="/hmi.js?v=4"></script>
+  <script src="/packml-guard.js?v=4"></script>
+  <script src="/glossary.js?v=5"></script>
+  <script src="/live-ops.js?v=1"></script>
+  <script src="/history-view.js?v=1"></script>
+  <script src="/hmi.js?v=5"></script>
   <script src="/tooltip.js?v=4"></script>
 </body>
 </html>

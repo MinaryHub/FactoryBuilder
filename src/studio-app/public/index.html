@@ -4,7 +4,7 @@
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <title>FactoryBuilder Studio</title>
-  <link rel="stylesheet" href="/styles.css?v=11" />
+  <link rel="stylesheet" href="/styles.css?v=12" />
 </head>
 <body>
   <header class="topbar">
@@ -61,6 +61,7 @@
       <button class="btn btn-hold" data-packml="Hold">일시정지<small>HOLD</small></button>
       <button class="btn btn-unhold" data-packml="Unhold">운전 재개<small>UNHOLD</small></button>
       <button class="btn btn-stop" data-packml="Stop">정지<small>STOP</small></button>
+      <button class="btn" data-ops-cycle-stop aria-pressed="false" disabled title="지금 만드는 제품을 끝까지 만들고 일시정지합니다. 다시 누르면 취소합니다.">완료 후 정지<small>CYCLE STOP</small></button>
       <button class="btn btn-clear" data-packml="Clear">알람 해제<small>CLEAR</small></button>
     </div>
     <span class="run-bar-hal" data-level="expert" id="halChip" title="I/O 처리 엔진">I/O 엔진: <span id="halBackendBadge">연결 중…</span></span>
@@ -77,6 +78,7 @@
       <ol class="alarm-steps" id="alarmBannerSteps"></ol>
     </div>
     <div class="alarm-banner-actions">
+      <button class="btn btn-sm hidden" data-ops-buzzer>🔕 부저 끄기</button>
       <button class="btn btn-unhold btn-sm" data-packml="Unhold">운전 재개<small>UNHOLD</small></button>
       <button class="btn btn-clear btn-sm" data-packml="Clear">알람 해제<small>CLEAR</small></button>
     </div>
@@ -93,6 +95,7 @@
       <button class="mode-btn mode-btn-adv" data-level="expert" data-mode="advanced" title="모션 궤적·제어 주기 진단과 변경 기록 (전문가용)">⚙ 고급</button>
       <div class="tabbar-right">
         <button class="btn btn-sm" id="resetPaneLayoutBtn" title="마우스로 조절한 모든 내부 창 가로·세로 크기를 기본 비율로 초기화">📐 창 초기화</button>
+        <button id="issueBadge" class="issue-badge hidden" title="누르면 고칠 곳을 봅니다"></button>
         <span id="dirtyIndicator" class="dirty-badge hidden">● 미저장 변경사항 있음</span>
         <span id="wsStatusDot" class="ws-dot offline"></span>
         <span id="wsStatusText" class="ws-text">서버 연결 안 됨</span>
@@ -101,11 +104,13 @@
     <div class="subtab-bar">
       <button class="tab-btn active" data-mode="design" data-tab="tab-twin" title="스텝(상태)과 전이 조건으로 설비 동작 순서를 그립니다. PLC의 SFC/스텝 시퀀스와 같은 개념입니다.">동작 순서 (시퀀스)</button>
       <button class="tab-btn" data-level="expert" data-mode="design" data-tab="tab-codegen" title="설계를 검사해 제어 코드를 만들고, 이전 버전과 무엇이 바뀌었는지 비교합니다">코드 생성 · 버전 비교</button>
+      <button class="tab-btn" data-mode="connect" data-tab="tab-equipment" title="축·실린더·진공·I/O·신호·알람·레시피·유닛을 추가하고 이름을 바꾸거나 지웁니다. 이름을 바꾸면 쓰이는 곳도 함께 바뀝니다">설비 구성</button>
       <button class="tab-btn" data-mode="connect" data-tab="tab-hal" title="축 위치 티칭, 실린더·입출력 수동 조작, 인터락(래더) 규칙">I/O · 티칭 · 인터락</button>
       <button class="tab-btn" data-mode="connect" data-tab="tab-drivers" title="PLC·CNC·필드버스 통신과 상위 시스템(SECS/GEM) 연결">통신 (PLC · 상위 연결)</button>
       <button class="tab-btn" data-mode="connect" data-tab="tab-vision" title="카메라 검사와 카메라-로봇 좌표 맞춤(캘리브레이션)">비전 · 카메라 보정</button>
       <button class="tab-btn" data-mode="verify" data-tab="tab-fat" title="출하 전 점검(FAT): 비상정지·인터락·알람 복구가 제대로 되는지 자동으로 시험합니다">출하 전 자동 점검 (FAT)</button>
       <button class="tab-btn" data-mode="verify" data-tab="tab-scope" title="센서·출력 신호가 시간에 따라 어떻게 바뀌는지 파형으로 봅니다">신호 파형</button>
+      <button class="tab-btn" data-mode="analyze" data-tab="tab-history" title="지난 알람과 생산 실적을 기간별로 찾고 CSV로 내보냅니다">알람 이력 · 생산 실적</button>
       <button class="tab-btn" data-mode="analyze" data-tab="tab-wafer-oee" title="설비 종합 효율(OEE: 가동률×성능×양품률)과 제품 맵">가동률 (OEE) · 제품 맵</button>
       <button class="tab-btn" data-mode="analyze" data-tab="tab-spc" title="품질 관리도(SPC)와 부품 고장 예측">품질 관리 · 고장 예측</button>
       <button class="tab-btn" data-level="expert" data-mode="analyze" data-tab="tab-logistics" title="반송·물류 흐름과 라인 전체 상태">물류 · 라인 상태</button>
@@ -214,12 +219,16 @@
     </section>
 
     <!-- TAB 2: Full Hardware, I/O Force Commissioning, IEC 61131-3 Ladder & Interlock CRUD Builder -->
+    <section id="tab-equipment" class="tab-panel">
+      <div id="equipmentEditor" class="eq-root"></div>
+    </section>
+
     <section id="tab-hal" class="tab-panel">
       <div class="hal-grid">
         <div class="card">
           <div class="card-header">
             <div>
-              <h2>축 티칭 · 수동 이동</h2>
+              <h2>축 티칭 · 수동 이동 <button class="btn btn-sm" data-eq-open="axes">축 추가 · 편집</button></h2>
               <span class="subtext">[이동]으로 축을 포지션에 보내고, 위치를 맞춘 뒤 [Teach]를 누르면 지금 위치가 저장됩니다</span>
             </div>
           </div>
@@ -234,7 +243,7 @@
             </div>
             <div style="display:flex;gap:5px;">
               <button class="btn btn-sm btn-danger-outline" id="clearAllForcesBtn">🚨 전체 Force 해제 (0)</button>
-              <button class="btn btn-sm" id="addIoPointBtn">+ I/O 추가</button>
+              <button class="btn btn-sm" id="addIoPointBtn">I/O 추가 · 편집</button>
             </div>
           </div>
           <div id="devicesManualContainer" class="devices-manual"></div>
@@ -255,13 +264,13 @@
           <table class="data-table" id="interlockTable">
             <thead>
               <tr>
-                <th>Interlock ID</th>
+                <th>이름</th>
                 <th>설명</th>
                 <th>보호 대상</th>
                 <th>차단 동작</th>
-                <th>안전 허용 조건식 (Guard Expression)</th>
-                <th>알람 코드</th>
-                <th>L1 E-Stop</th>
+                <th>이 조건이 맞을 때만 허용</th>
+                <th>알람</th>
+                <th title="운전 중이 아니어도 늘 감시하고, 조건이 어긋나면 바로 비상정지합니다">비상정지</th>
                 <th>관리</th>
               </tr>
             </thead>
@@ -320,7 +329,7 @@
         <div class="card-header">
           <div>
             <h2>실장비 연결 · I/O 주소 <small class="h2-tech">Plant Mode · I/O Mapping</small></h2>
-            <span class="subtext">가상 설비로 시험할지, 실제 PLC·리모트 I/O에 연결할지 정합니다. 실장비에서는 모든 입출력에 드라이버와 주소가 있어야 합니다 (현재 지원: Modbus TCP — DI:번호, COIL:번호).</span>
+            <span class="subtext">가상 설비로 시험할지, 실제 PLC·리모트 I/O에 연결할지 정합니다. 실장비에서는 모든 입출력에 드라이버와 주소가 있어야 합니다 (지원: Modbus TCP, MELSEC MC 3E, Siemens S7, LS XGT FEnet).</span>
           </div>
           <div style="display:flex;gap:6px;align-items:center;flex-shrink:0;">
             <label class="subtext" for="plantModeSelect">설비 모드</label>
@@ -328,7 +337,7 @@
               <option value="Simulation">🧪 가상 설비 (시뮬레이션)</option>
               <option value="Real">🏭 실장비</option>
             </select>
-            <button class="btn btn-sm" id="autoMapIoBtn" title="주소가 비어 있는 입출력을 첫 번째 Modbus 드라이버의 DI:채널 / COIL:채널 로 채웁니다">자동 주소 채우기</button>
+            <button class="btn btn-sm" id="autoMapIoBtn" title="주소가 비어 있는 입출력에 실장비 드라이버의 주소를 채널 순서대로 채웁니다. PLC 주소표와 맞는지 확인하세요">자동 주소 채우기</button>
           </div>
         </div>
         <div id="realIoNotice" class="real-io-notice hidden"></div>
@@ -345,7 +354,7 @@
         </div>
         <div class="real-io-table-wrap">
           <table class="data-table real-io-table">
-            <thead><tr><th>축</th><th>드라이버</th><th>원점 시작 (DO)</th><th>원점 완료 (DI)</th><th>이동 시작 (DO)</th><th>이동 중 (DI)</th><th>정지 (DO·선택)</th><th>목표 위치</th><th>목표 속도 (선택)</th><th>현재 위치</th><th>단위당 값</th><th>상태</th></tr></thead>
+            <thead><tr><th>축</th><th>드라이버</th><th>원점 시작 (DO)</th><th>원점 완료 (DI)</th><th>이동 시작 (DO)</th><th>이동 중 (DI)</th><th>정지 (DO·선택)</th><th>축 알람 (DI·선택)</th><th>목표 위치</th><th>목표 속도 (선택)</th><th>현재 위치</th><th>단위당 값</th><th>워드 순서</th><th>원점 제한(초)</th><th>상태</th></tr></thead>
             <tbody id="realAxisTableBody"></tbody>
           </table>
         </div>
@@ -705,6 +714,10 @@
     </section>
 
     <!-- TAB 10: SEMI E142 2D Wafer / Cell Tray Bin Map & SEMI E10 OEE / MTBF / MTTR / SOP Analytics -->
+    <section id="tab-history" class="tab-panel">
+      <div id="historyView" class="hist-root"></div>
+    </section>
+
     <section id="tab-wafer-oee" class="tab-panel">
       <div class="split-grid">
         <div class="card">
@@ -1313,10 +1326,15 @@
     <ol class="start-guide-steps" id="startGuideSteps"></ol>
   </aside>
 
-  <script src="/packml-guard.js?v=3"></script>
-  <script src="/glossary.js?v=4"></script>
-  <script src="/app.js?v=13"></script>
+  <script src="/packml-guard.js?v=4"></script>
+  <script src="/expression.js?v=1"></script>
+  <script src="/project-refs.js?v=1"></script>
+  <script src="/live-ops.js?v=1"></script>
+  <script src="/history-view.js?v=1"></script>
+  <script src="/equipment-editor.js?v=1"></script>
+  <script src="/glossary.js?v=5"></script>
+  <script src="/app.js?v=14"></script>
   <script src="/resizer.js?v=3"></script>
-  <script src="/tooltip.js?v=7"></script>
+  <script src="/tooltip.js?v=8"></script>
 </body>
 </html>

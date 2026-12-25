@@ -4,15 +4,35 @@
   let currentRole = 'Operator';
   let authToken = '';
   let lastHmiVisionId = '';
+  let projectRevision = null; // 화면이 불러온 프로젝트 내용의 지문. Studio에서 저장하면 달라진다
+  let loadingProject = false;
+  let jogStep = 1;
+  let toastTimer = null;
 
-  async function init() {
+  function init() {
     bindEvents();
-    await loadProject();
     updateRoleUi();
-    connectWs();
+    // 프로젝트는 첫 텔레메트리가 오면 불러온다 — 서버가 늦게 켜져도 화면이 저절로 살아난다
+    FBOps.connect({
+      onData: data => { telemetry = data; renderTelemetry(); },
+      onStatus: online => {
+        document.getElementById('hmiOffline').classList.toggle('hidden', online);
+        if (online) return;
+        document.getElementById('hmiPackMlText').textContent = '연결 끊김';
+        document.getElementById('hmiPackMlText').style.color = '#f87171';
+        document.getElementById('hmiRunHintText').textContent = '서버와 연결이 끊겼습니다. 다시 연결하는 중입니다…';
+        ['lampRed', 'lampAmber', 'lampGreen'].forEach(id => document.getElementById(id).classList.remove('lit'));
+      }
+    });
   }
 
   function bindEvents() {
+    FBOps.bindOps({ send: apiPost, toast: showToast });
+    document.getElementById('hmiToast').addEventListener('click', e => e.currentTarget.classList.add('hidden'));
+    const history = FBHistory.mount(document.getElementById('hmiHistoryView'));
+    const overlay = document.getElementById('hmiHistory');
+    document.getElementById('hmiHistoryBtn').addEventListener('click', () => { overlay.classList.remove('hidden'); history.show(); });
+    document.getElementById('hmiHistoryClose').addEventListener('click', () => overlay.classList.add('hidden'));
     document.querySelectorAll('[data-packml]').forEach(btn => {
       btn.addEventListener('click', async () => {
         const res = await apiPost('/api/command/packml', { command: btn.dataset.packml });
@@ -40,9 +60,7 @@
 
     document.getElementById('hmiRoleBtn').addEventListener('click', async () => {
       if (currentRole !== 'Operator') {
-        if (authToken) {
-          try { await apiPost('/api/auth/logout', {}); } catch { /* ignore */ }
-        }
+        if (authToken) await apiPost('/api/auth/logout', {});
         currentRole = 'Operator';
         authToken = '';
         updateRoleUi();
@@ -78,7 +96,7 @@
     const pin = document.getElementById('pinInputDisplay').value.trim();
     // 관리자 PIN을 먼저 시도하고, 아니면 엔지니어 PIN으로 판정한다 (PIN 값은 서버만 알고 있음).
     let res = await apiPost('/api/auth/login', { role: 'Admin', pin });
-    if (!res.accepted) res = await apiPost('/api/auth/login', { role: 'Engineer', pin });
+    if (!res.accepted && !res.unreachable) res = await apiPost('/api/auth/login', { role: 'Engineer', pin });
     if (res.accepted) {
       currentRole = res.role;
       authToken = res.token;
@@ -114,6 +132,7 @@
   async function loadProject() {
     const resp = await fetch('/api/project');
     project = await resp.json();
+    projectRevision = resp.headers.get('X-FB-Revision') || '';
     document.getElementById('hmiEquipTitle').textContent =
       `${project.equipment.name} [${project.equipment.domain}]`;
 
@@ -126,53 +145,58 @@
   function renderManualDrawer() {
     if (!project) return;
     const box = document.getElementById('hmiManualControlsBox');
+    const btn = (kind, target, arg, label, cls = '') => `<button class="btn btn-sm ${cls}" data-m-kind="${kind}" data-m-target="${esc(target)}" data-m-arg="${esc(arg)}">${label}</button>`;
+    const stepRow = `
+      <div class="dev-row jog-steps">
+        <div>한 번에 움직일 거리</div>
+        <div style="display:flex;gap:5px;">${[0.01, 0.1, 1, 10].map(v => `<button class="btn btn-sm" data-jog-step="${v}" aria-pressed="${v === jogStep}">${v}</button>`).join('')}</div>
+      </div>`;
     const axisRows = project.axes.map(ax => `
       <div class="dev-row">
         <div><strong>${esc(ax.id)}</strong> <span style="color:#8b9bb8;font-size:11px;">${esc(ax.name)}</span></div>
-        <div style="display:flex;gap:5px;flex-wrap:wrap;">
-          ${ax.positions.map(p => `<button class="btn btn-sm btn-reset" data-m-kind="AxisMoveNamed" data-m-target="${esc(ax.id)}" data-m-arg="${esc(p.id)}">${esc(p.id)} (${p.target})</button>`).join('')}
+        <div style="display:flex;gap:5px;flex-wrap:wrap;justify-content:flex-end;">
+          ${btn('AxisHome', ax.id, '', '원점')}
+          ${btn('AxisMoveRel', ax.id, '-', '◀ −')}
+          ${btn('AxisMoveRel', ax.id, '+', '+ ▶')}
+          ${btn('AxisStop', ax.id, '', '멈춤', 'btn-stop')}
+          ${ax.positions.map(p => btn('AxisMoveNamed', ax.id, p.id, `${esc(p.id)} (${p.target})`, 'btn-reset')).join('')}
         </div>
       </div>
     `).join('');
 
     const devRows = project.devices.map(d => {
-      const btns = d.kind === 'DoubleActingCylinder'
-        ? `<button class="btn btn-sm" data-m-kind="Cylinder" data-m-target="${esc(d.id)}" data-m-arg="Fwd">전진(Fwd)</button>
-           <button class="btn btn-sm" data-m-kind="Cylinder" data-m-target="${esc(d.id)}" data-m-arg="Bwd">후진(Bwd)</button>`
-        : `<button class="btn btn-sm" data-m-kind="Vacuum" data-m-target="${esc(d.id)}" data-m-arg="Suction">진공 ON</button>
-           <button class="btn btn-sm" data-m-kind="Vacuum" data-m-target="${esc(d.id)}" data-m-arg="Release">진공 파기</button>`;
+      const btns = /cylinder/i.test(d.kind)
+        ? btn('Cylinder', d.id, 'Fwd', '전진') + btn('Cylinder', d.id, 'Bwd', '후진')
+        : btn('Vacuum', d.id, 'Suction', '흡착') + btn('Vacuum', d.id, 'Release', '파기') + btn('Vacuum', d.id, 'Off', '끄기');
       return `<div class="dev-row"><strong>${esc(d.name)}</strong><div style="display:flex;gap:5px;">${btns}</div></div>`;
     }).join('');
 
-    box.innerHTML = axisRows + devRows;
+    box.innerHTML = stepRow + axisRows + devRows;
+    box.querySelectorAll('[data-jog-step]').forEach(b => {
+      b.addEventListener('click', () => {
+        jogStep = +b.dataset.jogStep;
+        box.querySelectorAll('[data-jog-step]').forEach(x => x.setAttribute('aria-pressed', String(x === b)));
+      });
+    });
     box.querySelectorAll('[data-m-kind]').forEach(btn => {
       btn.addEventListener('click', async () => {
         const res = await apiPost('/api/command/manual', {
           kind: btn.dataset.mKind,
           target: btn.dataset.mTarget,
-          argument: btn.dataset.mArg
+          argument: btn.dataset.mKind === 'AxisMoveRel' ? `${btn.dataset.mArg === '-' ? '-' : ''}${jogStep}` : btn.dataset.mArg
         });
         showToast(res.message, res.accepted);
       });
     });
   }
 
-  function connectWs() {
-    const proto = location.protocol === 'https:' ? 'wss:' : 'ws:';
-    const ws = new WebSocket(`${proto}//${location.host}/ws/telemetry`);
-    ws.onmessage = ev => {
-      telemetry = JSON.parse(ev.data);
-      renderTelemetry();
-    };
-    ws.onclose = () => setTimeout(connectWs, 1500);
-  }
-
   function renderTelemetry() {
     if (!telemetry) return;
 
-    // If template switched in Studio, reload HMI project metadata automatically
-    if (project && telemetry.units && telemetry.units.length !== project.units.length) {
-      loadProject();
+    // Studio에서 저장하거나 다른 프로젝트를 열면 이 화면도 새 내용으로 바꾼다
+    if (telemetry.projectRevision !== projectRevision && !loadingProject) {
+      loadingProject = true;
+      loadProject().catch(() => { /* 다음 텔레메트리 때 다시 시도 */ }).finally(() => { loadingProject = false; });
     }
 
     document.getElementById('hmiSubInfo').textContent =
@@ -194,11 +218,11 @@
 
     // 3-Color Tower Lamp
     const st = telemetry.packMlState;
-    const hasAlarm = telemetry.estopLatched || (telemetry.activeAlarms && telemetry.activeAlarms.length > 0) || st === 'Aborted';
-    const isRunning = st === 'Execute';
-    document.getElementById('lampRed').classList.toggle('lit', hasAlarm);
-    document.getElementById('lampGreen').classList.toggle('lit', !hasAlarm && isRunning);
-    document.getElementById('lampAmber').classList.toggle('lit', !hasAlarm && !isRunning);
+    // 실제 설비의 타워램프로 나가는 값과 같은 값을 보여 준다
+    const tower = telemetry.signalTower || {};
+    document.getElementById('lampRed').classList.toggle('lit', !!tower.red);
+    document.getElementById('lampAmber').classList.toggle('lit', !!tower.yellow);
+    document.getElementById('lampGreen').classList.toggle('lit', !!tower.green);
 
     const targetLot = telemetry.recipeParams?.TargetLotQuantity || 1;
     const pct = Math.min(100, Math.round((telemetry.productionCount / Math.max(1, targetLot)) * 100));
@@ -214,10 +238,11 @@
     stEl.title = `PackML: ${st}`;
     stEl.style.color = { ok: '#4ade80', busy: '#7dd3fc', warn: '#fbbf24', err: '#f87171', stop: '#cbd5e1' }[guard?.stateTone(st)] || '#38bdf8';
     guard?.apply(st);
+    FBOps.syncOps(telemetry);
     const alarm0 = telemetry.activeAlarms?.[0] || null;
     const hintBox = document.getElementById('hmiRunHint');
     if (hintBox && guard) {
-      document.getElementById('hmiRunHintText').textContent = guard.hint(st, { estopLatched: telemetry.estopLatched, alarm: alarm0 });
+      document.getElementById('hmiRunHintText').textContent = guard.hint(st, { estopLatched: telemetry.estopLatched, alarm: alarm0, startBlockers: telemetry.startBlockers, cycleStop: telemetry.cycleStopRequested });
       hintBox.dataset.tone = alarm0 || telemetry.estopLatched ? 'err' : guard.stateTone(st);
     }
     document.getElementById('hmiTactText').textContent = `${(telemetry.lastCycleTimeMs || 0).toFixed(1)} ms`;
@@ -267,19 +292,18 @@
       const h = telemetry.fdcHealth.overallHealthScore;
       const chip = document.getElementById('hmiHealthChip');
       if (chip) {
-        chip.textContent = `${h >= 85 ? '💚' : (h >= 70 ? '⚠️' : '🚨')} 설비 건강도 ${h.toFixed(0)}%`;
-        chip.className = `mono ${h >= 80 ? 'badge-ok' : 'badge-err'}`;
+        const has = telemetry.fdcHealth.hasData !== false;
+        chip.textContent = !has ? '설비 건강도 측정 안 함' : `${h >= 85 ? '💚' : (h >= 70 ? '⚠️' : '🚨')} 설비 건강도 ${h.toFixed(0)}%`;
+        chip.className = `mono ${!has ? 'paused-tag' : h >= 80 ? 'badge-ok' : 'badge-err'}`;
       }
     }
 
     const banner = document.getElementById('hmiAlarmBanner');
     if (telemetry.activeAlarms?.length > 0) {
-      const a = telemetry.activeAlarms[0];
-      const sop = telemetry.oee?.activeSopGuides?.[0];
-      const sopHint = sop ? ` | SOP: ${sop.checkSteps.join(' -> ')}` : ` — 조치 가이드: ${a.causeHint}`;
       banner.classList.remove('hidden');
-      document.getElementById('hmiAlarmText').textContent =
-        `🚨 [알람 #${a.code}] ${a.message}${sopHint}`;
+      const sop = telemetry.oee?.activeSopGuides?.[0];
+      FBOps.setHtml(document.getElementById('hmiAlarmText'),
+        `<ul class="alarm-list">${FBOps.alarmList(telemetry)}</ul>${sop ? `<small>조치 순서: ${sop.checkSteps.map(esc).join(' → ')}</small>` : ''}`);
     } else {
       banner.classList.add('hidden');
     }
@@ -288,7 +312,7 @@
       <div class="axis-mini">
         <div class="axis-mini-top">
           <span>${esc(ax.id)}</span>
-          <span style="color:${ax.isBusy ? '#fbbf24' : '#4ade80'}">${ax.isBusy ? 'MOVING' : 'IN-POS'}</span>
+          <span style="color:${ax.isBusy || !ax.isHomed ? '#fbbf24' : '#4ade80'}">${ax.isBusy ? '이동 중' : ax.isHomed ? '멈춤' : '원점 없음'}</span>
         </div>
         <div class="axis-mini-pos">${ax.actualPos.toFixed(2)} ${esc(ax.unit)}</div>
       </div>
@@ -317,7 +341,7 @@
               <span>🌀 ${esc(v.id)}</span>
               <span style="color:${on ? '#4ade80' : '#94a3b8'}">${on ? 'VAC ON' : 'VAC OFF'}</span>
             </div>
-            <div class="mono" style="font-size:11.5px;color:#cbd5e1;margin-top:3px;">${Number(v.pressureKpa || 0).toFixed(1)} kPa</div>
+            <div class="mono" style="font-size:11.5px;color:#cbd5e1;margin-top:3px;">${v.pressureMeasured === false ? '압력 측정 안 함' : `${Number(v.pressureKpa || 0).toFixed(1)} kPa`}</div>
           </div>`;
       });
       devBox.innerHTML = [...cylCards, ...vacCards].join('');
@@ -327,7 +351,7 @@
       <div class="axis-mini" style="padding:10px 12px;">
         <div style="font-weight:800;font-size:13px;color:#e2e8f0;">${esc(u.unitName)}</div>
         <div class="mono" style="color:#38bdf8;margin-top:4px;font-size:12.5px;">▶ ${esc(u.activeStateId)} (${esc(u.activeStateName)})</div>
-        <div class="mono" style="color:#94a3b8;font-size:11px;margin-top:4px;">경과: ${u.stepElapsedMs}ms | 완료: ${u.completedCycles}회</div>
+        <div class="mono" style="color:#94a3b8;font-size:11px;margin-top:4px;">경과: ${(u.stepElapsedMs / 1000).toFixed(1)}초 | 완료: ${u.completedCycles}회</div>
       </div>
     `).join('');
 
@@ -352,21 +376,15 @@
     }
   }
 
-  async function apiPost(url, body) {
-    const headers = {
-      'Content-Type': 'application/json',
-      'X-FB-Role': currentRole
-    };
-    if (authToken) headers['X-FB-Token'] = authToken;
-    const resp = await fetch(url, { method: 'POST', headers, body: JSON.stringify(body) });
-    return resp.json();
-  }
+  const apiPost = (url, body) => FBOps.post(url, body, { 'X-FB-Role': currentRole, ...(authToken ? { 'X-FB-Token': authToken } : {}) });
 
   function showToast(msg, ok) {
     const el = document.getElementById('hmiToast');
     el.textContent = msg;
     el.className = `toast ${ok ? 'ok' : 'err'}`;
     el.classList.remove('hidden');
+    clearTimeout(toastTimer);
+    toastTimer = setTimeout(() => el.classList.add('hidden'), ok ? 6000 : 15000);
   }
 
   function esc(s) {

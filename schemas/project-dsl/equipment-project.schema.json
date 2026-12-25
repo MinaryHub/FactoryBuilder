@@ -6,7 +6,7 @@
   "type": "object",
   "required": ["schemaVersion", "equipment", "ioPoints", "axes", "devices", "interlocks", "alarms", "recipes", "units"],
   "properties": {
-    "schemaVersion": { "type": "string", "enum": ["1.0.0", "1.1.0", "1.2.0", "1.3.0", "1.4.0"] },
+    "schemaVersion": { "type": "string", "pattern": "^1\\.[0-9]+\\.[0-9]+$" },
     "fieldDrivers": {
       "type": "array",
       "items": {
@@ -32,13 +32,14 @@
       "properties": {
         "id": { "type": "string", "pattern": "^[A-Za-z_][A-Za-z0-9_]*$" },
         "name": { "type": "string" },
-        "domain": {
-          "type": "string",
-          "enum": ["Semiconductor", "SecondaryBattery", "Display", "GeneralManufacturing"]
-        },
-        "fastScanCycleMs": { "type": "integer", "minimum": 1, "maximum": 20 },
-        "sequenceScanCycleMs": { "type": "integer", "minimum": 1, "maximum": 100 },
-        "plantMode": { "type": "string", "enum": ["Simulation", "Real"], "default": "Simulation" }
+        "domain": { "type": "string", "examples": ["Semiconductor", "SecondaryBattery", "Display", "GeneralManufacturing"] },
+        "fastScanCycleMs": { "type": "integer", "minimum": 1, "maximum": 50 },
+        "sequenceScanCycleMs": { "type": "integer", "minimum": 1, "maximum": 200 },
+        "plantMode": { "type": "string", "enum": ["Simulation", "Real"], "default": "Simulation" },
+        "heartbeatDo": { "type": ["string", "null"], "description": "PC 생존 신호를 내보낼 DO 이름 (0.5초마다 반전)" },
+        "plcHeartbeatDi": { "type": ["string", "null"], "description": "PLC 생존 신호를 받을 DI 이름. 제한 시간 동안 바뀌지 않으면 비상정지" },
+        "plcHeartbeatTimeoutMs": { "type": "integer", "minimum": 100, "default": 3000 },
+        "outputsOnShutdown": { "type": "string", "enum": ["Off", "Hold"], "default": "Off", "description": "프로그램을 정상 종료할 때 실장비 출력" }
       }
     },
     "handshakeSignals": {
@@ -61,11 +62,11 @@
         "properties": {
           "id": { "type": "string", "pattern": "^[A-Za-z_][A-Za-z0-9_]*$" },
           "direction": { "type": "string", "enum": ["DI", "DO", "AI", "AO"] },
-          "channel": { "type": "integer", "minimum": 0, "maximum": 255 },
+          "channel": { "type": "integer", "minimum": 0, "maximum": 255, "description": "DI/DO 0~255, AI/AO 0~31" },
           "description": { "type": "string" },
           "defaultSimValue": { "type": "number", "default": 0 },
           "driverId": { "type": ["string", "null"], "description": "실장비 모드에서 이 점을 담당하는 fieldDrivers[].id" },
-          "address": { "type": ["string", "null"], "description": "드라이버 주소. Modbus: DI:n/COIL:n/IR:n/HR:n, MELSEC 3E: X:n/Y:n/M:n/B:n/D:n/W:n" },
+          "address": { "type": ["string", "null"], "description": "드라이버 주소. Modbus: DI:n/COIL:n/IR:n/HR:n, MELSEC 3E: X:n/Y:n/M:n/L:n/B:n/D:n/W:n/ZR:n, Siemens S7: DB10.DBX0.3/M10.3/I0.0/Q0.0/DB10.DBW4/MW20/IW64/QW80, LS XGT: M0010A/D100.A/D100" },
           "scale": { "type": "number", "default": 1.0, "description": "아날로그(AI/AO) 원시값/공학값 환산 배율" },
           "offset": { "type": "number", "default": 0.0, "description": "아날로그(AI/AO) 영점 오프셋" }
         }
@@ -80,12 +81,13 @@
           "id": { "type": "string", "pattern": "^[A-Za-z_][A-Za-z0-9_]*$" },
           "axisIndex": { "type": "integer", "minimum": 0, "maximum": 15 },
           "name": { "type": "string" },
-          "unit": { "type": "string", "enum": ["mm", "deg"] },
+          "unit": { "type": "string", "examples": ["mm", "deg"] },
           "softLimitNeg": { "type": "number" },
           "softLimitPos": { "type": "number" },
           "maxVelocity": { "type": "number", "exclusiveMinimum": 0 },
           "maxAccel": { "type": "number", "exclusiveMinimum": 0 },
           "inPositionWindow": { "type": "number", "exclusiveMinimum": 0 },
+          "homeOrder": { "type": "integer", "default": 0, "description": "실장비 원점 복귀 순서. 작은 번호 먼저, 같은 번호는 함께" },
           "positions": {
             "type": "array",
             "items": {
@@ -101,7 +103,7 @@
           },
           "motion": {
             "type": ["object", "null"],
-            "description": "실장비 PLC 위치결정 연결 (Modbus TCP / MELSEC MC 3E). 신호는 ioPoints 이름, 레지스터는 HR:n / IR:n / D:n / W:n (32비트)",
+            "description": "실장비 PLC 위치결정 연결 (Modbus TCP / MELSEC MC 3E / Siemens S7 / LS XGT). 신호는 ioPoints 이름, 레지스터는 32비트: HR:n·IR:n / D:n·W:n·ZR:n / DB14.DBD0·MD20 / D300",
             "required": ["driverId", "homeStartDo", "homeDoneDi", "moveStartDo", "busyDi", "targetPosRegister", "actualPosRegister"],
             "properties": {
               "driverId": { "type": "string" },
@@ -111,9 +113,9 @@
               "busyDi": { "type": "string" },
               "stopDo": { "type": ["string", "null"] },
               "alarmDi": { "type": ["string", "null"] },
-              "targetPosRegister": { "type": "string", "pattern": "^(HR|D|W|ZR|hr|d|w|zr):[0-9]{1,6}$" },
-              "targetVelRegister": { "type": ["string", "null"], "pattern": "^(HR|D|W|ZR|hr|d|w|zr):[0-9]{1,6}$" },
-              "actualPosRegister": { "type": "string", "pattern": "^(HR|IR|D|W|ZR|hr|ir|d|w|zr):[0-9]{1,6}$" },
+              "targetPosRegister": { "type": "string" },
+              "targetVelRegister": { "type": ["string", "null"] },
+              "actualPosRegister": { "type": "string" },
               "countsPerUnit": { "type": "number", "exclusiveMinimum": 0, "default": 1000 },
               "wordOrder": { "type": "string", "enum": ["LowHigh", "HighLow"], "default": "LowHigh" },
               "homeTimeoutMs": { "type": "integer", "minimum": 1000, "default": 60000 }
@@ -143,7 +145,8 @@
               "timeoutMs": { "type": "integer", "minimum": 50 },
               "timeoutAlarmCode": { "type": "integer" }
             }
-          }
+          },
+          "retractBeforeHoming": { "type": "boolean", "default": false, "description": "true면 축이 원점을 잡기 전에 실린더를 먼저 후진시키고 센서로 확인" }
         }
       }
     },
@@ -155,8 +158,8 @@
         "properties": {
           "id": { "type": "string" },
           "name": { "type": "string" },
-          "targetDeviceOrAxis": { "type": "string" },
-          "blockedOperation": { "type": "string", "enum": ["MoveAny", "MovePositive", "ActuateFwd", "SystemExecute"] },
+          "targetDeviceOrAxis": { "type": "string", "description": "* (설비 전체), 축, 기구, DO·AO 이름" },
+          "blockedOperation": { "type": "string", "enum": ["MoveAny", "MovePositive", "MoveNegative", "Home", "ActuateFwd", "ActuateBwd", "Suction", "Release", "OutputOn", "OutputOff", "SystemExecute"] },
           "guardExpression": { "type": "string" },
           "alarmCode": { "type": "integer" },
           "emergencyAbort": { "type": "boolean" }
@@ -228,7 +231,7 @@
                   "properties": {
                     "command": {
                       "type": "string",
-                      "enum": ["None", "MoveAxisNamed", "CylinderActuate", "VacuumActuate", "DwellRecipeParam", "InvokeCustomHook", "SetSignal", "IncrementCycleCount"]
+                      "enum": ["None", "MoveAxisNamed", "MoveAxisAbs", "MoveAxisRel", "CylinderActuate", "VacuumActuate", "SetOutput", "SetAnalog", "SetSignal", "Dwell", "DwellRecipeParam", "JudgePart", "RaiseAlarm", "InvokeCustomHook", "IncrementCycleCount"]
                     },
                     "target": { "type": "string" },
                     "argument": { "type": "string" },

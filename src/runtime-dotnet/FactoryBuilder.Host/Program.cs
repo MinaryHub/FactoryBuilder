@@ -62,6 +62,9 @@ var projectsRoot = Path.Combine(repoRoot, "projects");
 var projectWorkspace = new ProjectWorkspaceManager(projectsRoot, templatesRoot);
 var activeTemplateId = "semi-pick-and-place";
 var activeProjectSource = "template";
+var revisionSync = new object();
+EquipmentProject? revisionProject = null;
+var revisionText = "";
 var activeProjectKey = $"template:{activeTemplateId}";
 var currentProjectPath = Path.Combine(templatesRoot, activeTemplateId, "project.json");
 var auditDataDir = Path.Combine(repoRoot, "data");
@@ -385,6 +388,7 @@ object BuildTelemetrySnapshot(bool forceFreshHeavy = false)
         timestampUtc = DateTime.UtcNow,
         activeTemplateId,
         activeProjectKey,
+        projectRevision = ProjectRevision(),
         activeProjectSource,
         halBackend = ctx.Bus.BackendName,
         simulationEnabled = controller.SimulationEnabled,
@@ -505,6 +509,22 @@ object? DescribeRun(ProductionRunRecord? run) => run is null ? null : new
     run.Id, run.EquipmentId, run.RecipeId, run.StartedAtUtc, run.EndedAtUtc, run.TargetQuantity,
     run.GoodCount, run.NgCount, run.TotalCount, run.AvgTactMs, run.ExecuteMs, run.HeldMs, run.EndReason
 };
+
+// 지금 도는 프로젝트 내용의 지문. 두 화면에서 함께 편집할 때 남이 저장한 것을 모르고 덮어쓰지 않게 비교한다.
+// 내용으로 만들기 때문에 프로그램을 다시 켜도 같은 프로젝트면 같은 값이다.
+string ProjectRevision()
+{
+    var current = controller.Context.Project;
+    lock (revisionSync)
+    {
+        if (!ReferenceEquals(revisionProject, current))
+        {
+            revisionText = Convert.ToHexString(System.Security.Cryptography.SHA256.HashData(JsonSerializer.SerializeToUtf8Bytes(current, EquipmentProject.JsonOptions)))[..16];
+            revisionProject = current;
+        }
+        return revisionText;
+    }
+}
 
 byte[] GetSharedWebSocketTelemetryBytes()
 {
@@ -851,14 +871,24 @@ app.MapDelete("/api/projects/{slug}", (HttpRequest req, string slug) =>
     return Results.Json(new { accepted = true, message = msg, activeKey = activeProjectKey }, EquipmentProject.JsonOptions);
 });
 
-app.MapGet("/api/project", () => Results.Json(controller.Context.Project, EquipmentProject.JsonOptions));
+app.MapGet("/api/project", (HttpResponse res) =>
+{
+    res.Headers["X-FB-Revision"] = ProjectRevision();
+    return Results.Json(controller.Context.Project, EquipmentProject.JsonOptions);
+});
 
 app.MapPut("/api/project", async (HttpRequest req) =>
 {
     if (CheckRoleGuard(req, UserRole.Engineer, "SaveProject") is { } denied) return denied;
     if (CheckReloadAllowed("SaveProject") is { } busy) return busy;
     var updated = await JsonSerializer.DeserializeAsync<EquipmentProject>(req.Body, EquipmentProject.JsonOptions);
-    if (updated is null) return Results.BadRequest(new { accepted = false, message = "Invalid project payload." });
+    if (updated is null) return Results.BadRequest(new { accepted = false, message = "프로젝트 내용이 비어 있습니다." });
+    // 화면이 어떤 내용을 고친 것인지 알려 줬는데 그 사이 다른 곳에서 저장했으면 덮어쓰지 않는다
+    var baseRevision = req.Headers["X-FB-Base-Revision"].ToString();
+    if (baseRevision.Length > 0 && baseRevision != ProjectRevision())
+    {
+        return Results.Json(new { accepted = false, conflict = true, message = "이 화면을 연 뒤 다른 곳에서 프로젝트를 저장했습니다. 지금 저장하면 그 내용이 사라집니다." }, EquipmentProject.JsonOptions, statusCode: 409);
+    }
 
     if (RejectIfUnusable(updated, "저장할 수 없습니다", out var report) is { } unusable) return unusable;
 
@@ -871,9 +901,22 @@ app.MapPut("/api/project", async (HttpRequest req) =>
     {
         accepted = true,
         projectKey = activeProjectKey,
+        projectRevision = ProjectRevision(),
         relativePath = relPath,
         message = WithRemainingErrors($"저장 및 핫리로드 완료 ({relPath})", report),
         report
+    }, EquipmentProject.JsonOptions);
+});
+
+// 저장하지 않고 검사만 한다. Studio가 편집하는 동안 문제를 바로 보여 줄 때 쓴다.
+app.MapPost("/api/project/validate", async (HttpRequest req) =>
+{
+    var candidate = await JsonSerializer.DeserializeAsync<EquipmentProject>(req.Body, EquipmentProject.JsonOptions);
+    if (candidate is null) return Results.BadRequest(new { accepted = false, message = "프로젝트 내용이 비어 있습니다." });
+    var issues = ProjectValidatorAndCodegen.Validate(candidate.Normalize());
+    return Results.Json(new
+    {
+        issues = issues.Select(i => new { i.Severity, i.Code, i.Path, i.Message, blocksSave = ProjectValidatorAndCodegen.IsBlocking(i) })
     }, EquipmentProject.JsonOptions);
 });
 
