@@ -676,6 +676,7 @@ public sealed class EquipmentController : IDisposable
         FleetSupervisor = new MultiCellFleetSupervisor(project.Equipment.Domain, Context.Recipes.ActiveRecipe.Id);
         Simulator = new VirtualPlantSimulator(Context);
         ApplyPlantMode(coldStart: true);
+        ScriptCompiler.Prepare(StepScriptsOf(project));
         RebuildUnits();
 
         PackMl.StateChanged += (from, to) =>
@@ -1016,8 +1017,15 @@ public sealed class EquipmentController : IDisposable
         return false;
     }
 
+    private static IEnumerable<string> StepScriptsOf(EquipmentProject project) => project.Units
+        .SelectMany(u => u.States)
+        .Where(st => st.Action.Command == "InvokeCustomHook" && !string.IsNullOrWhiteSpace(st.Action.ScriptPreview))
+        .Select(st => st.Action.ScriptPreview);
+
     public void ReloadProject(EquipmentProject updatedProject)
     {
+        // 오래 걸리는 컴파일은 잠금 밖에서 끝낸다. 잠금 안에서 하면 그동안 제어 스캔이 멈춘다.
+        RoslynScriptCompiler.Precompile(StepScriptsOf(updatedProject));
         lock (_sync)
         {
             if (!CanReloadProject(out var reason))
@@ -1033,6 +1041,7 @@ public sealed class EquipmentController : IDisposable
             PackMl.TryApplyCommand(PackMlCommand.Stop, out _);
             // 비상정지 래치는 유지한다. 저장으로 비상정지가 풀리면 안 된다(해제는 원인 제거 후 Clear/Reset으로만).
             ScriptCompiler.ResetAndUnloadCache();
+            ScriptCompiler.Prepare(StepScriptsOf(updatedProject));
             // 출력(DO)은 현재 상태 그대로 둔다. 다시 읽는다고 밸브가 움직이면 안 된다.
             Context = new EquipmentRuntimeContext(updatedProject, Context.Bus, initializeOutputs: false);
             // 저장했다고 쓰던 레시피가 첫 번째로 되돌아가면 다른 조건으로 생산하게 된다

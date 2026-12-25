@@ -116,70 +116,76 @@ public sealed class RoslynScriptCompiler : IDisposable
 {
     private static readonly Lazy<IReadOnlyList<MetadataReference>> PlatformReferences = new(BuildMetadataReferences);
 
-    private readonly ConcurrentDictionary<string, ICompiledStepScript> _cache = new();
+    private sealed record Built(byte[]? Image, ScriptCompileReport Report);
+
+    // 컴파일은 1초 가까이 걸린다. 결과를 프로세스 전체가 함께 써서 같은 스크립트를 두 번 컴파일하지 않는다.
+    private const int MaxSharedBuilds = 200;
+    private static readonly ConcurrentDictionary<string, Lazy<Built>> SharedBuilds = new();
+
+    private readonly ConcurrentDictionary<string, (ICompiledStepScript? Script, ScriptCompileReport Report)> _cache = new();
     private AssemblyLoadContext _loadContext = new("FactoryBuilderDynamicScripts", isCollectible: true);
     private readonly Lock _sync = new();
 
-    public ScriptCompileReport VerifyOnly(string scriptBody)
+    /// <summary>미리 컴파일만 해 둔다. 제어 스캔을 붙잡지 않도록, 제어기 잠금을 잡기 전에 부른다.</summary>
+    public static void Precompile(IEnumerable<string> scriptBodies)
     {
-        var sw = Stopwatch.StartNew();
-        using var peStream = new MemoryStream();
-        var compilation = CreateCompilation(scriptBody);
-        var forbidden = FindForbiddenApiUsage(compilation);
-        if (forbidden.Count > 0)
-        {
-            sw.Stop();
-            return new ScriptCompileReport(false, Math.Round(sw.Elapsed.TotalMilliseconds, 2), forbidden);
-        }
-        var emitResult = compilation.Emit(peStream);
-        sw.Stop();
-
-        var diags = ExtractDiagnostics(emitResult.Diagnostics);
-        return new ScriptCompileReport(emitResult.Success, Math.Round(sw.Elapsed.TotalMilliseconds, 2), diags);
+        foreach (var body in scriptBodies) _ = GetBuild(HashOf(body), body);
     }
+
+    /// <summary>바로 실행할 수 있게 준비한다. 스캔 중에 처음 컴파일하면 그동안 비상정지·인터락 검사까지 멈춘다.</summary>
+    public void Prepare(IEnumerable<string> scriptBodies)
+    {
+        foreach (var body in scriptBodies) _ = GetOrCompile(body);
+    }
+
+    /// <summary>스캔에서 불러도 컴파일하지 않고 바로 답할 수 있는가 (컴파일 오류로 끝난 것도 포함한다).</summary>
+    public bool IsPrepared(string scriptBody) => _cache.ContainsKey(HashOf(scriptBody));
+
+    public ScriptCompileReport VerifyOnly(string scriptBody) => Build(scriptBody).Report;
 
     public (ICompiledStepScript? Script, ScriptCompileReport Report) GetOrCompile(string scriptBody)
     {
-        var hash = Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(scriptBody)));
-        if (_cache.TryGetValue(hash, out var cached))
-        {
-            return (cached, new ScriptCompileReport(true, 0.0, []));
-        }
+        var hash = HashOf(scriptBody);
+        if (_cache.TryGetValue(hash, out var cached)) return cached;
 
         lock (_sync)
         {
-            if (_cache.TryGetValue(hash, out cached))
-            {
-                return (cached, new ScriptCompileReport(true, 0.0, []));
-            }
+            if (_cache.TryGetValue(hash, out cached)) return cached;
 
-            var sw = Stopwatch.StartNew();
-            using var peStream = new MemoryStream();
-            var compilation = CreateCompilation(scriptBody);
-            var forbidden = FindForbiddenApiUsage(compilation);
-            if (forbidden.Count > 0)
-            {
-                sw.Stop();
-                return (null, new ScriptCompileReport(false, Math.Round(sw.Elapsed.TotalMilliseconds, 2), forbidden));
-            }
-            var emitResult = compilation.Emit(peStream);
-            sw.Stop();
+            var built = GetBuild(hash, scriptBody);
+            if (built.Image is null) return _cache[hash] = (null, built.Report);
 
-            var diags = ExtractDiagnostics(emitResult.Diagnostics);
-            var report = new ScriptCompileReport(emitResult.Success, Math.Round(sw.Elapsed.TotalMilliseconds, 2), diags);
-            if (!emitResult.Success)
-            {
-                return (null, report);
-            }
-
-            peStream.Position = 0;
+            using var peStream = new MemoryStream(built.Image);
             var asm = _loadContext.LoadFromStream(peStream);
             var scriptType = asm.GetType("FactoryBuilder.DynamicScriptHost.UserStepScriptImpl")
                              ?? throw new InvalidOperationException("Generated script type not found.");
             var instance = (ICompiledStepScript)Activator.CreateInstance(scriptType)!;
-            _cache[hash] = instance;
-            return (instance, report);
+            // 첫 실행 때 기계어로 바꾸느라 늦어지지 않게 미리 해 둔다
+            System.Runtime.CompilerServices.RuntimeHelpers.PrepareMethod(scriptType.GetMethod(nameof(ICompiledStepScript.Execute))!.MethodHandle);
+            return _cache[hash] = (instance, built.Report);
         }
+    }
+
+    private static string HashOf(string scriptBody) => Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(scriptBody)));
+
+    private static Built GetBuild(string hash, string scriptBody)
+    {
+        if (SharedBuilds.Count >= MaxSharedBuilds && !SharedBuilds.ContainsKey(hash)) SharedBuilds.Clear();
+        return SharedBuilds.GetOrAdd(hash, _ => new Lazy<Built>(() => Build(scriptBody))).Value;
+    }
+
+    private static Built Build(string scriptBody)
+    {
+        var sw = Stopwatch.StartNew();
+        double Elapsed() => Math.Round(sw.Elapsed.TotalMilliseconds, 2);
+        var compilation = CreateCompilation(scriptBody);
+        var forbidden = FindForbiddenApiUsage(compilation);
+        if (forbidden.Count > 0) return new Built(null, new ScriptCompileReport(false, Elapsed(), forbidden));
+
+        using var peStream = new MemoryStream();
+        var emitResult = compilation.Emit(peStream);
+        var report = new ScriptCompileReport(emitResult.Success, Elapsed(), ExtractDiagnostics(emitResult.Diagnostics));
+        return new Built(emitResult.Success ? peStream.ToArray() : null, report);
     }
 
     public void ResetAndUnloadCache()
