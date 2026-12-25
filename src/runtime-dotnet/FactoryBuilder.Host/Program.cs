@@ -109,6 +109,7 @@ void PersistActiveProject()
 }
 var studioStaticDir = Path.Combine(repoRoot, "src", "studio-app", "public");
 FatQualificationReport? latestFatReport = null;
+int? latestFatVersion = null; // 자동 점검을 돌린 프로젝트 버전. 그 뒤로 저장했으면 다시 점검해야 한다.
 
 if (Directory.Exists(studioStaticDir))
 {
@@ -237,7 +238,8 @@ IResult CsvFile(string csv, string fileName) =>
     Results.File([0xEF, 0xBB, 0xBF, .. Encoding.UTF8.GetBytes(csv.TrimStart('\uFEFF'))], "text/csv; charset=utf-8", fileName);
 
 var authManager = new UserRoleAuthManager();
-var snapshotStore = new ProjectSnapshotStore(auditDataDir);
+var versions = new ProjectVersionStore(auditDataDir, legacy: new ProjectSnapshotStore(auditDataDir));
+ProjectVersionMeta? currentVersion = null;
 var bindCfg = ServerNetworkBindResolver.Resolve();
 
 // 로그인 토큰이 없는 요청의 권한: 이 PC(루프백)에서 온 요청만 엔지니어로 신뢰하고, 네트워크에서 온 요청은 운전자(Operator)로 본다.
@@ -261,14 +263,26 @@ string ResolveActor(HttpRequest req)
 }
 
 
-void EnsureBaselineSnapshot(EquipmentProject proj)
+// 지금 도는 프로젝트를 버전 이력에 남긴다. 이력을 못 남겨도 저장 자체는 끝난 것이므로 실패는 문구로만 알린다.
+string? RecordVersion(string kind, string note = "", string author = "", string actor = "System", int? restoredFrom = null)
 {
-    if (snapshotStore.ListSnapshots(proj.Equipment.Id).Count == 0)
+    try
     {
-        snapshotStore.CreateSnapshot(proj, "FactoryBaseline_v1.0", "System");
+        currentVersion = versions.Record(activeProjectKey, controller.Context.Project, kind, note, author, actor, restoredFrom);
+        return null;
+    }
+    catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+    {
+        currentVersion = null;
+        controller.LogEvent("System", $"버전 이력을 남기지 못했습니다: {ex.Message}");
+        return " 단, 버전 이력은 남기지 못했습니다. 디스크 공간과 폴더 권한을 확인하세요.";
     }
 }
-EnsureBaselineSnapshot(initialProject);
+// 프로그램이 꺼져 있는 동안 파일이 바뀌었으면(직접 고침, git으로 받음) 그것도 버전으로 남는다
+RecordVersion("External");
+
+// 머리글에는 한글을 그대로 넣을 수 없어 화면이 URL 방식으로 바꿔 보낸다
+static string DecodedHeader(HttpRequest req, string name) => Uri.UnescapeDataString(req.Headers[name].ToString());
 
 // PIN 무차별 대입 방지: 접속 주소별로 5회 연속 실패하면 1분간 로그인을 막는다
 var loginFailures = new System.Collections.Concurrent.ConcurrentDictionary<string, (int Count, DateTime LockedUntil)>();
@@ -389,6 +403,7 @@ object BuildTelemetrySnapshot(bool forceFreshHeavy = false)
         activeTemplateId,
         activeProjectKey,
         projectRevision = ProjectRevision(),
+        projectVersion = currentVersion?.Number,
         activeProjectSource,
         halBackend = ctx.Bus.BackendName,
         simulationEnabled = controller.SimulationEnabled,
@@ -645,7 +660,7 @@ IResult? CheckReloadAllowed(string operationName)
     return Results.Json(new { accepted = false, message = reason }, EquipmentProject.JsonOptions, statusCode: 409);
 }
 
-IResult ActivateAndReloadProject(EquipmentProject loaded, CodegenReport report, string source, string slug, string targetPath, string auditAction, string successMessage)
+IResult ActivateAndReloadProject(EquipmentProject loaded, CodegenReport report, string source, string slug, string targetPath, string auditAction, string successMessage, string versionNote = "", string actor = "System")
 {
     if (CheckReloadAllowed(auditAction) is { } busy) return busy;
     // 먼저 전환해 본다. 실패하면 화면에 보이는 프로젝트 이름과 실제로 도는 프로젝트가 어긋나지 않는다.
@@ -657,7 +672,7 @@ IResult ActivateAndReloadProject(EquipmentProject loaded, CodegenReport report, 
     activeProjectKey = $"{source}:{slug}";
     currentProjectPath = targetPath;
     latestFatReport = null;
-    EnsureBaselineSnapshot(loaded);
+    var versionFailed = RecordVersion(auditAction is "ProjectCreated" or "ProjectSavedAs" or "ProjectImported" ? "Save" : "External", versionNote, actor: actor);
     PersistActiveProject();
     controller.AuditStore.Append(auditAction, loaded.Equipment.Id, $"{successMessage} ({activeProjectKey})");
     return Results.Json(new
@@ -667,7 +682,8 @@ IResult ActivateAndReloadProject(EquipmentProject loaded, CodegenReport report, 
         projectKey = activeProjectKey,
         source = activeProjectSource,
         slug = activeTemplateId,
-        message = WithRemainingErrors(successMessage, report),
+        message = WithRemainingErrors(successMessage, report) + versionFailed,
+        version = currentVersion,
         report,
         project = loaded
     }, EquipmentProject.JsonOptions);
@@ -688,7 +704,7 @@ app.MapPost("/api/templates/load", (HttpRequest req, TemplateLoadDto dto) =>
     if (TryLoadProject(targetPath, "선택한 프로젝트", out var loaded) is { } unreadable) return unreadable;
     if (RejectIfUnusable(loaded, "선택한 프로젝트로 설비를 만들 수 없습니다", out var report) is { } unusable) return unusable;
 
-    var label = source == "project" ? "사용자 프로젝트 열기 완료" : "도메인 템플릿 전환 완료";
+    var label = source == "project" ? "프로젝트를 열었습니다" : "기본 템플릿을 열었습니다";
     return ActivateAndReloadProject(loaded, report, source, slug, targetPath, "ProjectOpened", $"{label}: {loaded.Equipment.Name}");
 });
 
@@ -721,7 +737,7 @@ app.MapPost("/api/projects/open", (HttpRequest req, ProjectOpenDto dto) =>
     if (TryLoadProject(targetPath, "프로젝트", out var loaded) is { } unreadable) return unreadable;
     if (RejectIfUnusable(loaded, "이 프로젝트로 설비를 만들 수 없습니다", out var report) is { } unusable) return unusable;
 
-    return ActivateAndReloadProject(loaded, report, source, slug, targetPath, "ProjectOpened", $"프로젝트 열기 및 핫리로드 완료: {loaded.Equipment.Name}");
+    return ActivateAndReloadProject(loaded, report, source, slug, targetPath, "ProjectOpened", $"프로젝트를 열었습니다: {loaded.Equipment.Name}");
 });
 
 app.MapPost("/api/projects/create", (HttpRequest req, ProjectCreateDto dto) =>
@@ -772,7 +788,7 @@ app.MapPost("/api/projects/create", (HttpRequest req, ProjectCreateDto dto) =>
 
     var targetPath = projectWorkspace.GetUserProjectFilePath(slug);
     if (TrySaveProject(created, targetPath) is { } saveFailed) return saveFailed;
-    return ActivateAndReloadProject(created, report, "project", slug, targetPath, "ProjectCreated", $"새 프로젝트 생성 및 로드 완료: projects/{slug}/project.json");
+    return ActivateAndReloadProject(created, report, "project", slug, targetPath, "ProjectCreated", $"새 프로젝트를 만들었습니다: projects/{slug}/project.json", "새 프로젝트", ResolveActor(req));
 });
 
 app.MapPost("/api/projects/save-as", (HttpRequest req, ProjectSaveAsDto dto) =>
@@ -800,8 +816,9 @@ app.MapPost("/api/projects/save-as", (HttpRequest req, ProjectSaveAsDto dto) =>
     if (RejectIfUnusable(cloned, "저장할 수 없습니다", out var report) is { } unusable) return unusable;
 
     var targetPath = projectWorkspace.GetUserProjectFilePath(slug);
+    var copiedFrom = $"{activeProjectKey.Split(':')[^1]}{(currentVersion is { } from ? $" v{from.Number}" : "")}에서 복사";
     if (TrySaveProject(cloned, targetPath) is { } saveFailed) return saveFailed;
-    return ActivateAndReloadProject(cloned, report, "project", slug, targetPath, "ProjectSavedAs", $"다른 이름으로 저장 및 활성화 완료: projects/{slug}/project.json");
+    return ActivateAndReloadProject(cloned, report, "project", slug, targetPath, "ProjectSavedAs", $"새 이름으로 저장했습니다: projects/{slug}/project.json", string.IsNullOrWhiteSpace(dto.Note) ? copiedFrom : dto.Note, ResolveActor(req));
 });
 
 app.MapPost("/api/projects/import", (HttpRequest req, ProjectImportDto dto) =>
@@ -828,7 +845,7 @@ app.MapPost("/api/projects/import", (HttpRequest req, ProjectImportDto dto) =>
 
     var targetPath = projectWorkspace.GetUserProjectFilePath(slug);
     if (TrySaveProject(dto.Project, targetPath) is { } saveFailed) return saveFailed;
-    return ActivateAndReloadProject(dto.Project, report, "project", slug, targetPath, "ProjectImported", $"로컬 프로젝트 파일 가져오기 및 로드 완료: projects/{slug}/project.json");
+    return ActivateAndReloadProject(dto.Project, report, "project", slug, targetPath, "ProjectImported", $"파일을 가져와 열었습니다: projects/{slug}/project.json", "파일에서 가져옴", ResolveActor(req));
 });
 
 app.MapGet("/api/projects/export", (string? projectKey) =>
@@ -896,6 +913,8 @@ app.MapPut("/api/project", async (HttpRequest req) =>
     controller.ReloadProject(updated);
     bootNotice = null;
     RefreshStartBlockers(report.Issues);
+    var previousVersion = currentVersion?.Number;
+    var versionFailed = RecordVersion("Save", DecodedHeader(req, "X-FB-Version-Note"), DecodedHeader(req, "X-FB-Author"), ResolveActor(req));
     var relPath = $"{(activeProjectSource == "project" ? "projects" : "templates")}/{activeTemplateId}/project.json";
     return Results.Json(new
     {
@@ -903,7 +922,10 @@ app.MapPut("/api/project", async (HttpRequest req) =>
         projectKey = activeProjectKey,
         projectRevision = ProjectRevision(),
         relativePath = relPath,
-        message = WithRemainingErrors($"저장 및 핫리로드 완료 ({relPath})", report),
+        version = currentVersion,
+        message = WithRemainingErrors(currentVersion is null ? "저장했습니다."
+            : currentVersion.Number == previousVersion ? $"바뀐 내용이 없습니다 (v{currentVersion.Number} 그대로)."
+            : $"저장했습니다 — v{currentVersion.Number} (바뀐 곳 {currentVersion.ChangeCount}).".Replace(" (바뀐 곳 0)", ""), report) + versionFailed,
         report
     }, EquipmentProject.JsonOptions);
 });
@@ -920,58 +942,65 @@ app.MapPost("/api/project/validate", async (HttpRequest req) =>
     }, EquipmentProject.JsonOptions);
 });
 
-app.MapGet("/api/snapshots", () =>
+// 버전 이력: 저장할 때마다 자동으로 하나씩 남는다. 여기서는 보고, 비교하고, 이름을 붙이고, 되돌린다.
+IResult VersionNotFound(int number) => Results.NotFound(new { accepted = false, message = $"버전 v{number}을(를) 찾을 수 없습니다. 목록을 새로고침하세요." });
+
+app.MapGet("/api/versions", () => Results.Json(new
 {
-    var list = snapshotStore.ListSnapshots(controller.Context.Project.Equipment.Id);
-    return Results.Json(list, EquipmentProject.JsonOptions);
+    projectKey = activeProjectKey,
+    current = currentVersion?.Number,
+    keepUnnamed = versions.KeepUnnamed,
+    versions = versions.List(activeProjectKey)
+}, EquipmentProject.JsonOptions));
+
+app.MapGet("/api/versions/{number:int}", (int number) =>
+{
+    if (versions.Load(activeProjectKey, number) is not { } found) return VersionNotFound(number);
+    var json = JsonSerializer.SerializeToUtf8Bytes(found.Project, EquipmentProject.JsonOptions);
+    return Results.File(json, "application/json; charset=utf-8", $"{activeTemplateId}_v{number}.fbproj.json");
 });
 
-app.MapPost("/api/snapshots", (HttpRequest req, SnapshotCreateDto dto) =>
+// from 버전에서 무엇이 바뀌었는지. 비교 상대는 to 버전, 화면에서 편집 중인 내용(candidateProject), 지금 도는 프로젝트 순으로 정한다.
+app.MapPost("/api/versions/compare", (VersionCompareDto dto) =>
 {
-    if (CheckRoleGuard(req, UserRole.Engineer, "CreateSnapshot") is { } denied) return denied;
-    var role = ResolveCallerRole(req);
-    var meta = snapshotStore.CreateSnapshot(controller.Context.Project, dto.Label ?? "ManualCheckpoint", role.ToString());
-    controller.AuditStore.Append("SnapshotCreated", meta.SnapshotId, $"Created project snapshot '{meta.Label}' by {role}.");
-    return Results.Json(new { accepted = true, snapshot = meta }, EquipmentProject.JsonOptions);
-});
-
-app.MapPost("/api/snapshots/diff", (SnapshotDiffDto dto) =>
-{
-    var equipId = controller.Context.Project.Equipment.Id;
-    var loaded = snapshotStore.LoadSnapshot(equipId, dto.SnapshotId);
-    if (loaded is null)
+    if (versions.Load(activeProjectKey, dto.From) is not { } from) return VersionNotFound(dto.From);
+    var target = dto.CandidateProject?.Normalize() ?? controller.Context.Project;
+    var label = dto.CandidateProject is null ? "지금 프로젝트" : "편집 중인 내용";
+    if (dto.To is { } number)
     {
-        return Results.NotFound(new { accepted = false, message = $"Snapshot '{dto.SnapshotId}' not found." });
+        if (versions.Load(activeProjectKey, number) is not { } to) return VersionNotFound(number);
+        (target, label) = (to.Project, $"v{number}");
     }
-
-    var targetProj = dto.CandidateProject ?? controller.Context.Project;
-    var diff = ProjectVersionDiffEngine.Compare(
-        loaded.Value.Project,
-        targetProj,
-        $"{loaded.Value.Meta.Label} ({loaded.Value.Meta.CreatedAtUtc:HH:mm:ss})",
-        "Current Studio Buffer");
-    return Results.Json(diff, EquipmentProject.JsonOptions);
+    return Results.Json(ProjectVersionDiffEngine.Compare(from.Project, target, $"v{dto.From}", label), EquipmentProject.JsonOptions);
 });
 
-app.MapPost("/api/snapshots/restore", (HttpRequest req, SnapshotRestoreDto dto) =>
+app.MapPost("/api/versions/{number:int}/describe", (HttpRequest req, int number, VersionDescribeDto dto) =>
 {
-    if (CheckRoleGuard(req, UserRole.Engineer, "RestoreSnapshot") is { } denied) return denied;
-    if (CheckReloadAllowed("RestoreSnapshot") is { } busy) return busy;
-    var equipId = controller.Context.Project.Equipment.Id;
-    var loaded = snapshotStore.LoadSnapshot(equipId, dto.SnapshotId);
-    if (loaded is null)
-    {
-        return Results.NotFound(new { accepted = false, message = $"Snapshot '{dto.SnapshotId}' not found." });
-    }
+    if (CheckRoleGuard(req, UserRole.Engineer, "DescribeVersion") is { } denied) return denied;
+    if (versions.Describe(activeProjectKey, number, dto.Name, dto.Note) is not { } meta) return VersionNotFound(number);
+    if (currentVersion?.Number == number) currentVersion = meta;
+    return Results.Json(new { accepted = true, version = meta }, EquipmentProject.JsonOptions);
+});
 
-    var restored = loaded.Value.Project;
-    if (RejectIfUnusable(restored, "이 스냅샷으로 설비를 만들 수 없습니다", out var report) is { } unusable) return unusable;
-    if (TrySaveProject(restored, currentProjectPath) is { } saveFailed) return saveFailed;
-    controller.ReloadProject(restored);
+app.MapPost("/api/versions/{number:int}/restore", (HttpRequest req, int number) =>
+{
+    if (CheckRoleGuard(req, UserRole.Engineer, "RestoreVersion") is { } denied) return denied;
+    if (CheckReloadAllowed("RestoreVersion") is { } busy) return busy;
+    if (versions.Load(activeProjectKey, number) is not { } found) return VersionNotFound(number);
+    if (RejectIfUnusable(found.Project, $"v{number} 내용으로는 설비를 만들 수 없습니다", out var report) is { } unusable) return unusable;
+    if (TrySaveProject(found.Project, currentProjectPath) is { } saveFailed) return saveFailed;
+    controller.ReloadProject(found.Project);
     bootNotice = null;
     RefreshStartBlockers(report.Issues);
-    controller.AuditStore.Append("SnapshotRestored", loaded.Value.Meta.SnapshotId, $"Restored snapshot '{loaded.Value.Meta.Label}'.");
-    return Results.Json(new { accepted = true, message = WithRemainingErrors($"스냅샷 '{loaded.Value.Meta.Label}' 복원 완료", report), project = restored }, EquipmentProject.JsonOptions);
+    // 되돌린 것도 새 버전으로 남으므로, 되돌리기 전으로도 다시 갈 수 있다
+    var versionFailed = RecordVersion("Restore", "", DecodedHeader(req, "X-FB-Author"), ResolveActor(req), number);
+    controller.AuditStore.Append("VersionRestored", activeProjectKey, $"v{number} 내용으로 되돌림{(currentVersion is null ? "" : $" (v{currentVersion.Number})")}", ResolveActor(req));
+    return Results.Json(new
+    {
+        accepted = true,
+        version = currentVersion,
+        message = WithRemainingErrors($"v{number} 내용으로 되돌렸습니다{(currentVersion is null ? "" : $" (새 버전 v{currentVersion.Number})")}.", report) + versionFailed
+    }, EquipmentProject.JsonOptions);
 });
 
 app.MapGet("/api/drivers/opcua/nodes", () => Results.Json(controller.Drivers.GetOpcUaNodes(), EquipmentProject.JsonOptions));
@@ -1204,6 +1233,7 @@ app.MapPost("/api/scenarios/run", (HttpRequest req) =>
     var codegen = ProjectValidatorAndCodegen.ValidateAndGenerate(currentProj);
     var fatReport = ScenarioQualificationRunner.RunFullSuite(currentProj, codegen.IsValid, codegen.GeneratedFiles.Count);
     latestFatReport = fatReport;
+    latestFatVersion = currentVersion?.Number;
     controller.AuditStore.Append(
         "FATQualification",
         currentProj.Equipment.Id,
@@ -1212,15 +1242,26 @@ app.MapPost("/api/scenarios/run", (HttpRequest req) =>
     return Results.Json(fatReport, EquipmentProject.JsonOptions);
 });
 
+app.MapGet("/api/scenarios/latest", () => Results.Json(new
+{
+    passed = latestFatReport?.AllPassed ?? false,
+    passCount = latestFatReport?.Results.Count(r => r.Passed) ?? 0,
+    total = latestFatReport?.Results.Count ?? 0,
+    version = latestFatVersion
+}, EquipmentProject.JsonOptions));
+
 app.MapGet("/api/scenarios/report.md", () =>
 {
-    if (latestFatReport is null)
+    // 저장으로 내용이 바뀌었으면 예전 점검 결과를 지금 프로젝트의 성적서로 내주지 않는다
+    if (latestFatReport is null || latestFatVersion != currentVersion?.Number)
     {
         var currentProj = controller.Context.Project;
         var codegen = ProjectValidatorAndCodegen.ValidateAndGenerate(currentProj);
         latestFatReport = ScenarioQualificationRunner.RunFullSuite(currentProj, codegen.IsValid, codegen.GeneratedFiles.Count);
+        latestFatVersion = currentVersion?.Number;
     }
     var md = latestFatReport.ToMarkdownCertificate();
+    if (latestFatVersion is { } tested) md += $"\n\n- 점검한 프로젝트 버전: **v{tested}** ({activeProjectKey})\n";
     var fileName = $"FAT_Certificate_{latestFatReport.EquipmentId}.md";
     return Results.File(Encoding.UTF8.GetBytes(md), "text/markdown; charset=utf-8", fileName);
 });
@@ -1885,9 +1926,8 @@ public sealed record ScriptCompileRequestDto(string ScriptCode);
 public sealed record SecsGemTriggerDto(string MessageKind);
 public sealed record TemplateLoadDto(string TemplateId);
 public sealed record AuthLoginDto(string Role, string? Pin);
-public sealed record SnapshotCreateDto(string? Label);
-public sealed record SnapshotDiffDto(string SnapshotId, EquipmentProject? CandidateProject);
-public sealed record SnapshotRestoreDto(string SnapshotId);
+public sealed record VersionCompareDto(int From, int? To, EquipmentProject? CandidateProject);
+public sealed record VersionDescribeDto(string? Name, string? Note);
 public sealed record TraceFreezeDto(bool Frozen, bool Clear = false);
 public sealed record VisionTriggerDto(
     string? TriggerSource,
@@ -1944,7 +1984,7 @@ public sealed record ProjectSaveAsDto(
     string? Name = null,
     string? Domain = null,
     bool Overwrite = false,
-    EquipmentProject? Project = null);
+    EquipmentProject? Project = null, string? Note = null);
 public sealed record ProjectImportDto(
     string? Slug = null,
     bool Overwrite = false,

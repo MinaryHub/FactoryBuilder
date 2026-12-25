@@ -52,6 +52,12 @@ public static partial class CompletenessTests
         Run("프로그램 종료 때 실장비 출력을 끄고, Hold 설정이면 유지한다", ShutdownOutputs);
         Run("실장비에서는 재지 않은 값을 지어내지 않는다", RealModeDoesNotFabricate);
         Run("프로젝트 스키마와 Studio 목록이 모델·검증기와 맞는다", SchemaMatchesModel);
+        Run("버전 비교: 프로젝트의 어느 항목을 바꿔도 빠뜨리지 않는다", () => DiffSeesEveryField(sample));
+        Run("버전 비교: 추가·삭제·이름 바꿈·순서·그림 배치를 구분하고, 이름이 겹쳐도 죽지 않는다", () => DiffTellsKindsApart(sample));
+        Run("버전 이력: 번호·메모·이름이 남고, 같은 내용은 새로 만들지 않고, 재시작해도 그대로다", () => VersionsPersist(sample));
+        Run("버전 이력: 목록이 깨져도 되살리고, 이름 없는 오래된 버전만 정리한다", () => VersionsRecoverAndPrune(sample));
+        Run("버전 이력: 예전 스냅샷을 가져온다", () => VersionsImportSnapshots(sample));
+        Run("스텝 스크립트는 운전 전에 컴파일한다 (스캔 중에 컴파일하면 비상정지 검사까지 멈춘다)", () => ScriptsPreparedBeforeScan(sample));
         if (_failed > 0) throw new InvalidOperationException($"새 테스트 {_failed}개 실패");
         return _passed;
     }
