@@ -20,9 +20,9 @@
       selector: '#helpToggleBtn, #hmiHelpToggleBtn',
       key: 'help-toggle',
       badge: '표시 모드 전환',
-      title: '❓ 마우스 도움말 모드 전환 (요약 → OFF → 상세)',
-      desc: '[요약] 꼭 필요한 버튼 위에서 1초간 멈췄을 때만 작게 표시 | [OFF] 도움말 완전 끔 | [상세] 캔버스·표 포함 전체 초보자 가이드 표시.',
-      tip: '작업에 집중하실 때는 [요약] 또는 [OFF] 모드를 권장합니다.'
+      title: '말풍선 설명 바꾸기 (버튼만 → 끔 → 자세히)',
+      desc: '버튼만: 버튼 위에 잠시 멈추면 나옵니다. 자세히: 그림과 표 위에서도 나옵니다.',
+      tip: '익숙해지면 꺼 두세요.'
     },
 
     // --- PackML Master Equipment Controls (Studio & Touch HMI) ---
@@ -84,22 +84,6 @@
     },
 
     {
-      selector: '#resetPaneLayoutBtn',
-      key: 'reset-pane-layout',
-      badge: '창 크기 복원',
-      title: '📐 내부 창 가로·세로 비율 전체 초기화',
-      desc: '마우스로 드래그하여 조절했던 좌·우 분할선, 노드 편집창 폭, 차트/테이블 높이를 모두 기본 화면 비율로 되돌립니다.',
-      tip: '개별 분할선(Splitter)을 마우스로 더블클릭하면 해당 영역만 부분 초기화할 수도 있습니다.'
-    },
-    {
-      selector: '#templateSelect',
-      key: 'tpl-select',
-      badge: '설비 종류 변경',
-      title: '🏭 설비 도메인 템플릿 전환',
-      desc: '하나의 플랫폼에서 [반도체 다이 본더] 설비와 [이차전지 셀 스태커] 설비 모델을 즉시 바꿔 불러옵니다.',
-      tip: '템플릿을 바꾸면 순서도, 웨이퍼/배터리 트레이 지도가 해당 산업에 맞게 자동 전환됩니다.'
-    },
-    {
       selector: '#recipeSelect, #hmiRecipeSelect',
       key: 'rcp-select',
       badge: '제품 조건표',
@@ -108,68 +92,12 @@
       tip: '고속 생산용 레시피와 초정밀 레시피를 바꿔 가며 택트타임과 수율 변화를 비교해 보세요.'
     },
     {
-      selector: '#globalSaveBtn',
-      key: 'save-reload',
-      badge: '설계 반영 (Ctrl+S)',
-      title: '💾 현재 프로젝트 저장 & 런타임 핫리로드',
-      desc: '수정한 순서도·유닛 간 핸드셰이크·모터 티칭·래더 안전 규칙에 오류가 없는지 정적 검증한 뒤, 현재 활성 파일(projects/ 또는 templates/)에 저장하고 설비를 끄지 않고 즉시 적용합니다.',
-      tip: '단축키 Ctrl + S 를 눌러도 언제든 즉시 저장됩니다.'
-    },
-    {
-      selector: '#globalUndoBtn, #canvasUndoBtn',
-      key: 'proj-undo',
-      badge: '실행 취소 (Ctrl+Z)',
-      title: '↩️ 편집 실행 취소 (Undo)',
-      desc: '노드 이동·추가·삭제, 전이선 및 핸드셰이크 연결, 티칭값·인터락·드라이버 수정 등 직전 프로젝트 편집 상태를 단계별로 되돌립니다 (최대 80단계).',
-      tip: '단축키 Ctrl + Z 로 언제든 이전 상태로 되돌릴 수 있습니다.'
-    },
-    {
-      selector: '#globalRedoBtn, #canvasRedoBtn',
-      key: 'proj-redo',
-      badge: '다시 실행 (Ctrl+Y)',
-      title: '↪️ 편집 다시 실행 (Redo)',
-      desc: '실행 취소(Undo)로 되돌렸던 편집 단계를 다시 앞으로 복원합니다.',
-      tip: '단축키 Ctrl + Y 또는 Ctrl + Shift + Z 를 사용할 수 있습니다.'
-    },
-    {
-      selector: '#btnProjectNew',
-      key: 'proj-new',
-      badge: '프로젝트 생성 (Alt+N)',
-      title: '📄 새 설비 프로젝트 생성',
-      desc: '빈 표준 설비 프로젝트(안전 인터락·기본 2축·실린더·기본 시퀀스 자동 구성)로 새로 시작하거나, 기존 장비 템플릿을 복제하여 독립된 새 프로젝트(projects/<폴더명>/project.json)를 만듭니다.',
-      tip: '원본 템플릿을 훼손하지 않고 나만의 신규 장비 제어 로직을 설계할 때 가장 먼저 클릭하세요! (단축키 Alt + N)'
-    },
-    {
-      selector: '#btnProjectOpen',
-      key: 'proj-open',
-      badge: '프로젝트 열기 (Ctrl+O)',
-      title: '📂 프로젝트 열기 · 로컬 파일 가져오기',
-      desc: '서버 워크스페이스(projects/)에 저장해 둔 내 프로젝트나 표준 템플릿을 목록에서 골라 열거나, 내 PC에 백업해 둔 .fbproj.json 파일을 드래그 앤 드롭으로 불러옵니다.',
-      tip: '단축키 Ctrl + O 로 언제든 프로젝트 매니저 창을 열 수 있습니다.'
-    },
-    {
-      selector: '#btnProjectSaveAs',
-      key: 'proj-saveas',
-      badge: '복제 저장 (Ctrl+Shift+S)',
-      title: '📑 다른 이름으로 저장 · PC 파일 내보내기',
-      desc: '현재 화면에서 편집 중인 설비 모델 전체를 새로운 설비 ID와 폴더명으로 복제 저장하거나, 내 PC 다운로드 폴더에 .fbproj.json 파일로 내보냅니다.',
-      tip: '1호기 설정을 바탕으로 2호기·3호기 파생 프로젝트를 만들거나 USB로 백업할 때 매우 편리합니다.'
-    },
-    {
-      selector: '#activeProjectPathChip',
-      key: 'active-proj-chip',
-      badge: '현재 열린 파일 경로',
-      title: '📍 현재 편집 중인 프로젝트 저장소 위치',
-      desc: '보라색(projects/...)은 사용자가 직접 생성·저장한 독립 프로젝트이고, 하늘색(templates/...)은 기본 제공 레퍼런스 템플릿입니다.',
-      tip: 'Ctrl + S 를 누르면 여기에 적힌 경로의 project.json 파일이 즉시 업데이트됩니다.'
-    },
-    {
       selector: '#pmLocalDropzone',
       key: 'pm-dropzone',
       badge: 'PC 파일 불러오기',
       title: '💻 로컬 PC 프로젝트 파일(.fbproj.json) 가져오기',
       desc: '다른 PC에서 작업했거나 백업해 둔 프로젝트 JSON 파일을 이 점선 영역에 마우스로 끌어다 놓으면 자동으로 문법·인터락 검증 후 설비에 로드됩니다.',
-      tip: '우측 [내 PC 파일 선택...] 버튼을 클릭해 탐색기에서 파일을 골라도 됩니다.'
+      tip: '[파일 고르기]로 골라도 됩니다.'
     },
     {
       selector: '#btnDownloadCurrentProject, [data-pm-export]',
@@ -185,7 +113,7 @@
       badge: '프로젝트 통합 관리',
       title: '🗂️ 설비 프로젝트 파일 매니저',
       desc: '신규 설비 프로젝트 생성, 서버 저장 프로젝트 열기/삭제, 다른 이름으로 파생 저장, 로컬 PC JSON 파일 내보내기/가져오기를 한곳에서 수행합니다.',
-      tip: '상단 탭을 눌러 [열기], [새 프로젝트 생성], [다른 이름으로 저장] 화면을 전환하세요.'
+      tip: '위쪽에서 [열기], [새로 만들기], [다른 이름으로 저장]을 고릅니다.'
     },
     {
       selector: '#studioRoleSelect, #hmiRoleBtn, #hmiRoleBadge',
@@ -207,8 +135,8 @@
       selector: 'a[href="/"]',
       key: 'open-studio',
       badge: '설계 화면 이동',
-      title: '⚙️ 엔지니어링 Studio IDE로 돌아가기',
-      desc: '순서도 편집, 래더 회로도, 비전 보정, SPC/FDC 통계 분석 등 10개 전문 엔지니어링 탭이 있는 통합 개발 화면으로 이동합니다.',
+      title: '설계 화면으로',
+      desc: '설비 구성·동작 순서·티칭을 고치는 화면으로 갑니다.',
       tip: '설비 파라미터 수정이나 상세 원인 분석이 필요할 때 클릭하세요.'
     },
     {
@@ -256,8 +184,8 @@
       key: 'hmi-gem-chip',
       badge: '중앙서버 연결',
       title: '🌐 공장 중앙 서버(MES) 원격 제어 모드',
-      desc: 'GEM REMOTE이면 공장 중앙 서버가 이 설비를 원격 시작/레시피 변경할 수 있고, GEM LOCAL이면 현장 작업자만 조작할 수 있습니다.',
-      tip: 'Studio의 [4. 양방향 GEM] 탭에서 모드를 자유롭게 바꿀 수 있습니다.'
+      desc: '‘원격 허용’이면 공장 서버(MES)가 이 설비를 시작하거나 레시피를 바꿀 수 있고, ‘현장 전용’이면 현장 작업자만 조작합니다.',
+      tip: '설계 화면의 [PLC · 통신] → [SECS/GEM (MES)]에서 바꿉니다.'
     },
     {
       selector: '#hmiOeeChip',
@@ -265,7 +193,7 @@
       badge: '설비 종합 효율',
       title: '📊 실시간 종합설비효율 (OEE %)',
       desc: '설비가 쉬지 않고 제 속도로 양품만 얼마나 알차게 생산하고 있는지 0~100% 점수로 보여줍니다.',
-      tip: '괄호 안 약어는 현재 상태(PRD=생산중, SBY=대기중, UDT=고장정지)를 뜻합니다.'
+      tip: '가동률 × 성능 × 양품률입니다.'
     },
     {
       selector: '#hmiHealthChip, #fdcHealthBadge',
@@ -274,128 +202,6 @@
       title: '💚 설비 기계 건강도 (FDC Health %)',
       desc: '모터 힘(토크), 진동, 진공 압력의 미세한 이상 변화를 분석해 기계가 고장 나기 전 건강 상태를 100점 만점으로 알려줍니다.',
       tip: '점수가 80% 아래로 떨어지면 볼스크류 윤활이나 베어링 마모 점검이 필요하다는 신호입니다.'
-    },
-
-    // --- 10 Navigation Tabs ---
-    {
-      selector: '[data-tab="tab-twin"]',
-      key: 'nav-1',
-      badge: '설계 · 순서도 & 운전 관제',
-      title: '다중 유닛 순서도(FSM) 저작 · 핸드셰이크 & 실시간 기구 관제',
-      desc: '설비가 어떤 순서로 움직일지 블록 화살표로 설계하고, 우측에서 유닛 간 동기화 핸드셰이크 신호, 서보축·액추에이터 실시간 상태 및 결함 주입 시험을 수행합니다.',
-      tip: '[원점 초기화] → [자동 시작]을 누르면 가상 설비로 시퀀스가 돌아가며, 지금 실행 중인 스텝이 그림에서 강조됩니다.'
-    },
-    {
-      selector: '[data-tab="tab-hal"]',
-      key: 'nav-2',
-      badge: '연결 · 시운전 & 안전회로',
-      title: '하드웨어 티칭 · I/O 강제(Force) · 래더 회로도',
-      desc: '모터 목표 위치 설정, 센서 강제 켜기/끄기 배선 테스트, 실린더 반응 속도 측정, 실시간 전기 안전 회로도(래더)를 한곳에서 다룹니다.',
-      tip: '장비 첫 시운전이나 왜 모터가 안 움직이는지 안전 차단 원인을 찾을 때 가장 유용합니다.'
-    },
-    {
-      selector: '[data-tab="tab-equipment"]',
-      key: 'nav-equipment',
-      badge: '연결 · 설비 구성',
-      title: '축 · 기구 · I/O · 신호 · 알람 · 레시피 · 유닛 편집',
-      desc: '설비를 이루는 것을 표에서 추가·복사·삭제하고 이름을 바꿉니다. 이름을 바꾸면 스텝·조건·인터락에서 쓰이는 곳도 함께 바뀌고, 지우기 전에는 쓰이는 곳을 보여 줍니다.',
-      tip: '위쪽 상자가 저장하기 전에 고칠 것을 알려 줍니다. 줄을 누르면 고칠 곳으로 갑니다.'
-    },
-    {
-      selector: '[data-tab="tab-history"]',
-      key: 'nav-history',
-      badge: '생산·분석 · 이력',
-      title: '알람 이력 · 자주 나는 알람 · 생산 실적',
-      desc: '언제 어떤 알람이 얼마나 켜져 있었는지, 시간대별로 양품과 불량을 몇 개 만들었는지 봅니다. 프로그램을 껐다 켜도 남습니다.',
-      tip: '[CSV로 받기]로 엑셀에서 열 수 있습니다.'
-    },
-    {
-      selector: '[data-tab="tab-codegen"]',
-      key: 'nav-3',
-      badge: '설계 · 코드 & 버전비교',
-      title: 'C# 코드 자동 생성 & 설정 변경 비교(Diff)',
-      desc: '화면에서 설정한 장비를 실제 C# 프로그램 코드로 자동 변환해 보여주고, 과거 저장본(스냅샷)과 현재 설정의 차이점을 비교해 줍니다.',
-      tip: '설정을 잘못 건드렸을 때 이전 스냅샷으로 단 한 번에 되돌릴(복원) 수 있습니다.'
-    },
-    {
-      selector: '[data-tab="tab-drivers"]',
-      key: 'nav-4',
-      badge: '연결 · 통신 & 중앙관제',
-      title: '하드웨어 SDK · EtherCAT · 양방향 SECS/GEM',
-      desc: '실제 모션 제어기·PLC 연결 상태와 초고속 모터 통신망(EtherCAT), 공장 중앙 서버(MES) 원격 제어 명령을 테스트하는 화면입니다.',
-      tip: '[양방향 SECS/GEM 관제] 버튼을 누르면 중앙 서버에서 원격으로 설비를 켜고 레시피를 내려보내는 테스트를 할 수 있습니다.'
-    },
-    {
-      selector: '[data-tab="tab-logs"]',
-      key: 'nav-5',
-      badge: '고급 · 블랙박스 기록',
-      title: '영구 감사(Audit) 이력 & 실시간 로그',
-      desc: '누가 언제 레시피를 바꾸고 어떤 알람이 발생했는지 모든 기록을 파일로 영구 보관하고 엑셀(CSV)로 내려받는 화면입니다.',
-      tip: '품질 감사나 야간 무인 가동 중 발생한 알람 원인을 추적할 때 사용합니다.'
-    },
-    {
-      selector: '[data-tab="tab-fat"]',
-      key: 'nav-6',
-      badge: '검증 · 출하 자동시험',
-      title: '자동 출하 품질 검증기 (FAT Runner)',
-      desc: '비상정지, 충돌 방지, 안전문 개방, 센서 고장 복구, 연속 생산 등 6가지 필수 안전 시험을 버튼 하나로 자동 수행합니다.',
-      tip: '검증 후 [Markdown 성적서 다운로드]를 누르면 고객사 제출용 공인 시험 성적서가 발급됩니다.'
-    },
-    {
-      selector: '[data-tab="tab-scope"]',
-      key: 'nav-7',
-      badge: '검증 · 파형 & 속도분석',
-      title: '100Hz 고속 오실로스코프 & 병목 분석기',
-      desc: '0.01초 간격으로 모터 위치·속도·진공압 변화를 파형 그래프로 그리고, 전체 공정 중 가장 시간을 많이 잡아먹는 느린 구간을 찾아줍니다.',
-      tip: '생산 속도(UPH)를 더 빠르게 튜닝하고 싶을 때 오른쪽 [병목 #1] 단계를 확인하세요.'
-    },
-    {
-      selector: '[data-tab="tab-vision"]',
-      key: 'nav-8',
-      badge: '연결 · 카메라 정렬',
-      title: '머신비전 부품 정렬 & 좌표 캘리브레이션',
-      desc: '카메라로 부품의 십자(+) 마크를 찍어 틀어진 위치·각도와 스크래치 불량을 찾아내고, 카메라 픽셀을 실제 mm 길이로 맞춰주는 화면입니다.',
-      tip: '불량(NG) 판정 시 찍힌 사진은 자동으로 디스크에 저장되어 아래 목록에서 언제든 다시 볼 수 있습니다.'
-    },
-    {
-      selector: '[data-tab="tab-spc"]',
-      key: 'nav-9',
-      badge: '생산·분석 · BangDB & 품질통계',
-      title: 'BangDB 장기 이력 · SPC 공정능력 · FDC 예지보전',
-      desc: '모든 사이클 데이터를 임베디드 BangDB(B+Tree WAL)에 저장하여 품질 안정성 점수(Cpk)를 계산하고, 모터 과부하나 베어링 마모를 고장 전에 미리 잡아냅니다.',
-      tip: '[🌐 BangDB 콘솔] 버튼으로 실시간 SQL 웹 콘솔에 접속하거나 BangDB Manager로 직접 연결할 수 있습니다.'
-    },
-    {
-      selector: '[data-tab="tab-wafer-oee"]',
-      key: 'nav-10',
-      badge: '생산·분석 · 웨이퍼맵 & 효율',
-      title: '2D 웨이퍼/트레이 빈 맵 & OEE 가동효율 · SOP',
-      desc: '원형 웨이퍼(또는 배터리 트레이)의 각 칸별 양품(OK)/불량(NG) 지도를 실시간으로 보여주고, 종합설비효율(OEE)과 알람 조치 매뉴얼(SOP)을 제공합니다.',
-      tip: '웨이퍼 지도의 칸을 마우스로 클릭하면 불량 의심 칸을 미리 건너뛰기(Skip) 설정할 수 있습니다.'
-    },
-    {
-      selector: '[data-tab="tab-logistics"]',
-      key: 'nav-11',
-      badge: '생산·분석 · E84 물류 & 라인 관제',
-      title: 'SEMI E84 OHT/AGV 자동 물류 & 멀티설비 라인 통합 관제',
-      desc: '천장 OHT / 바닥 AGV 무인 반송차가 설비 로드포트(LP1)에 자재(FOUP/트레이)를 자동으로 싣고 내리는 8핀 광통신(SEMI E84)과, 앞·뒤 공정 4대 설비 라인 전체의 병목(TOC)·균형률을 한눈에 지휘합니다.',
-      tip: '[📥 캐리어 자동 반입(Load)]을 누르면 무인 반송차가 새 자재를 내려놓고 자동으로 LOT 생산까지 시작합니다!'
-    },
-    {
-      selector: '[data-tab="tab-trace-apc"]',
-      key: 'nav-12',
-      badge: '생산·분석 · 역추적 · R2R · 블랙박스',
-      title: 'RFID/BCR 전수 자재 역추적 · Run-to-Run 자동 보정 · 3D 블랙박스 리플레이',
-      desc: '개별 칩·배터리 셀의 출생기록부(BangDB e-DHR)를 1:1 추적하고, 열변위 오차를 스스로 잡아주는 폐루프 자동 보정(R2R APC)과, 알람 사고 순간을 3D 슬로모션으로 되감아 보는 블랙박스를 제공합니다.',
-      tip: '무인 야간 가동 중 알람이 나도 블랙박스 슬라이더를 움직이면 사고 3초 전~직후 모터 위치와 센서를 0.02초 단위로 범인 색출하듯 확인할 수 있습니다!'
-    },
-    {
-      selector: '[data-tab="tab-rt-scurve"]',
-      key: 'nav-13',
-      badge: '고급 · S-Curve 모션 & Ubuntu RT',
-      title: '7구간 S-Curve 무진동 궤적 설계기 & Ubuntu Server 실시간(RT) 커널 관제',
-      desc: '모터 출발·정지 시 덜컹거리는 충격을 없애주는 부드러운 7구간 S-Curve 모션 파형을 계산하고, 모니터 없는 우분투 서버(Ubuntu Server)의 실시간 스캔 오차(µs 지터)와 하드웨어 워치독을 감시합니다.',
-      tip: '고속 픽앤플레이스에서 비전 카메라가 흔들림 없이 바로 찍을 수 있도록 진동을 줄일 때 꼭 확인하세요!'
     },
 
     // --- Tab 1 Controls (Multi-Unit Swimlanes, Drag-and-Drop Wiring & Side Inspector) ---
@@ -414,102 +220,6 @@
       title: '🧩 병렬 동작 유닛(Unit) 선택 & 드롭 타겟',
       desc: '설비 안에는 부품을 공급하는 파트(로더), 조립하는 파트(본드헤드), 배출하는 파트(언로더)가 동시에 각자의 순서대로 움직입니다.',
       tip: '클릭하면 해당 유닛을 선택하며, 다른 유닛의 ⊕ 포트나 🔗 아이콘을 이 카드 위에 드롭해 유닛끼리 바로 연결할 수도 있습니다.'
-    },
-    {
-      selector: '#toggleMultiUnitViewBtn',
-      key: 'multi-unit-view-btn',
-      badge: '통합 뷰 전환',
-      title: '🌐 다중 유닛 통합 연결 뷰 / 단일 유닛 집중 뷰 전환',
-      desc: '켜면 설비 내 모든 유닛(로더·본드헤드·언로더)의 순서도와 보라색 유닛 간 핸드셰이크 연결선을 한 화면에 나란히 펼쳐 보여줍니다.',
-      tip: '유닛끼리 마우스 드래그 앤 드롭으로 연결할 때는 [🌐 전체 유닛 보기] 상태가 가장 편리합니다!'
-    },
-    {
-      selector: '#addUnitBtn',
-      key: 'add-unit',
-      badge: '유닛 확장',
-      title: '➕ 새 병렬 유닛 추가',
-      desc: '설비에 검사 스테이지나 버퍼 컨베이어 같은 새로운 독립 동작 파트를 하나 더 추가합니다.',
-      tip: '추가한 뒤 노드의 ⊕ 포트를 기존 유닛으로 드래그해 핸드셰이크 신호를 연결하고 [저장 & 핫리로드]를 누르세요.'
-    },
-    {
-      selector: '#addStateBtn',
-      key: 'add-state',
-      badge: '동작 블록 추가',
-      title: '➕ 순서도 동작 단계(상태 노드) 추가',
-      desc: '현재 선택된 유닛의 순서도에 새로운 동작 칸(예: 모터 이동, 실린더 전진, 대기 등)을 하나 만듭니다.',
-      tip: '생성된 블록을 클릭하면 바로 오른쪽 눈높이 편집창에서 동작 명령과 조건을 편리하게 수정할 수 있습니다.'
-    },
-    {
-      selector: '#connectEdgeBtn',
-      key: 'connect-edge',
-      badge: '클릭 연결 모드',
-      title: '🔗 2-클릭 화살표 연결 모드 (드래그 연결도 상시 지원)',
-      desc: '마우스 드래그 대신 [출발 블록 클릭] → [도착 블록 클릭] 두 번 클릭으로 화살표를 잇고 싶을 때 사용하는 보조 모드입니다.',
-      tip: '이 버튼을 켜지 않아도 언제든 노드 오른쪽의 보라색 [+] 포트를 마우스로 끌어 다른 노드에 놓으면 바로 연결됩니다!'
-    },
-    {
-      selector: '#fitFsmCanvasBtn',
-      key: 'fit-fsm-canvas',
-      badge: '화면 정렬',
-      title: '🎯 전체 순서도 화면 맞춤 (줌/이동 초기화)',
-      desc: '마우스 휠로 확대·축소했거나 화면을 이동한 상태에서 모든 유닛과 노드가 한눈에 딱 들어오도록 배율을 자동 맞춤합니다.',
-      tip: '빈 배경을 마우스로 잡고 끌면(Pan) 도면을 자유롭게 상하좌우로 이동할 수 있습니다.'
-    },
-    {
-      selector: '#toggleInspectorDrawerBtn, #btnCollapseInspector',
-      key: 'toggle-inspector-drawer',
-      badge: '우측 편집창 개폐',
-      title: '📋 우측 눈높이 노드 편집창 열기 / 접기',
-      desc: '기존의 답답한 하단 창 대신 캔버스 바로 오른쪽에 세로로 길게 배치된 노드 상세 편집 서랍을 열거나 접어 캔버스를 넓게 봅니다.',
-      tip: '접혀 있어도 캔버스에서 아무 노드나 클릭하면 자동으로 다시 열립니다!'
-    },
-    {
-      selector: '#btnExpandInspector',
-      key: 'expand-inspector-drawer',
-      badge: '편집창 폭 조절',
-      title: '⤢ 노드 편집창 넓게 보기 / 기본 폭 전환',
-      desc: '복잡한 전이 조건식이나 Roslyn C# 스크립트를 길게 작성할 때 우측 편집창 가로 폭을 넓혀 쾌적하게 편집합니다.',
-      tip: '작업이 끝나면 다시 눌러 캔버스 영역을 넓게 확보할 수 있습니다.'
-    },
-    {
-      selector: '#toggleBpBtn',
-      key: 'toggle-bp',
-      badge: '특정 위치 멈춤',
-      title: '🔴 브레이크포인트(멈춤 지점) 설정/해제',
-      desc: '선택한 동작 블록 우측 상단에 빨간 점을 찍어 둡니다. 자동운전 중 이 단계에 도착하면 다음으로 넘어가지 않고 딱 멈춰서 상태를 확인시켜 줍니다.',
-      tip: '멈춘 상태에서 [▶ 현재 유닛 1스텝] 버튼을 누르면 다음 단계로 한 칸 진행합니다.'
-    },
-    {
-      selector: '#deleteStateBtn',
-      key: 'del-state',
-      badge: '블록 삭제',
-      title: '🗑️ 선택된 순서도 블록 삭제',
-      desc: '현재 선택되어 있는 동작 블록과 그 블록에 연결된 화살표를 삭제합니다.',
-      tip: '가장 처음 시작하는 초기 상태(Initial) 블록은 안전을 위해 삭제되지 않습니다.'
-    },
-    {
-      selector: '#toggleStepModeBtn',
-      key: 'step-mode',
-      badge: '한 단계씩 실행',
-      title: '🐢 1스텝(Single-Step) 디버그 모드 전환',
-      desc: '켜면 설비가 빠르게 연속으로 돌지 않고, 한 동작을 마칠 때마다 멈춰서 사람이 확인 버튼을 누를 때만 다음 단계로 넘어갑니다.',
-      tip: '처음 만든 순서도가 부딪히지 않고 순서대로 잘 도는지 천천히 검증할 때 꼭 사용하세요.'
-    },
-    {
-      selector: '#stepUnitBtn',
-      key: 'step-unit',
-      badge: '1칸 전진',
-      title: '▶️ 현재 선택 유닛 1스텝 진행',
-      desc: '1스텝 디버그 모드나 브레이크포인트에서 멈춰 있는 현재 유닛을 딱 한 단계만 다음으로 진행시킵니다.',
-      tip: '특정 유닛 하나의 움직임만 세밀하게 따라가며 볼 때 편리합니다.'
-    },
-    {
-      selector: '#stepAllBtn',
-      key: 'step-all',
-      badge: '전체 1칸 전진',
-      title: '⏩ 모든 유닛 동시에 1스텝 진행',
-      desc: '멈춰 있는 설비 내 모든 유닛들을 일제히 다음 단계로 한 칸씩 전진시킵니다.',
-      tip: '유닛끼리 부품을 주고받는 타이밍을 함께 확인할 때 유용합니다.'
     },
     {
       selector: '.node-port-out-wrap',
@@ -557,7 +267,7 @@
       badge: '우측 눈높이 편집창',
       title: '🛠️ 우측 도킹형 노드 & 핸드셰이크 상세 편집기',
       desc: '시선을 아래로 내릴 필요 없이 순서도 바로 옆에서 상태 이름, 디바이스 명령(자동완성 지원), 유닛 간 핸드셰이크, 다음 단계 조건을 한눈에 편집합니다.',
-      tip: '수정 후 상단 [저장 & 핫리로드 (Ctrl+S)]를 누르면 정적 검증 후 실제 설비 런타임에 즉시 반영됩니다.'
+      tip: '수정 후 상단 [저장]를 누르면 정적 검증 후 실제 설비 런타임에 즉시 반영됩니다.'
     },
     {
       selector: '.hs-chip',
@@ -777,7 +487,7 @@
       badge: '현재 위치 기억',
       title: '📌 티칭(Teach) — 현재 모터 위치 자동 입력',
       desc: '숫자를 일일이 타이핑할 필요 없이, 지금 모터가 서 있는 실제 위치 값을 이 목표 좌표 칸에 그대로 복사해 기록합니다.',
-      tip: '티칭 후 상단 [저장 & 핫리로드]를 누르면 영구 저장됩니다.'
+      tip: '티칭 후 상단 [저장]를 누르면 영구 저장됩니다.'
     },
     {
       selector: '[data-dev-id], [data-m-kind="Cylinder"], [data-m-kind="Vacuum"]',
@@ -836,14 +546,6 @@
       title: '💻 설비 모델 정적 검증 & C# 소스코드 자동 생성기',
       desc: '화면에서 만든 모터·센서·순서도 설정을 읽어 사람이 일일이 코딩할 필요 없이 깔끔한 표준 C# 클래스 파일들로 자동 번역해 줍니다.',
       tip: '오타나 존재하지 않는 센서 이름이 쓰였다면 상단 요약창에서 즉시 잡아줍니다.'
-    },
-    {
-      selector: '#createSnapshotBtn, #snapshotSelect, #compareSnapshotBtn, #restoreSnapshotBtn, #semanticDiffTable, #unifiedDiffViewer',
-      key: 'snapshot-diff',
-      badge: '설정 타임머신',
-      title: '🗂️ 버전 스냅샷 저장 · 변경점 비교(Diff) · 복원',
-      desc: '설정이 잘 될 때 스냅샷(세이브 파일)으로 찍어 두면, 나중에 누가 어떤 숫자(티칭값·레시피·안전규칙)를 바꿨는지 빨강/초록으로 한눈에 비교하고 복원할 수 있습니다.',
-      tip: '중요한 수치 튜닝을 시작하기 전 [+ 현재 버전 스냅샷 저장]을 눌러 두는 습관을 추천합니다.'
     },
 
     // --- Tab 4 Controls (Drivers, SDK, EtherCAT, OPC-UA, Bidirectional GEM) ---
@@ -1337,27 +1039,25 @@
     'button',
     'a.btn',
     '.tab-btn',
+    '.version-chip',
     '.pm-tab-btn',
-    '.metric-chip',
     '.hs-chip',
     '.insp-hs-pill',
-    '#activeProjectPathChip',
     '.unit-drag-port',
     '.node-port-out-wrap',
     '.inter-unit-wire-group',
     'label.fault-toggle',
     '.tower-lamp',
     '[data-help-title]',
-    '#templateSelect',
     '#recipeSelect',
     '#hmiRecipeSelect',
     '#studioRoleSelect'
   ].join(', ');
 
   function formatModeButtonLabel() {
-    if (helpMode === 'off') return '❓ 도움말: OFF';
-    if (helpMode === 'full') return '❓ 도움말: 상세';
-    return '❓ 도움말: 요약';
+    if (helpMode === 'off') return '말풍선 설명: 끔';
+    if (helpMode === 'full') return '말풍선 설명: 자세히';
+    return '말풍선 설명: 버튼만';
   }
 
   function syncHelpButtonsUI() {
@@ -1365,31 +1065,29 @@
       const b = document.getElementById(id);
       if (!b) return;
       b.textContent = formatModeButtonLabel();
-      b.classList.toggle('btn-reset', helpMode === 'full');
-      b.classList.toggle('off', helpMode === 'off');
     });
   }
 
   function injectHelpToggleButton() {
     // Studio topbar
-    const studioBar = document.querySelector('.studio-tools');
+    const studioBar = document.getElementById('helpModeSlot');
     if (studioBar && !document.getElementById('helpToggleBtn')) {
       const btn = document.createElement('button');
       btn.id = 'helpToggleBtn';
       btn.type = 'button';
-      btn.className = 'btn btn-sm help-toggle-btn';
+      btn.dataset.menuKeep = '';
+      btn.title = '버튼 위에 마우스를 올렸을 때 나오는 설명을 얼마나 볼지 정합니다';
       btn.addEventListener('click', toggleHelpMode);
       studioBar.appendChild(btn);
     }
 
     // Touch HMI topbar
-    const hmiRight = document.getElementById('hmiRoleBtn')?.parentElement;
+    const hmiRight = document.getElementById('hmiInfoRow');
     if (hmiRight && !document.getElementById('hmiHelpToggleBtn')) {
       const btn = document.createElement('button');
       btn.id = 'hmiHelpToggleBtn';
       btn.type = 'button';
       btn.className = 'btn help-toggle-btn';
-      btn.style.padding = '8px 10px';
       btn.addEventListener('click', toggleHelpMode);
       hmiRight.appendChild(btn);
     }

@@ -3,8 +3,8 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>FactoryBuilder Touch HMI v1.9 — Shop-Floor Operator Panel (OEE · Wafer Map · GEM)</title>
-  <link rel="stylesheet" href="/styles.css?v=12" />
+  <title>운전 화면 — FactoryBuilder</title>
+  <link rel="stylesheet" href="/styles.css?v=15" />
   <style>
     .hmi-topbar {
       display: flex; align-items: center; justify-content: space-between;
@@ -33,7 +33,7 @@
     .kpi-box {
       background: #0d1424; border: 1px solid #263450; border-radius: 10px; padding: 12px 14px;
     }
-    .kpi-lbl { font-size: 11px; color: #8b9bb8; font-weight: 700; letter-spacing: 0.04em; }
+    .kpi-lbl { font-size: 13px; color: #8b9bb8; font-weight: 700; letter-spacing: 0.04em; }
     .kpi-num { font-size: 24px; font-weight: 800; margin-top: 4px; color: #f8fafc; }
     .lot-bar-bg { width: 100%; height: 8px; background: #1e293b; border-radius: 4px; margin-top: 6px; overflow: hidden; }
     .lot-bar-fill { height: 100%; background: linear-gradient(90deg, #0ea5e9, #22c55e); width: 0%; transition: width 0.2s; }
@@ -91,21 +91,16 @@
       </div>
       <div>
         <div style="font-size:16px;font-weight:800;" id="hmiEquipTitle">설비 연결 중...</div>
-        <div style="font-size:11.5px;color:#8b9bb8;" id="hmiSubInfo">L1 Kernel: Connecting...</div>
+        <div style="font-size:11.5px;color:#8b9bb8;" id="hmiSubInfo">연결 중…</div>
       </div>
     </div>
 
-    <div style="display:flex;align-items:center;gap:10px;flex-wrap:wrap;">
-      <span id="hmiModeChip" class="badge-ok mono" style="padding:6px 10px;font-size:12px;">🧪 가상 설비</span>
-      <span id="hmiCarrierChip" class="badge-ok mono" style="padding:6px 10px;font-size:12px;">📦 LP1: FOUP-300A</span>
-      <span id="hmiGemChip" class="badge-ok mono" style="padding:6px 10px;font-size:12px;">🌐 GEM REMOTE</span>
-      <span id="hmiOeeChip" class="badge-ok mono" style="padding:6px 10px;font-size:12px;">📊 OEE --%</span>
-      <span id="hmiHealthChip" class="badge-ok mono" style="padding:6px 10px;font-size:12px;">💚 HEALTH 100%</span>
-      <select id="hmiRecipeSelect" class="recipe-select" style="padding:8px 10px;font-size:13px;"></select>
-      <span id="hmiRoleBadge" class="role-badge operator">🔒 OPERATOR (운전자)</span>
-      <button class="btn btn-reset" id="hmiRoleBtn" style="padding:8px 12px;">권한 잠금해제 (PIN)</button>
-      <button class="btn" id="hmiHistoryBtn" style="padding:8px 12px;">📋 알람 이력 · 실적</button>
-      <a class="btn" href="/" style="padding:8px 12px;text-decoration:none;">⚙️ 엔지니어링 Studio</a>
+    <div style="display:flex;align-items:center;gap:8px;">
+      <select id="hmiRecipeSelect" class="recipe-select" style="max-width:280px;" aria-label="레시피"></select>
+      <button class="btn" id="hmiHistoryBtn">알람 · 실적</button>
+      <span id="hmiRoleBadge" class="role-badge operator">운전자</span>
+      <button class="btn" id="hmiRoleBtn">잠금 풀기</button>
+      <a class="btn" href="/">설계 화면</a>
     </div>
   </header>
 
@@ -118,16 +113,15 @@
       <div id="hmiAlarmBanner" class="alarm-banner hidden" role="alert">
         <div id="hmiAlarmText" style="font-size:14px;flex:1;"></div>
         <div style="display:flex;gap:8px;flex-wrap:wrap;">
-          <button class="btn hidden" data-ops-buzzer>🔕 부저 끄기</button>
-          <button class="btn btn-unhold" data-packml="Unhold">운전 재개 (UNHOLD)</button>
-          <button class="btn btn-clear" data-packml="Clear">알람 해제 (CLEAR)</button>
+          <button class="btn hidden" data-ops-buzzer>부저 끄기</button>
+          <button class="btn btn-unhold" data-packml="Unhold">운전 재개</button>
+          <button class="btn btn-clear" data-packml="Clear">알람 해제</button>
         </div>
       </div>
       <div class="card">
         <div class="card-header">
           <div>
-            <h2>실시간 서보축 &amp; 액추에이터 운전 모니터</h2>
-            <span class="subtext">현재 엔코더 위치, 구동 상태, 공압 실린더 및 진공 흡착 실시간 피드백</span>
+            <h2>축 · 실린더 · 진공</h2>
           </div>
         </div>
         <div class="axis-bars" id="hmiAxisReadout"></div>
@@ -135,15 +129,21 @@
       </div>
 
       <div class="card" style="flex:1;">
-        <div class="card-header"><h2>병렬 공정 유닛 &amp; 실시간 비전 얼라인 모니터</h2></div>
+        <div class="card-header"><h2>지금 하는 일</h2></div>
         <div id="hmiUnitsGrid" style="display:grid;grid-template-columns:repeat(auto-fit,minmax(210px,1fr));gap:8px;margin-bottom:10px;"></div>
         <div style="display:flex;gap:12px;align-items:center;background:#080d17;border:1px solid #28344e;border-radius:8px;padding:8px 12px;">
           <img id="hmiVisionImg" src="/api/vision/latest.bmp" alt="Vision" style="width:136px;height:102px;border-radius:4px;border:1px solid #1e293b;image-rendering:pixelated;" />
           <div style="flex:1;">
-            <div style="font-weight:800;font-size:13px;" id="hmiVisionVerdict">비전 얼라인 대기 중...</div>
-            <div class="mono" style="color:#38bdf8;font-size:12px;margin-top:4px;" id="hmiVisionOffsets">ΔX: 0.000mm | ΔY: 0.000mm | Δθ: 0.00°</div>
-            <div class="mono" style="color:#94a3b8;font-size:11px;margin-top:4px;" id="hmiVisionYield">ZNCC: - | 누적 수율: 100.0%</div>
+            <div style="font-weight:800;font-size:13px;" id="hmiVisionVerdict">아직 검사하지 않았습니다</div>
+            <div class="mono" style="color:#38bdf8;font-size:12px;margin-top:4px;" id="hmiVisionOffsets"></div>
+            <div class="mono" style="color:#94a3b8;font-size:11px;margin-top:4px;" id="hmiVisionYield"></div>
           </div>
+        </div>
+        <div class="hmi-info" id="hmiInfoRow" style="margin-top:auto;padding-top:10px;">
+          <span id="hmiCarrierChip">캐리어 –</span>
+          <span id="hmiGemChip">상위 시스템 –</span>
+          <span id="hmiOeeChip">종합 효율 –</span>
+          <span id="hmiHealthChip">설비 건강도 –</span>
         </div>
       </div>
     </div>
@@ -162,12 +162,12 @@
           <div class="kpi-num" id="hmiPackMlText" style="color:#38bdf8">연결 대기</div>
         </div>
         <div class="kpi-box">
-          <div class="kpi-lbl">최근 사이클 택트타임 (TACT)</div>
-          <div class="kpi-num mono" id="hmiTactText">0.0 ms</div>
+          <div class="kpi-lbl">사이클 시간</div>
+          <div class="kpi-num mono" id="hmiTactText">0.0초</div>
         </div>
         <div class="kpi-box">
-          <div class="kpi-lbl">예상 시간당 생산량 (EST. UPH)</div>
-          <div class="kpi-num mono" id="hmiUphText" style="color:#4ade80">0 UPH</div>
+          <div class="kpi-lbl">시간당 예상 수량</div>
+          <div class="kpi-num mono" id="hmiUphText" style="color:#4ade80">0개</div>
         </div>
       </div>
 
@@ -178,31 +178,29 @@
           <span id="hmiRunHintText">설비와 연결하는 중입니다…</span>
         </div>
         <div class="touch-pad-grid">
-          <button class="touch-btn btn-reset" data-packml="Reset">원점 초기화<br><small>RESET</small></button>
-          <button class="touch-btn btn-start" data-packml="Start">자동 시작<br><small>START</small></button>
-          <button class="touch-btn btn-hold" data-packml="Hold">일시정지<br><small>HOLD</small></button>
-          <button class="touch-btn btn-unhold" data-packml="Unhold">운전 재개<br><small>UNHOLD</small></button>
-          <button class="touch-btn" style="background:#334155;border-color:#64748b;" data-packml="Stop">정지<br><small>STOP</small></button>
-          <button class="touch-btn btn-clear" data-packml="Clear">알람 해제<br><small>CLEAR</small></button>
+          <button class="touch-btn btn-reset" data-packml="Reset">원점 초기화</button>
+          <button class="touch-btn btn-start" data-packml="Start">자동 시작</button>
+          <button class="touch-btn btn-hold" data-packml="Hold">일시정지</button>
+          <button class="touch-btn btn-unhold" data-packml="Unhold">운전 재개</button>
+          <button class="touch-btn" style="background:#334155;border-color:#64748b;" data-packml="Stop">정지</button>
+          <button class="touch-btn btn-clear" data-packml="Clear">알람 해제</button>
           <button class="touch-btn touch-wide" data-ops-cycle-stop aria-pressed="false" disabled>완료 후 정지 <small>지금 만드는 제품까지 끝내고 일시정지 (다시 누르면 취소)</small></button>
-          <button class="touch-btn touch-emo" data-packml="Abort">🚨 비상정지 <small>모든 출력 즉시 차단</small></button>
+          <button class="touch-btn touch-emo" data-packml="Abort">비상정지 <small>모든 출력 즉시 차단</small></button>
         </div>
         <div id="hmiE84SimBar" style="display:grid;grid-template-columns:1fr 1fr;gap:8px;margin-top:8px;">
-          <button class="btn btn-start" id="hmiE84LoadBtn" style="padding:10px;font-weight:700;">📥 OHT/AGV 캐리어 반입 (E84 Load)</button>
-          <button class="btn btn-reset" id="hmiE84UnloadBtn" style="padding:10px;font-weight:700;">📤 OHT/AGV 캐리어 반출 (E84 Unload)</button>
+          <button class="btn" id="hmiE84LoadBtn" style="padding:12px;">캐리어 받기</button>
+          <button class="btn" id="hmiE84UnloadBtn" style="padding:12px;">캐리어 내보내기</button>
         </div>
       </div>
 
       <div class="card hmi-manual">
         <div class="card-header">
           <div>
-            <h2>수동 유지보수 조그 &amp; 액추에이터 조작 (Engineer 전용)</h2>
-            <span class="subtext">오퍼레이터 오조작 방지를 위해 엔지니어 PIN 인증 시에만 활성화됩니다.</span>
+            <h2>수동 조작</h2>
           </div>
         </div>
         <div id="hmiManualLockedBox" class="manual-lock-overlay">
-          🔒 현재 <strong>OPERATOR (운전자)</strong> 보호 모드입니다.<br/>
-          수동 축 이동 및 실린더 강제 구동은 상단 <strong>[권한 잠금해제 (PIN)]</strong> 후 사용하십시오.
+          엔지니어만 쓸 수 있습니다.<br/>위쪽 <strong>[잠금 풀기]</strong>를 누르고 PIN을 넣으세요.
         </div>
         <div id="hmiManualControlsBox" class="hidden" style="display:flex;flex-direction:column;gap:8px;overflow-y:auto;flex:1;min-height:0;"></div>
       </div>
@@ -221,10 +219,10 @@
   <div id="pinModal" class="pin-modal hidden">
     <div class="pin-dialog">
       <div style="display:flex;justify-content:space-between;align-items:center;">
-        <strong style="font-size:15px;">🔐 엔지니어 보안 PIN 입력</strong>
+        <strong style="font-size:15px;">PIN 번호를 누르세요</strong>
         <button class="btn btn-sm" id="closePinModalBtn">닫기</button>
       </div>
-      <div style="font-size:12px;color:#94a3b8;">엔지니어 또는 관리자 PIN을 입력하십시오.</div>
+      <div style="font-size:12px;color:#94a3b8;">엔지니어 또는 관리자 PIN</div>
       <input id="pinInputDisplay" type="password" class="inline-input mono" style="font-size:22px;text-align:center;letter-spacing:8px;padding:8px;" placeholder="••••" />
       <div class="pin-keypad" id="pinKeypad">
         <button class="btn pin-key" data-digit="1">1</button>
@@ -244,10 +242,11 @@
   </div>
 
   <script src="/packml-guard.js?v=4"></script>
-  <script src="/glossary.js?v=5"></script>
-  <script src="/live-ops.js?v=1"></script>
+  <script src="/glossary.js?v=7"></script>
+  <script src="/dialogs.js?v=1"></script>
+  <script src="/live-ops.js?v=2"></script>
   <script src="/history-view.js?v=1"></script>
-  <script src="/hmi.js?v=5"></script>
-  <script src="/tooltip.js?v=4"></script>
+  <script src="/hmi.js?v=6"></script>
+  <script src="/tooltip.js?v=11"></script>
 </body>
 </html>

@@ -152,7 +152,7 @@
   function enhanceFsmWorkbenchSplitter() {
     const workbench = document.querySelector('.fsm-workbench');
     const canvasWrap = document.getElementById('fsmCanvasWrap');
-    const inspector = document.getElementById('nodeInspector');
+    const inspector = document.getElementById('fsmSidePanel');
     if (!workbench || !canvasWrap || !inspector || workbench.dataset.fbWbEnhanced === '1') return;
 
     workbench.dataset.fbWbEnhanced = '1';
@@ -222,91 +222,6 @@
     const resetFn = () => {
       inspector.style.width = '';
       saveValue('inspector:width', null);
-    };
-
-    splitter.addEventListener('dblclick', ev => {
-      ev.preventDefault();
-      resetFn();
-      notifyPaneResized(true);
-    });
-
-    resetCallbacks.push(resetFn);
-  }
-
-  // 3. Tab 1 Right Column: Live Mechanism Status (Top) <-> Fault Injection (Bottom) Splitter
-  function enhanceTwinRightColumnSplitter() {
-    const rightCol = document.querySelector('#tab-twin .right-column');
-    const twinPanel = rightCol?.querySelector('.twin-panel');
-    const faultPanel = rightCol?.querySelector('.fault-panel');
-    const mechScroll = document.getElementById('liveMechanismScroll');
-    if (!rightCol || !twinPanel || !faultPanel || !mechScroll) return;
-    if (rightCol.dataset.fbRowEnhanced === '1') return;
-
-    rightCol.dataset.fbRowEnhanced = '1';
-    rightCol.classList.add('fb-resizable-col-stack');
-
-    const splitter = document.createElement('div');
-    splitter.className = 'fb-splitter fb-splitter-row';
-    splitter.setAttribute('role', 'separator');
-    splitter.setAttribute('aria-orientation', 'horizontal');
-    splitter.title = '드래그: 기구 상태 창 ⇅ 결함 주입 창 높이 조절 | 더블클릭: 기본 높이 복원';
-    splitter.innerHTML = '<span class="fb-splitter-grip-h"></span>';
-
-    twinPanel.insertAdjacentElement('afterend', splitter);
-
-    const applyMechHeight = px => {
-      const val = px ? `${px}px` : '';
-      mechScroll.style.maxHeight = val;
-      mechScroll.style.height = val;
-    };
-
-    const savedH = parseInt(loadSaved('height:mech-status'), 10);
-    if (Number.isFinite(savedH) && savedH >= 90 && savedH <= 700) {
-      applyMechHeight(savedH);
-    }
-
-    let dragging = false;
-    let startY = 0;
-    let startH = 180;
-
-    splitter.addEventListener('pointerdown', ev => {
-      if (ev.button !== 0) return;
-      ev.preventDefault();
-      ev.stopPropagation();
-      dragging = true;
-      startY = ev.clientY;
-      startH = mechScroll.getBoundingClientRect().height || 180;
-      splitter.classList.add('active');
-      splitter.setPointerCapture(ev.pointerId);
-      beginDragState('row');
-    });
-
-    splitter.addEventListener('pointermove', ev => {
-      if (!dragging) return;
-      const nextH = Math.round(Math.max(90, Math.min(700, startH + (ev.clientY - startY))));
-      applyMechHeight(nextH);
-      notifyPaneResized(false);
-    });
-
-    const stopDrag = ev => {
-      if (!dragging) return;
-      dragging = false;
-      splitter.classList.remove('active');
-      if (ev?.pointerId !== undefined && splitter.hasPointerCapture(ev.pointerId)) {
-        splitter.releasePointerCapture(ev.pointerId);
-      }
-      endDragState();
-      const curH = parseInt(mechScroll.style.height || '', 10);
-      if (Number.isFinite(curH)) saveValue('height:mech-status', curH);
-      notifyPaneResized(true);
-    };
-
-    splitter.addEventListener('pointerup', stopDrag);
-    splitter.addEventListener('pointercancel', stopDrag);
-
-    const resetFn = () => {
-      applyMechHeight(null);
-      saveValue('height:mech-status', null);
     };
 
     splitter.addEventListener('dblclick', ev => {
@@ -413,13 +328,10 @@
 
   function enhanceAllHeightTargets() {
     const specs = [
-      { sel: '.fsm-workbench', key: 'h:fsm-workbench', min: 320, max: 1400 },
       { sel: '#axesConfigContainer', key: 'h:axes-config', min: 150, max: 1100 },
       { sel: '#ioMatrixContainer', key: 'h:io-matrix', min: 110, max: 900 },
       { sel: '#ladderRungsContainer', key: 'h:ladder-rungs', min: 110, max: 900 },
       { sel: '#codeViewerContent', key: 'h:code-viewer', min: 160, max: 1200 },
-      { sel: '#semanticDiffTable', wrap: 'div', key: 'h:sem-diff-tbl', min: 90, max: 750 },
-      { sel: '#unifiedDiffViewer', key: 'h:uni-diff', min: 120, max: 950 },
       { sel: '#driverCardsContainer', key: 'h:drv-cards', min: 160, max: 1100 },
       { sel: '#etherCatBrowserBox', key: 'h:ec-box', min: 180, max: 1100 },
       { sel: '#secsGemConsole', key: 'h:gem-console', min: 160, max: 1100 },
@@ -469,9 +381,7 @@
       const tabPanel = grid.closest('.tab-panel');
       const tabId = tabPanel?.id || `grid-${idx}`;
       let defPct = 60.0; // 1.5fr / (1.5fr + 1fr)
-      if (grid.classList.contains('twin-tab-grid')) {
-        defPct = 71.5;   // Expanded FSM workbench width
-      } else if (tabId === 'tab-trace-apc') {
+      if (tabId === 'tab-trace-apc') {
         defPct = 53.3;   // 1.12fr / (1.12fr + 0.98fr)
       } else if (tabId === 'tab-rt-scurve') {
         defPct = 53.5;   // 1.15fr / (1.15fr + 1fr)
@@ -494,9 +404,6 @@
     // Enhance Tab 1 FSM Canvas <-> Side Node Inspector Drawer
     enhanceFsmWorkbenchSplitter();
 
-    // Enhance Tab 1 Right Column Digital Twin <-> Fault Injection
-    enhanceTwinRightColumnSplitter();
-
     // Enhance Internal Charts, Viewports, Code Viewers & Scroll Tables
     enhanceAllHeightTargets();
 
@@ -505,7 +412,7 @@
       resetAllPaneLayouts();
       const toast = document.getElementById('manualFeedbackToast');
       if (toast) {
-        toast.textContent = '📐 모든 내부 창의 가로·세로 크기가 기본 비율로 초기화되었습니다.';
+        toast.textContent = '창 크기를 처음대로 되돌렸습니다.';
         toast.className = 'toast ok';
         toast.classList.remove('hidden');
         setTimeout(() => toast.classList.add('hidden'), 2600);

@@ -29,7 +29,7 @@
     equipment: { label: '설비 기본', path: 'equipment' },
     axes: {
       label: '축', path: 'axes', kind: 'axis', word: '축', identifier: true,
-      hint: '포지션(티칭 위치)은 [I/O · 티칭 · 인터락] 탭에서 편집합니다. 원점 순서는 작은 번호가 먼저이고, 같은 번호는 함께 움직입니다. 보통 Z축을 먼저 보냅니다.',
+      hint: '포지션(티칭 위치)은 [티칭 · 수동 조작] 화면에서 정합니다. 원점 순서는 작은 번호가 먼저이고, 같은 번호는 함께 움직입니다. 보통 Z축을 먼저 보냅니다.',
       cols: [
         col('axisIndex', '축 번호', 'int', { min: 0, max: 15, tip: '모션 보드·가상 설비의 축 번호 (0~15). 축마다 달라야 합니다.' }),
         col('name', '설명', 'text', { wide: true }), col('unit', '단위', 'text', { short: true, list: ['mm', 'deg', 'um'] }),
@@ -51,7 +51,7 @@
     },
     io: {
       label: 'I/O', path: 'ioPoints', kind: 'io', word: 'I/O', identifier: true,
-      hint: '통신 드라이버와 PLC 주소는 [통신] 탭에서 정합니다. 아날로그 값 = 원시값 ÷ 배율 + 오프셋.',
+      hint: '통신 드라이버와 PLC 주소는 [PLC · 통신] 화면에서 정합니다. 아날로그 값 = 원시값 ÷ 배율 + 오프셋.',
       cols: [
         col('direction', '방향', 'select', { options: () => [['DI', 'DI 입력'], ['DO', 'DO 출력'], ['AI', 'AI 아날로그 입력'], ['AO', 'AO 아날로그 출력']] }),
         col('channel', '채널', 'int', { min: 0 }), col('description', '설명', 'text', { wide: true }),
@@ -77,7 +77,7 @@
     recipes: { label: '레시피', path: 'recipes', kind: 'recipe', word: '레시피' },
     units: {
       label: '유닛', path: 'units', kind: 'unit', word: '유닛',
-      hint: '스텝은 [동작 순서] 탭에서 편집합니다. 유닛은 위에 있는 것부터 차례로 처리합니다.',
+      hint: '스텝은 [동작 순서] 화면에서 편집합니다. 유닛은 위에 있는 것부터 차례로 처리합니다.',
       cols: [
         col('name', '설명', 'text', { wide: true }),
         col('initialStateId', '시작 스텝', 'select', { options: u => (u.states || []).map(s => [s.id, `${s.id} ${s.name}`]) }),
@@ -494,7 +494,7 @@
       const stId = parts[2] === 'states' ? parts[3] : parts[2];
       return host.gotoState(ui, P().units[ui].states.find(s => same(s.id, stId))?.id || P().units[ui].initialStateId);
     }
-    if (parts[0] === 'interlocks') return host.gotoTab('tab-hal');
+    if (parts[0] === 'interlocks') return host.gotoTab('tab-interlock');
     if (parts[0] === 'fieldDrivers' || parts[2] === 'motion') return host.gotoTab('tab-drivers');
     const key = Object.keys(SECTIONS).find(k => SECTIONS[k].path === parts[0]);
     if (!key) return;

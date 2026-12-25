@@ -4,68 +4,74 @@
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <title>FactoryBuilder Studio</title>
-  <link rel="stylesheet" href="/styles.css?v=12" />
+  <link rel="stylesheet" href="/styles.css?v=15" />
 </head>
 <body>
   <header class="topbar">
-    <div class="brand-block">
-      <div class="brand-logo">FB</div>
-      <div>
-        <div class="brand-title">
-          FactoryBuilder Studio <span class="version-tag">v1.9.0</span>
-          <span class="active-project-chip mono" id="activeProjectPathChip">templates/semi-pick-and-place</span>
-        </div>
-        <div class="brand-sub" id="equipTitle">Loading Equipment Project...</div>
+    <button class="brand-logo" id="brandHome" title="홈으로">FB</button>
+    <div class="menu-wrap">
+      <button class="project-btn" data-menu="projectMenu" aria-haspopup="menu" aria-expanded="false" title="프로젝트 메뉴">
+        <span class="project-btn-text"><strong id="equipTitle">프로젝트를 불러오는 중…</strong><small id="activeProjectPathChip"></small></span>
+        <svg class="caret" viewBox="0 0 12 12" aria-hidden="true"><path d="M2.5 4.5 6 8l3.5-3.5"/></svg>
+      </button>
+      <div class="menu" id="projectMenu" hidden>
+        <button id="btnProjectNew">새 프로젝트…<kbd>Alt+N</kbd></button>
+        <button id="btnProjectOpen">열기…<kbd>Ctrl+O</kbd></button>
+        <button id="btnProjectSaveAs">다른 이름으로 저장…<kbd>Ctrl+Shift+S</kbd></button>
+        <button id="btnProjectExport">파일로 내보내기</button>
+        <div class="menu-label">바로 열기</div>
+        <div id="projectMenuList"></div>
       </div>
     </div>
-
-    <!-- 프로젝트 편집 영역: 파일 · 프로젝트/레시피 · 권한 · 다른 화면 열기 (설비 운전 버튼은 아래 운전 바로 분리) -->
-    <div class="studio-tools">
-      <div class="project-file-bar" id="projectFileBar">
-        <button class="btn btn-sm btn-project-new" id="btnProjectNew" title="새 설비 프로젝트 생성 (Alt+N)">📄 새 프로젝트</button>
-        <button class="btn btn-sm btn-project-open" id="btnProjectOpen" title="저장된 프로젝트 또는 로컬 JSON 파일 열기 (Ctrl+O)">📂 열기</button>
-        <button class="btn btn-sm btn-save" id="globalSaveBtn" title="정적 검증 후 현재 프로젝트 저장 및 핫리로드 (Ctrl+S)">💾 저장</button>
-        <button class="btn btn-sm btn-project-saveas" id="btnProjectSaveAs" title="다른 이름으로 저장 또는 PC 파일(.fbproj.json) 내보내기 (Ctrl+Shift+S)">📑 다른 이름 저장</button>
-        <span class="file-bar-sep"></span>
-        <button class="btn btn-sm btn-undo-redo" id="globalUndoBtn" disabled title="실행 취소할 편집 내역이 없습니다 (Ctrl+Z)">↩️ 취소</button>
-        <button class="btn btn-sm btn-undo-redo" id="globalRedoBtn" disabled title="다시 실행할 편집 내역이 없습니다 (Ctrl+Y)">↪️ 재실행</button>
-      </div>
-      <select id="templateSelect" class="recipe-select" title="활성 프로젝트 / 설비 도메인 템플릿 빠른 전환"></select>
-      <select id="studioRoleSelect" class="recipe-select" title="활성 보안 권한 등급 (RBAC)">
-        <option value="Engineer" selected>🔓 Engineer</option>
-        <option value="Operator">🔒 Operator (잠금)</option>
-        <option value="Admin">🛡️ Admin</option>
+    <div class="save-group">
+      <button class="btn btn-save" id="globalSaveBtn" title="검사한 뒤 저장하고 설비에 바로 반영합니다 (Ctrl+S)">저장</button>
+      <button class="btn btn-icon" id="globalUndoBtn" disabled aria-label="실행 취소"><svg class="ic" viewBox="0 0 24 24" aria-hidden="true"><path d="M8 5 3.5 9.5 8 14M4 9.5h10a5.5 5.5 0 0 1 0 11h-3"/></svg></button>
+      <button class="btn btn-icon" id="globalRedoBtn" disabled aria-label="다시 실행"><svg class="ic" viewBox="0 0 24 24" aria-hidden="true"><path d="M16 5l4.5 4.5L16 14M20 9.5H10a5.5 5.5 0 0 0 0 11h3"/></svg></button>
+      <button class="version-chip" id="versionChip" title="버전 기록을 엽니다">버전 <b id="versionNow">–</b><span id="dirtyIndicator" class="dirty-badge hidden">저장 안 한 변경</span></button>
+    </div>
+    <button id="issueBadge" class="issue-badge hidden" title="누르면 고칠 곳으로 갑니다"></button>
+    <div class="topbar-right">
+      <span class="ws-state"><span id="wsStatusDot" class="ws-dot offline"></span><span id="wsStatusText">연결 중</span></span>
+      <select id="studioRoleSelect" class="recipe-select" title="권한" aria-label="권한">
+        <option value="Engineer" selected>엔지니어</option>
+        <option value="Operator">운전자 (편집 잠금)</option>
+        <option value="Admin">관리자</option>
       </select>
-      <button class="btn btn-sm" id="btnViewLevel">👁 기본 보기</button>
-      <button class="btn btn-sm" id="btnGlossary" title="이 프로그램의 용어를 현장(PLC) 용어로 풀어 줍니다">📖 용어 사전</button>
-      <button class="btn btn-sm" id="btnStartGuide" title="처음부터 설비를 만드는 순서를 단계별로 안내합니다">🧭 시작 가이드</button>
-      <a class="btn btn-sm" href="/hmi.html" target="_blank" style="text-decoration:none;" title="현장 오퍼레이터용 전용 터치 패널 열기">🖥️ 터치 HMI</a>
+      <div class="menu-wrap">
+        <button class="btn" data-menu="helpMenu" aria-haspopup="menu" aria-expanded="false">도움말 <svg class="caret" viewBox="0 0 12 12" aria-hidden="true"><path d="M2.5 4.5 6 8l3.5-3.5"/></svg></button>
+        <div class="menu menu-right" id="helpMenu" hidden>
+          <button id="btnStartGuide">처음이신가요? 진행 순서 보기</button>
+          <button id="btnGlossary">용어 사전</button>
+          <span id="helpModeSlot"></span>
+          <button id="resetPaneLayoutBtn">창 크기 처음대로</button>
+        </div>
+      </div>
+      <a class="btn" href="/hmi.html" target="_blank" title="작업자용 터치 화면을 새 창으로 엽니다">운전 화면 ↗</a>
     </div>
   </header>
 
   <!-- 설비 운전 바: 실제 설비를 움직이는 명령과 상태는 이 한 줄에만 모은다 -->
   <div class="run-bar" role="toolbar" aria-label="설비 운전">
-    <span class="run-bar-title">설비 운전</span>
     <div class="run-bar-status">
+      <span class="packml-pill state-stopped" id="packMlBadge" title="설비 운전 상태">연결 대기</span>
       <span class="term-q" data-term="PackML" title="운전 상태란?">?</span>
-      <span class="packml-pill state-stopped" id="packMlBadge" title="설비 운전 상태 (PackML 표준 상태)">연결 대기</span>
-      <span class="run-chip" title="비상정지 회로 상태">비상정지 <strong class="badge-ok" id="estopBadge">정상</strong></span>
-      <span class="run-chip sim-chip" id="simChip" title="가상 설비가 센서·축 응답을 만들어 내는 중입니다. 화면의 센서 값·응답시간·품질 데이터는 실제 장비 측정값이 아닙니다.">🧪 가상 설비</span>
-      <span class="run-chip real-chip hidden" id="realChip" title="실장비 모드: 입력은 통신 드라이버에서만 받고 출력은 실제 장비로 나갑니다.">🏭 실장비</span>
+      <span class="run-chip sim-chip" id="simChip" title="가상 설비가 센서·축 응답을 만들어 내는 중입니다. 화면의 센서 값·응답시간·품질 데이터는 실제 장비 측정값이 아닙니다.">가상 설비</span>
+      <span class="run-chip real-chip hidden" id="realChip" title="실장비 모드: 입력은 통신 드라이버에서만 받고 출력은 실제 장비로 나갑니다.">실장비</span>
       <span class="run-chip" title="이번 생산(LOT)에서 만든 수량 / 목표 수량">생산 <strong class="mono" id="lotCountVal">0 / 0개</strong></span>
     </div>
-    <select id="recipeSelect" class="recipe-select" title="생산 조건(레시피): 제품별 속도·대기시간·허용오차 묶음"></select>
+    <select id="recipeSelect" class="recipe-select" title="레시피: 제품별 속도·대기시간·허용오차 묶음" aria-label="레시피"></select>
     <div class="run-bar-cmds">
-      <button class="btn btn-reset" data-packml="Reset">원점 초기화<small>RESET</small></button>
-      <button class="btn btn-start" data-packml="Start">자동 시작<small>START</small></button>
-      <button class="btn btn-hold" data-packml="Hold">일시정지<small>HOLD</small></button>
-      <button class="btn btn-unhold" data-packml="Unhold">운전 재개<small>UNHOLD</small></button>
-      <button class="btn btn-stop" data-packml="Stop">정지<small>STOP</small></button>
-      <button class="btn" data-ops-cycle-stop aria-pressed="false" disabled title="지금 만드는 제품을 끝까지 만들고 일시정지합니다. 다시 누르면 취소합니다.">완료 후 정지<small>CYCLE STOP</small></button>
-      <button class="btn btn-clear" data-packml="Clear">알람 해제<small>CLEAR</small></button>
+      <button class="btn btn-reset" data-packml="Reset">원점 초기화</button>
+      <button class="btn btn-start" data-packml="Start">자동 시작</button>
+      <button class="btn btn-hold" data-packml="Hold">일시정지</button>
+      <button class="btn btn-unhold" data-packml="Unhold">운전 재개</button>
+      <button class="btn" data-packml="Stop">정지</button>
+      <button class="btn" data-ops-cycle-stop aria-pressed="false" disabled title="지금 만드는 제품을 끝까지 만들고 일시정지합니다. 다시 누르면 취소합니다.">완료 후 정지</button>
+      <button class="btn btn-clear" data-packml="Clear">알람 해제</button>
     </div>
     <span class="run-bar-hal" data-level="expert" id="halChip" title="I/O 처리 엔진">I/O 엔진: <span id="halBackendBadge">연결 중…</span></span>
-    <button class="btn btn-abort run-bar-emo" data-packml="Abort">🛑 비상정지</button>
+    <span class="run-chip estop-chip" title="비상정지 회로 상태">비상정지 <strong class="badge-ok" id="estopBadge">정상</strong></span>
+    <button class="btn btn-abort run-bar-emo" data-packml="Abort">비상정지</button>
   </div>
   <div class="run-hint" id="runHint" role="status" aria-live="polite">
     <span class="run-hint-tag">다음 할 일</span>
@@ -85,113 +91,96 @@
   </div>
   <div id="manualFeedbackToast" class="toast hidden" style="margin:6px 16px 0 16px;"></div>
 
-  <!-- 2단 내비게이션: 작업 단계(모드) → 세부 화면. 전문 진단 화면은 "고급"에 둔다 -->
-  <nav class="tabbar">
-    <div class="mode-bar" role="tablist" aria-label="작업 단계">
-      <button class="mode-btn active" data-mode="design" title="설비 동작 순서(시퀀스)를 그리고 코드를 만듭니다">✏️ 설계</button>
-      <button class="mode-btn" data-mode="connect" title="축 티칭, I/O 수동 조작, PLC·카메라 등 실제 장비 연결">🔌 연결 · 티칭</button>
-      <button class="mode-btn" data-mode="verify" title="출하 전 자동 점검과 신호 파형으로 동작을 확인합니다">🧪 검증</button>
-      <button class="mode-btn" data-mode="analyze" title="생산 실적·품질·물류·추적 데이터를 확인합니다">📊 생산·분석</button>
-      <button class="mode-btn mode-btn-adv" data-level="expert" data-mode="advanced" title="모션 궤적·제어 주기 진단과 변경 기록 (전문가용)">⚙ 고급</button>
-      <div class="tabbar-right">
-        <button class="btn btn-sm" id="resetPaneLayoutBtn" title="마우스로 조절한 모든 내부 창 가로·세로 크기를 기본 비율로 초기화">📐 창 초기화</button>
-        <button id="issueBadge" class="issue-badge hidden" title="누르면 고칠 곳을 봅니다"></button>
-        <span id="dirtyIndicator" class="dirty-badge hidden">● 미저장 변경사항 있음</span>
-        <span id="wsStatusDot" class="ws-dot offline"></span>
-        <span id="wsStatusText" class="ws-text">서버 연결 안 됨</span>
-      </div>
+  <div class="shell">
+  <nav class="side-nav" id="sideNav" aria-label="화면 고르기">
+    <div class="nav-group">
+      <button class="tab-btn" data-mode="home" data-tab="tab-home" title="진행 순서, 고칠 것, 최근 버전"><svg class="ic" viewBox="0 0 24 24" aria-hidden="true"><path d="M3 11 12 4l9 7M6 9.5V20h12V9.5M10 20v-6h4v6"/></svg><span>홈</span></button>
+      <button class="tab-btn" data-mode="home" data-tab="tab-versions" title="저장할 때마다 남은 버전을 비교하고 되돌립니다"><svg class="ic" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 21a9 9 0 1 0 0-18 9 9 0 0 0 0 18ZM12 7v5l3.5 2"/></svg><span>버전 기록</span></button>
     </div>
-    <div class="subtab-bar">
-      <button class="tab-btn active" data-mode="design" data-tab="tab-twin" title="스텝(상태)과 전이 조건으로 설비 동작 순서를 그립니다. PLC의 SFC/스텝 시퀀스와 같은 개념입니다.">동작 순서 (시퀀스)</button>
-      <button class="tab-btn" data-level="expert" data-mode="design" data-tab="tab-codegen" title="설계를 검사해 제어 코드를 만들고, 이전 버전과 무엇이 바뀌었는지 비교합니다">코드 생성 · 버전 비교</button>
-      <button class="tab-btn" data-mode="connect" data-tab="tab-equipment" title="축·실린더·진공·I/O·신호·알람·레시피·유닛을 추가하고 이름을 바꾸거나 지웁니다. 이름을 바꾸면 쓰이는 곳도 함께 바뀝니다">설비 구성</button>
-      <button class="tab-btn" data-mode="connect" data-tab="tab-hal" title="축 위치 티칭, 실린더·입출력 수동 조작, 인터락(래더) 규칙">I/O · 티칭 · 인터락</button>
-      <button class="tab-btn" data-mode="connect" data-tab="tab-drivers" title="PLC·CNC·필드버스 통신과 상위 시스템(SECS/GEM) 연결">통신 (PLC · 상위 연결)</button>
-      <button class="tab-btn" data-mode="connect" data-tab="tab-vision" title="카메라 검사와 카메라-로봇 좌표 맞춤(캘리브레이션)">비전 · 카메라 보정</button>
-      <button class="tab-btn" data-mode="verify" data-tab="tab-fat" title="출하 전 점검(FAT): 비상정지·인터락·알람 복구가 제대로 되는지 자동으로 시험합니다">출하 전 자동 점검 (FAT)</button>
-      <button class="tab-btn" data-mode="verify" data-tab="tab-scope" title="센서·출력 신호가 시간에 따라 어떻게 바뀌는지 파형으로 봅니다">신호 파형</button>
-      <button class="tab-btn" data-mode="analyze" data-tab="tab-history" title="지난 알람과 생산 실적을 기간별로 찾고 CSV로 내보냅니다">알람 이력 · 생산 실적</button>
-      <button class="tab-btn" data-mode="analyze" data-tab="tab-wafer-oee" title="설비 종합 효율(OEE: 가동률×성능×양품률)과 제품 맵">가동률 (OEE) · 제품 맵</button>
-      <button class="tab-btn" data-mode="analyze" data-tab="tab-spc" title="품질 관리도(SPC)와 부품 고장 예측">품질 관리 · 고장 예측</button>
-      <button class="tab-btn" data-level="expert" data-mode="analyze" data-tab="tab-logistics" title="반송·물류 흐름과 라인 전체 상태">물류 · 라인 상태</button>
-      <button class="tab-btn" data-level="expert" data-mode="analyze" data-tab="tab-trace-apc" title="자재 이력 추적, 공정 자동 보정, 사고 직전 기록(블랙박스)">자재 추적 · 보정 · 블랙박스</button>
-      <button class="tab-btn" data-mode="advanced" data-tab="tab-rt-scurve" title="모션 가감속 곡선과 제어 주기(실시간성) 진단 — 전문가용">모션 궤적 · 제어 주기 진단</button>
-      <button class="tab-btn" data-mode="advanced" data-tab="tab-logs" title="누가 언제 무엇을 바꾸고 눌렀는지 기록">변경·조작 기록</button>
+    <div class="nav-group">
+      <button class="mode-btn" data-mode="design">1. 설계</button>
+      <button class="tab-btn" data-mode="design" data-tab="tab-equipment" title="축·실린더·진공·I/O·신호·알람·레시피·유닛을 추가하고 이름을 바꿉니다"><svg class="ic" viewBox="0 0 24 24" aria-hidden="true"><path d="M4 7h16M4 12h16M4 17h16M8 5v4M15 10v4M10 15v4"/></svg><span>설비 구성</span></button>
+      <button class="tab-btn" data-mode="design" data-tab="tab-twin" title="스텝과 조건으로 설비 동작 순서(시퀀스)를 그립니다. PLC의 SFC와 같은 개념입니다"><svg class="ic" viewBox="0 0 24 24" aria-hidden="true"><path d="M4 4h6v5H4zM14 15h6v5h-6zM7 9v8.5h7M14 4h6v5h-6zM10 6.5h4"/></svg><span>동작 순서</span></button>
+      <button class="tab-btn" data-mode="design" data-tab="tab-interlock" title="부딪히거나 위험한 동작을 막는 안전 조건"><svg class="ic" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 3l7 3v5c0 5-3 8-7 10-4-2-7-5-7-10V6zM9 12l2 2 4-4"/></svg><span>인터락</span></button>
+      <button class="tab-btn" data-level="expert" data-mode="design" data-tab="tab-codegen" title="설계를 검사해 제어 코드를 만듭니다"><svg class="ic" viewBox="0 0 24 24" aria-hidden="true"><path d="M8 7l-5 5 5 5M16 7l5 5-5 5M13.5 5l-3 14"/></svg><span>코드 생성</span></button>
+    </div>
+    <div class="nav-group">
+      <button class="mode-btn" data-mode="connect">2. 연결</button>
+      <button class="tab-btn" data-mode="connect" data-tab="tab-hal" title="축 위치 맞추기, 실린더·입출력을 직접 움직여 보기"><svg class="ic" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 19a7 7 0 1 0 0-14 7 7 0 0 0 0 14ZM12 2v5M12 17v5M2 12h5M17 12h5"/></svg><span>티칭 · 수동 조작</span></button>
+      <button class="tab-btn" data-mode="connect" data-tab="tab-drivers" title="실제 PLC 연결, I/O 주소, 상위 시스템 연결"><svg class="ic" viewBox="0 0 24 24" aria-hidden="true"><path d="M9 3v5M15 3v5M6 8h12v3a6 6 0 0 1-12 0zM12 17v4"/></svg><span>PLC · 통신</span></button>
+      <button class="tab-btn" data-mode="connect" data-tab="tab-vision" title="카메라 검사와 카메라-축 좌표 맞추기"><svg class="ic" viewBox="0 0 24 24" aria-hidden="true"><path d="M4 7h4l1.5-2h5L16 7h4v12H4zM12 16a3.5 3.5 0 1 0 0-7 3.5 3.5 0 0 0 0 7Z"/></svg><span>카메라</span></button>
+    </div>
+    <div class="nav-group">
+      <button class="mode-btn" data-mode="verify">3. 시험</button>
+      <button class="tab-btn" data-mode="verify" data-tab="tab-fat" title="비상정지·인터락·알람 복구를 자동으로 시험하고 성적서를 만듭니다 (FAT)"><svg class="ic" viewBox="0 0 24 24" aria-hidden="true"><path d="M5 4h14v17H5zM9 3h6v3H9zM8.5 13l2.5 2.5 4.5-5"/></svg><span>자동 점검</span></button>
+      <button class="tab-btn" data-mode="verify" data-tab="tab-scope" title="축 위치·속도·진공이 시간에 따라 어떻게 바뀌는지"><svg class="ic" viewBox="0 0 24 24" aria-hidden="true"><path d="M2 12h4l3-8 5 16 3-8h5"/></svg><span>신호 파형</span></button>
+    </div>
+    <div class="nav-group">
+      <button class="mode-btn" data-mode="analyze">4. 생산</button>
+      <button class="tab-btn" data-mode="analyze" data-tab="tab-history" title="지난 알람과 생산 실적을 찾고 CSV로 받습니다"><svg class="ic" viewBox="0 0 24 24" aria-hidden="true"><path d="M6 16V11a6 6 0 0 1 12 0v5l2 2H4zM10 21h4"/></svg><span>알람 · 생산 이력</span></button>
+      <button class="tab-btn" data-mode="analyze" data-tab="tab-wafer-oee" title="설비 종합 효율(OEE)과 제품별 양품/불량"><svg class="ic" viewBox="0 0 24 24" aria-hidden="true"><path d="M4 18a9 9 0 1 1 16 0M12 15l4-5"/></svg><span>가동률 · 제품 맵</span></button>
+      <button class="tab-btn" data-mode="analyze" data-tab="tab-spc" title="품질 관리도(SPC)와 부품 상태"><svg class="ic" viewBox="0 0 24 24" aria-hidden="true"><path d="M4 4v16h16M8 16v-4M12 16V8M16 16v-6"/></svg><span>품질 · 고장 예측</span></button>
+      <button class="tab-btn" data-level="expert" data-mode="analyze" data-tab="tab-logistics" title="반송과 라인 전체 상태"><svg class="ic" viewBox="0 0 24 24" aria-hidden="true"><path d="M3 6h11v10H3zM14 10h4l3 3v3h-7zM7 19a2 2 0 1 0 0-4 2 2 0 0 0 0 4ZM17 19a2 2 0 1 0 0-4 2 2 0 0 0 0 4Z"/></svg><span>물류 · 라인</span></button>
+      <button class="tab-btn" data-level="expert" data-mode="analyze" data-tab="tab-trace-apc" title="자재 이력, 공정 자동 보정, 사고 직전 기록"><svg class="ic" viewBox="0 0 24 24" aria-hidden="true"><path d="M9 15l6-6M8 11l-3 3a3.5 3.5 0 0 0 5 5l3-3M16 13l3-3a3.5 3.5 0 0 0-5-5l-3 3"/></svg><span>자재 추적</span></button>
+    </div>
+    <div class="nav-group" data-level="expert">
+      <button class="mode-btn" data-mode="advanced">고급</button>
+      <button class="tab-btn" data-mode="advanced" data-tab="tab-rt-scurve" title="가감속 곡선과 제어 주기 진단"><svg class="ic" viewBox="0 0 24 24" aria-hidden="true"><path d="M3 20c8 0 6-16 18-16M3 20h18"/></svg><span>모션 · 제어 주기</span></button>
+      <button class="tab-btn" data-mode="advanced" data-tab="tab-logs" title="누가 언제 무엇을 바꾸고 눌렀는지"><svg class="ic" viewBox="0 0 24 24" aria-hidden="true"><path d="M8 6h12M8 12h12M8 18h12M4 6h.01M4 12h.01M4 18h.01"/></svg><span>변경 · 조작 기록</span></button>
+    </div>
+    <div class="nav-foot">
+      <button class="nav-foot-btn" id="btnViewLevel"></button>
+      <button class="nav-foot-btn" id="btnNavCollapse"></button>
     </div>
   </nav>
 
   <main class="workspace">
+    <section id="tab-home" class="tab-panel"><div id="homeView" class="home-root"></div></section>
+    <section id="tab-versions" class="tab-panel"><div id="versionsView" class="ver-root"></div></section>
     <!-- TAB 1: Multi-Unit Visual FSM Authoring, Step Debugger & Digital Twin -->
     <section id="tab-twin" class="tab-panel active">
-      <div class="split-grid twin-tab-grid">
-        <div class="card fsm-panel">
-          <!-- Parallel Units Live Strip (Supports Drag & Drop Inter-Unit Linking) -->
-          <div class="unit-strip-bar">
-            <div class="unit-cards" id="unitSelectorStrip"></div>
-            <div style="display:flex;gap:6px;flex-shrink:0;">
-              <button class="btn btn-sm btn-save" id="toggleMultiUnitViewBtn">🌐 전체 유닛 보기</button>
-              <button class="btn btn-sm" id="addUnitBtn">+ 유닛 추가</button>
-            </div>
+      <div class="card fsm-panel">
+        <div class="unit-strip-bar">
+          <div class="unit-cards" id="unitSelectorStrip"></div>
+          <button class="btn" id="addUnitBtn" title="동시에 따로 움직이는 동작 묶음을 하나 더 만듭니다">+ 유닛</button>
+        </div>
+        <div class="canvas-toolbar">
+          <div class="toolbar-group">
+            <button class="btn btn-primary" id="addStateBtn" title="새 스텝을 추가합니다">+ 스텝 추가</button>
+            <button class="btn" id="connectEdgeBtn" title="스텝 두 개를 차례로 눌러 다음 스텝으로 넘어가는 연결을 만듭니다">→ 연결선 그리기</button>
+            <button class="btn" data-level="expert" id="toggleBpBtn" title="고른 스텝에 도달하면 자동으로 멈추게 합니다 (브레이크포인트)">● 멈춤점</button>
+            <button class="btn btn-danger-outline" id="deleteStateBtn" title="고른 스텝과 그 연결선을 지웁니다. 잘못 지우면 Ctrl+Z">스텝 삭제</button>
           </div>
-
-          <!-- Authoring & Step Debugger Toolbar -->
-          <div class="canvas-toolbar">
-            <div class="toolbar-group">
-              <button class="btn btn-sm btn-undo-redo" id="canvasUndoBtn" disabled title="실행 취소할 편집 내역이 없습니다 (Ctrl+Z)">↩️ 실행 취소</button>
-              <button class="btn btn-sm btn-undo-redo" id="canvasRedoBtn" disabled title="다시 실행할 편집 내역이 없습니다 (Ctrl+Y)">↪️ 다시 실행</button>
-              <span class="file-bar-sep"></span>
-              <button class="btn btn-sm" id="addStateBtn" title="새 스텝(상태)을 추가합니다">+ 스텝 추가</button>
-              <button class="btn btn-sm" id="connectEdgeBtn" title="스텝 두 개를 차례로 클릭해 다음 스텝으로 넘어가는 연결(전이)을 만듭니다">→ 연결선 그리기</button>
-              <button class="btn btn-sm" data-level="expert" id="toggleBpBtn" title="선택한 스텝에 도달하면 자동으로 멈추게 합니다 (브레이크포인트)">● 멈춤점</button>
-              <button class="btn btn-sm btn-danger-outline" id="deleteStateBtn">선택 스텝 삭제</button>
-              <button class="btn btn-sm" id="fitFsmCanvasBtn">🎯 화면 맞춤</button>
-            </div>
-            <div class="toolbar-group debug-group">
-              <button class="btn btn-sm" id="toggleStepModeBtn" title="연속 실행 ↔ 한 스텝씩 실행 전환 (동작 확인용)">실행 방식: 연속</button>
-              <button class="btn btn-sm btn-unhold" id="stepUnitBtn">▶ 이 유닛 한 스텝</button>
-              <button class="btn btn-sm btn-reset" id="stepAllBtn">▶▶ 전체 한 스텝</button>
-              <button class="btn btn-sm btn-reset" id="toggleInspectorDrawerBtn">📋 편집창 닫기</button>
-            </div>
+          <div class="toolbar-group">
+            <button class="btn" id="toggleStepModeBtn" aria-pressed="false" title="한 스텝씩 멈추며 실행해 동작을 확인합니다">한 스텝씩 실행</button>
+            <span class="step-only"><button class="btn btn-unhold" id="stepUnitBtn" title="고른 유닛만 다음 스텝으로 넘깁니다">▶ 이 유닛 다음 스텝</button> <button class="btn" id="stepAllBtn" title="모든 유닛을 한 스텝씩 넘깁니다">▶▶ 모든 유닛</button></span>
           </div>
-
-          <!-- Full-Height Horizontal Workbench: Canvas (Left) + Eye-Level Side Node Inspector Drawer (Right) -->
-          <div class="fsm-workbench">
-            <div class="fsm-canvas-wrap" id="fsmCanvasWrap">
-              <div class="fsm-canvas-hint" id="fsmCanvasHint">
-                <span>💡 상자 하나가 <strong>스텝</strong>입니다(PLC 스텝 시퀀스와 같음). 스텝의 <strong>⊕</strong>를 끌어 <strong>같은 유닛 스텝</strong>에 놓으면 다음 순서로 연결되고, <strong>다른 유닛</strong>에 놓으면 유닛끼리 주고받는 <strong>⚡ 신호(핸드셰이크)</strong>가 생깁니다. · 휠: 확대/축소 · 빈 곳 드래그: 이동</span>
-              </div>
-              <svg id="fsmSvg" viewBox="0 0 1360 720" preserveAspectRatio="xMidYMid meet"></svg>
-            </div>
-
-            <!-- Eye-Level Full-Height Side Node & Handshake Inspector -->
-            <aside class="node-inspector-drawer" id="nodeInspector"></aside>
+          <div class="toolbar-group toolbar-end">
+            <button class="btn" id="toggleMultiUnitViewBtn" aria-pressed="false" title="모든 유닛과 유닛끼리 주고받는 신호를 한 그림에 봅니다">모든 유닛 보기</button>
+            <button class="btn" id="fitFsmCanvasBtn" title="그림 전체가 보이게 맞춥니다">화면에 맞춤</button>
+            <button class="btn" id="toggleInspectorDrawerBtn" aria-pressed="true" title="오른쪽 편집 창을 숨기거나 보여 줍니다">편집 창</button>
           </div>
         </div>
-
-        <div class="right-column">
-          <div class="card twin-panel">
-            <div class="card-header">
-              <div>
-                <h2>유닛 신호 · 기구 상태 <small class="h2-tech">핸드셰이크</small></h2>
-                <span class="subtext">신호를 클릭하면 수동으로 켜고 끕니다 · 가상 운전 중에는 축·실린더 움직임이 여기 표시됩니다</span>
-              </div>
-              <div style="display:flex;gap:4px;flex-shrink:0;align-items:center;">
-              </div>
-            </div>
-            <div class="handshake-bar" id="handshakeBar"></div>
-            <div id="liveMechanismScroll" class="mechanism-telemetry-scroll">
+        <div class="fsm-canvas-hint" id="fsmCanvasHint">
+          <span>상자 하나가 <strong>스텝</strong>입니다. 상자의 <strong>⊕</strong>를 끌어 다른 상자에 놓으면 다음 순서로 이어지고, 위쪽 <strong>다른 유닛 카드</strong>에 놓으면 유닛끼리 주고받는 <strong>신호</strong>가 생깁니다. 휠은 확대·축소, 빈 곳을 끌면 이동합니다.</span>
+          <button class="btn btn-sm" id="btnHideCanvasHint">알겠어요</button>
+        </div>
+        <div class="fsm-workbench">
+          <div class="fsm-canvas-wrap" id="fsmCanvasWrap">
+            <svg id="fsmSvg" viewBox="0 0 1360 720" preserveAspectRatio="xMidYMid meet"></svg>
+          </div>
+          <aside class="node-inspector-drawer" id="fsmSidePanel">
+            <div class="side-tabs" role="tablist"><button class="active" data-side-pane="edit" role="tab">스텝 편집</button><button data-side-pane="live" role="tab">실시간 상태</button></div>
+            <div id="nodeInspector" class="insp-pane"></div>
+            <div id="livePane" class="live-pane twin-panel hidden">
+              <h3>기구</h3>
               <div class="axis-bars" id="liveAxisReadout"></div>
               <div class="device-mini-grid" id="liveDeviceReadout"></div>
-            </div>
-          </div>
-
-          <div class="card fault-panel" data-level="expert">
-            <div class="card-header">
-              <div>
-                <h2>일부러 고장 내 보기 (결함 주입) <small class="h2-tech">알람·복구 시험</small></h2>
-              </div>
-            </div>
-            <div class="fault-grid" id="faultGrid">
+              <h3>유닛 신호 <small>누르면 켜고 끕니다</small></h3>
+              <div class="handshake-bar" id="handshakeBar"></div>
+              <div data-level="expert">
+                <h3>일부러 고장 내 보기 <small>알람·복구 시험</small></h3>
+                <div class="fault-grid" id="faultGrid">
               <label class="fault-toggle">
                 <input type="checkbox" data-fault="safetyDoorOpen" />
                 <span>전면 안전 도어 개방 (Critical Abort #1002)</span>
@@ -213,7 +202,9 @@
                 <span>하부 비전 얼라인 공차 초과 NG (Custom Hook #3001)</span>
               </label>
             </div>
-          </div>
+              </div>
+            </div>
+          </aside>
         </div>
       </div>
     </section>
@@ -223,42 +214,14 @@
       <div id="equipmentEditor" class="eq-root"></div>
     </section>
 
-    <section id="tab-hal" class="tab-panel">
-      <div class="hal-grid">
-        <div class="card">
+    <section id="tab-interlock" class="tab-panel">
+        <div class="card interlock-card">
           <div class="card-header">
             <div>
-              <h2>축 티칭 · 수동 이동 <button class="btn btn-sm" data-eq-open="axes">축 추가 · 편집</button></h2>
-              <span class="subtext">[이동]으로 축을 포지션에 보내고, 위치를 맞춘 뒤 [Teach]를 누르면 지금 위치가 저장됩니다</span>
+              <h2>인터락 <small class="h2-tech">안전 조건</small></h2>
+              <span class="subtext">조건이 맞지 않으면 그 동작을 막습니다. 아래 래더 그림에서 지금 통하는 접점은 초록, 막힌 접점은 빨강입니다.</span>
             </div>
-          </div>
-          <div id="axesConfigContainer" class="config-scroll"></div>
-        </div>
-
-        <div class="card">
-          <div class="card-header">
-            <div>
-              <h2>실린더 · 진공 수동 조작 · 입출력 확인 <small class="h2-tech">강제 출력(Force)</small></h2>
-              <span class="subtext">실린더·진공은 버튼으로 직접 움직여 보고, 입출력은 [1]/[0]으로 강제로 켜고 끄며 배선을 확인합니다. 확인 후 [해제]를 꼭 누르세요 (비상정지 시 자동 해제)</span>
-            </div>
-            <div style="display:flex;gap:5px;">
-              <button class="btn btn-sm btn-danger-outline" id="clearAllForcesBtn">🚨 전체 Force 해제 (0)</button>
-              <button class="btn btn-sm" id="addIoPointBtn">I/O 추가 · 편집</button>
-            </div>
-          </div>
-          <div id="devicesManualContainer" class="devices-manual"></div>
-          <div id="actuatorTimingBox" class="axis-bars" style="margin:6px 0;"></div>
-          <div class="recipe-editor-box" id="recipeEditorContainer"></div>
-          <div class="io-matrix-grid" id="ioMatrixContainer"></div>
-        </div>
-
-        <div class="card full-span">
-          <div class="card-header">
-            <div>
-              <h2>인터락 규칙 (래더로 보기) <small class="h2-tech">IEC 61131-3 LD</small></h2>
-              <span class="subtext">모션/센서 실시간 상태에 따라 통전(녹색 네온) / 차단(적색 트립) 접점 및 안전 코일이 즉각 갱신됩니다.</span>
-            </div>
-            <button class="btn btn-sm" id="addInterlockBtn">+ 인터락 규칙 추가</button>
+            <button class="btn btn-primary" id="addInterlockBtn">+ 인터락 추가</button>
           </div>
           <div id="ladderRungsContainer" class="ld-container" style="margin-bottom:12px;"></div>
           <table class="data-table" id="interlockTable">
@@ -277,50 +240,54 @@
             <tbody></tbody>
           </table>
         </div>
+    </section>
+
+    <section id="tab-hal" class="tab-panel">
+      <div class="hal-grid">
+        <div class="card">
+          <div class="card-header">
+            <div>
+              <h2>축 티칭 · 수동 이동</h2>
+              <span class="subtext">[이동]으로 축을 보내 보고, 화살표로 위치를 맞춘 뒤 [티칭]을 누르면 지금 위치가 그 포지션에 들어갑니다</span>
+            </div>
+            <button class="btn btn-sm" data-eq-open="axes">축 추가 · 편집</button>
+          </div>
+          <div id="axesConfigContainer" class="config-scroll"></div>
+        </div>
+
+        <div class="card">
+          <div class="card-header">
+            <div>
+              <h2>실린더 · 진공 · 입출력 확인</h2>
+              <span class="subtext">버튼으로 직접 움직여 보고, 입출력은 [1]/[0]으로 강제로 켜고 끕니다. 끝나면 [강제 해제]를 누르세요.</span>
+            </div>
+            <div style="display:flex;gap:5px;">
+              <button class="btn btn-sm btn-danger-outline" id="clearAllForcesBtn">강제 해제 (0)</button>
+              <button class="btn btn-sm" id="addIoPointBtn">I/O 추가 · 편집</button>
+            </div>
+          </div>
+          <div id="devicesManualContainer" class="devices-manual"></div>
+          <div class="io-matrix-grid" id="ioMatrixContainer"></div>
+          <div class="recipe-editor-box" id="recipeEditorContainer"></div>
+          <details class="more"><summary>실린더 · 진공 응답 시간</summary><div id="actuatorTimingBox" class="axis-bars"></div></details>
+        </div>
       </div>
     </section>
 
-    <!-- TAB 3: C# Codegen + Git-Friendly Snapshot & Semantic Diff -->
+    <!-- 코드 생성 (C#) -->
     <section id="tab-codegen" class="tab-panel">
-      <div class="split-grid">
         <div class="card codegen-card">
           <div class="card-header">
             <div>
               <h2>설계 검사 · 코드 생성 <small class="h2-tech">C#</small></h2>
-              <span class="subtext">다중 유닛 및 핸드셰이크 신호를 포함한 전체 C# 코드를 실시간 생성합니다.</span>
+              <span class="subtext">지금 편집 중인 설비로 C# 코드를 만듭니다. 읽기 전용입니다.</span>
             </div>
-            <button class="btn btn-start btn-sm" id="refreshCodegenBtn">정적 검증 &amp; 코드 재생성</button>
+            <button class="btn btn-start btn-sm" id="refreshCodegenBtn">다시 검사하고 만들기</button>
           </div>
           <div id="validationSummary" class="validation-box"></div>
           <div class="code-tabs" id="codeFileTabs"></div>
-          <pre class="code-viewer" id="codeViewerContent">Loading generated C# files...</pre>
+          <pre class="code-viewer" id="codeViewerContent">코드를 만드는 중입니다…</pre>
         </div>
-
-        <div class="card codegen-card">
-          <div class="card-header">
-            <div>
-              <h2>버전 저장 · 바뀐 점 비교 <small class="h2-tech">Diff</small></h2>
-              <span class="subtext">티칭값·레시피·인터락·FSM 변경 내역을 기준 스냅샷과 즉시 비교 및 복원합니다.</span>
-            </div>
-            <button class="btn btn-save btn-sm" id="createSnapshotBtn">+ 현재 버전 스냅샷 저장</button>
-          </div>
-          <div style="display:flex;gap:6px;align-items:center;flex-wrap:wrap;">
-            <select id="snapshotSelect" class="recipe-select" style="flex:1;"></select>
-            <button class="btn btn-reset btn-sm" id="compareSnapshotBtn">현재 편집본과 비교 (Diff)</button>
-            <button class="btn btn-danger-outline btn-sm" id="restoreSnapshotBtn">이 스냅샷으로 복원</button>
-          </div>
-          <div id="diffSemanticSummary" class="validation-box">기준 스냅샷을 선택하고 [현재 편집본과 비교 (Diff)]를 클릭하십시오.</div>
-          <div style="max-height:165px;overflow-y:auto;">
-            <table class="data-table" id="semanticDiffTable">
-              <thead>
-                <tr><th>영역</th><th>유형</th><th>대상 경로</th><th>이전 값</th><th>현재 값</th></tr>
-              </thead>
-              <tbody></tbody>
-            </table>
-          </div>
-          <pre class="code-viewer" id="unifiedDiffViewer" style="min-height:180px;">--- Unified Git-Style Diff Output ---</pre>
-        </div>
-      </div>
     </section>
 
     <!-- TAB 4: Field Drivers, OPC-UA & SECS/GEM Console -->
@@ -328,11 +295,11 @@
       <div class="card real-io-card">
         <div class="card-header">
           <div>
-            <h2>실장비 연결 · I/O 주소 <small class="h2-tech">Plant Mode · I/O Mapping</small></h2>
-            <span class="subtext">가상 설비로 시험할지, 실제 PLC·리모트 I/O에 연결할지 정합니다. 실장비에서는 모든 입출력에 드라이버와 주소가 있어야 합니다 (지원: Modbus TCP, MELSEC MC 3E, Siemens S7, LS XGT FEnet).</span>
+            <h2>실장비 연결 · I/O 주소</h2>
+            <span class="subtext">실제 장비에 연결하려면 ① 아래 [드라이버 추가]로 PLC를 등록하고 ② 입출력마다 PLC와 주소를 정한 뒤 ③ 설비 모드를 실장비로 바꿉니다 (지원: Modbus TCP, MELSEC MC 3E, Siemens S7, LS XGT FEnet).</span>
           </div>
           <div style="display:flex;gap:6px;align-items:center;flex-shrink:0;">
-            <label class="subtext" for="plantModeSelect">설비 모드</label>
+            <label class="subtext" style="white-space:nowrap;" for="plantModeSelect">설비 모드</label>
             <select id="plantModeSelect" class="inline-input">
               <option value="Simulation">🧪 가상 설비 (시뮬레이션)</option>
               <option value="Real">🏭 실장비</option>
@@ -374,18 +341,18 @@
         <div class="card">
           <div class="card-header">
             <div>
-              <h2>통신 하드웨어 진단 · 상위(MES) 연결 <small class="h2-tech">EtherCAT · OPC-UA · SECS/GEM</small></h2>
-              <span class="subtext">모션 SDK 바인딩, EtherCAT CiA-402, CC-Link IE · DeviceNet · PROFINET RT · FANUC FOCAS CNC 및 SML/OPC-UA 관제</span>
+              <h2>통신 진단 · 상위 시스템(MES)</h2>
+              <span class="subtext">아래 단추로 볼 통신을 고릅니다</span>
             </div>
-            <div style="display:flex;gap:5px;flex-wrap:wrap;">
-              <button class="btn btn-sm btn-reset" id="btnViewEtherCat">SDK &amp; EtherCAT 토폴로지</button>
-              <button class="btn btn-sm" id="btnViewIndNet">CC-Link · DeviceNet · PROFINET · FOCAS</button>
-              <button class="btn btn-sm" id="btnViewGem">양방향 SECS/GEM 관제</button>
-              <button class="btn btn-sm" id="btnViewOpcUa">OPC-UA 노드 트리</button>
-              <button class="btn btn-sm" data-gem-test="S1F1">S1F1</button>
-              <button class="btn btn-sm" data-gem-test="S6F11">S6F11</button>
-              <button class="btn btn-sm" data-gem-test="S7F19">S7F19(레시피목록)</button>
-            </div>
+          </div>
+          <div style="display:flex;gap:5px;flex-wrap:wrap;">
+              <button class="btn btn-sm btn-reset" id="btnViewEtherCat">EtherCAT · 모션</button>
+              <button class="btn btn-sm" id="btnViewIndNet">CC-Link · PROFINET 등</button>
+              <button class="btn btn-sm" id="btnViewGem">SECS/GEM (MES)</button>
+              <button class="btn btn-sm" id="btnViewOpcUa">OPC-UA</button>
+              <button class="btn btn-sm" data-level="expert" data-gem-test="S1F1">S1F1</button>
+              <button class="btn btn-sm" data-level="expert" data-gem-test="S6F11">S6F11</button>
+              <button class="btn btn-sm" data-level="expert" data-gem-test="S7F19">S7F19</button>
           </div>
           <div class="audit-scroll" id="etherCatBrowserBox" style="height:520px;">
             <div id="sdkAdapterCards" style="display:grid;grid-template-columns:repeat(auto-fit,minmax(220px,1fr));gap:8px;margin-bottom:10px;"></div>
@@ -398,7 +365,7 @@
           </div>
           <div class="hidden" id="secsGemPaneWrap" style="display:flex;flex-direction:column;gap:8px;">
             <div style="background:#0a101d;border:1px solid #28344e;border-radius:6px;padding:8px 10px;display:flex;flex-wrap:wrap;gap:6px;align-items:center;">
-              <strong style="font-size:11.5px;color:#38bdf8;">MES/EAP 호스트 원격 관제:</strong>
+              <strong style="font-size:12.5px;color:#38bdf8;">MES/EAP 호스트 원격 관제:</strong>
               <select id="gemControlStateSelect" class="recipe-select" title="SEMI E30 GEM Control State">
                 <option value="OnlineRemote">🟢 Online-Remote (호스트 원격 허용)</option>
                 <option value="OnlineLocal">🟡 Online-Local (현장 운전 전용·RCMD 거부)</option>
@@ -424,7 +391,7 @@
           <div class="audit-scroll hidden" id="indNetBrowserBox" style="height:520px;display:flex;flex-direction:column;gap:12px;">
             <div id="focasCncHud" class="axis-mini" style="padding:10px 12px;border-color:#0ea5e9;"></div>
             <div>
-              <strong style="font-size:11.5px;color:#38bdf8;">PROFINET IO Real-Time (`EtherType 0x8892`, `RT_CLASS_1` FrameID `0x8000`)</strong>
+              <strong style="font-size:12.5px;color:#38bdf8;">PROFINET IO Real-Time (`EtherType 0x8892`, `RT_CLASS_1` FrameID `0x8000`)</strong>
               <table class="data-table" id="profinetSlotsTable" style="margin-top:4px;">
                 <thead>
                   <tr><th>Station</th><th>Slot</th><th>모듈 식별자</th><th>방향</th><th>IOPS 품질</th><th>실시간 데이터</th><th>CycleCnt</th></tr>
@@ -433,7 +400,7 @@
               </table>
             </div>
             <div>
-              <strong style="font-size:11.5px;color:#4ade80;">CC-Link IE Field Basic (`SLMP 0x0E00`, `UDP 61450` RY/RX · RWw/RWr)</strong>
+              <strong style="font-size:12.5px;color:#4ade80;">CC-Link IE Field Basic (`SLMP 0x0E00`, `UDP 61450` RY/RX · RWw/RWr)</strong>
               <table class="data-table" id="ccLinkStationsTable" style="margin-top:4px;">
                 <thead>
                   <tr><th>국번</th><th>리모트 스테이션 모델</th><th>점유국</th><th>상태</th><th>RY 출력</th><th>RX 입력</th><th>RWw / RWr 링크</th></tr>
@@ -442,7 +409,7 @@
               </table>
             </div>
             <div>
-              <strong style="font-size:11.5px;color:#fbbf24;">ODVA DeviceNet (`11-bit CAN ID`, Group 2 Poll &amp; CIP Class `0x04` Assembly)</strong>
+              <strong style="font-size:12.5px;color:#fbbf24;">ODVA DeviceNet (`11-bit CAN ID`, Group 2 Poll &amp; CIP Class `0x04` Assembly)</strong>
               <table class="data-table" id="deviceNetNodesTable" style="margin-top:4px;">
                 <thead>
                   <tr><th>MAC</th><th>디바이스 모델</th><th>연결 방식</th><th>CAN ID</th><th>Produced(In)</th><th>Consumed(Out)</th><th>상태</th></tr>
@@ -492,7 +459,7 @@
           </div>
           <div style="display:flex;gap:8px;">
             <button class="btn btn-start btn-sm" id="runFatSuiteBtn">▶ 자동 점검 시작</button>
-            <a class="btn btn-reset btn-sm" href="/api/scenarios/report.md" download style="text-decoration:none;">Markdown 성적서 다운로드</a>
+            <a class="btn btn-reset btn-sm" href="/api/scenarios/report.md" download style="text-decoration:none;">성적서 받기</a>
           </div>
         </div>
         <div id="fatSummaryBox" class="validation-box">
@@ -560,42 +527,42 @@
         <div class="card">
           <div class="card-header">
             <div>
-              <h2>비전 위치 맞춤 카메라 · 불량 이미지 <small class="h2-tech">ZNCC 피듀셜</small></h2>
-              <span class="subtext">24-bit 어노테이션 BMP 실시간 렌더링 · 포물선 서브픽셀 보간 · Sobel 엣지 및 표면 이물/칩핑 검사</span>
+              <h2>카메라 검사</h2>
+              <span class="subtext">제품의 기준 마크를 찾아 얼마나 어긋났는지 재고, 표면의 깨짐·이물도 봅니다</span>
             </div>
-            <span class="badge-ok mono" id="visionYieldBadge">YIELD 100.0%</span>
+            <span class="badge-ok mono" id="visionYieldBadge">양품률 100.0%</span>
           </div>
 
           <div id="visionCameraSplit" class="vision-camera-split" style="display:grid;grid-template-columns:330px 1fr;gap:12px;align-items:start;">
             <div style="background:#05080f;border:1px solid #28344e;border-radius:8px;padding:8px;text-align:center;">
               <img id="visionLiveImg" src="/api/vision/latest.bmp" alt="Vision Fiducial Camera" style="width:100%;height:auto;image-rendering:pixelated;border-radius:4px;border:1px solid #1e293b;" />
-              <div class="mono" id="visionImgCaption" style="font-size:11px;color:#94a3b8;margin-top:6px;">실시간 동축 카메라 뷰포트 (240×180 BMP)</div>
+              <div class="mono" id="visionImgCaption" style="font-size:12px;color:#94a3b8;margin-top:6px;">카메라 화면</div>
             </div>
 
             <div style="display:flex;flex-direction:column;gap:8px;">
-              <div id="visionVerdictBanner" class="validation-box valid" style="margin:0;">판정 대기 중...</div>
+              <div id="visionVerdictBanner" class="validation-box valid" style="margin:0;">아직 검사하지 않았습니다</div>
               <div class="axis-bars" id="visionMetricsGrid"></div>
-              <div style="display:flex;flex-wrap:wrap;gap:6px;margin-top:4px;">
-                <button class="btn btn-sm btn-start" id="btnVisTrigOk">📸 정상 정밀 촬상 (OK)</button>
-                <button class="btn btn-sm btn-reset" id="btnVisTrigOffset">📐 미세 오프셋 (+6px, +0.6°)</button>
-                <button class="btn btn-sm btn-hold" id="btnVisTrigOutTol">⚠️ 공차 초과 NG (+25px)</button>
-                <button class="btn btn-sm btn-abort" id="btnVisTrigDefect">🔬 표면 칩핑/이물 NG</button>
-                <button class="btn btn-sm btn-danger-outline" id="btnVisTrigMissing">❌ 마크 유실 NG</button>
+              <div class="try-row"><span>시험 삼아 찍기</span>
+                <button class="btn btn-sm" id="btnVisTrigOk">정상 제품</button>
+                <button class="btn btn-sm" id="btnVisTrigOffset">조금 어긋남</button>
+                <button class="btn btn-sm" id="btnVisTrigOutTol">많이 어긋남 (불량)</button>
+                <button class="btn btn-sm" id="btnVisTrigDefect">깨짐·이물 (불량)</button>
+                <button class="btn btn-sm" id="btnVisTrigMissing">마크 없음 (불량)</button>
               </div>
             </div>
           </div>
 
           <div class="card-header" style="margin-top:14px;">
             <div>
-              <h2>불량(NG) &amp; 검사 이미지 디스크 아카이브 (`data/vision-archive/`)</h2>
-              <span class="subtext">항목 클릭 시 저장된 당시 어노테이션 BMP 원장을 상단 뷰포트에 즉시 불러옵니다.</span>
+              <h2>저장된 불량 사진</h2>
+              <span class="subtext">[사진 보기]를 누르면 그때 찍은 사진을 위 카메라 화면에 띄웁니다</span>
             </div>
             <button class="btn btn-sm" id="btnRefreshVisionArchive">새로고침</button>
           </div>
           <div class="audit-scroll" style="max-height:215px;">
             <table class="data-table" id="visionArchiveTable">
               <thead>
-                <tr><th>ID / 시각</th><th>판정 코드</th><th>보정치 (ΔX, ΔY, Δθ)</th><th>ZNCC / 이물</th><th>아카이브 BMP 파일</th></tr>
+                <tr><th>번호 · 시각</th><th>판정</th><th>어긋난 양 (X, Y, 회전)</th><th>마크 일치율 · 이물</th><th>사진</th></tr>
               </thead>
               <tbody></tbody>
             </table>
@@ -605,28 +572,28 @@
         <div class="card">
           <div class="card-header">
             <div>
-              <h2>카메라 ↔ 축 좌표 맞추기 (캘리브레이션) <small class="h2-tech">Hand-Eye N-Point</small></h2>
-              <span class="subtext">최소자승 정규방정식 $(A^T A)^{-1} A^T b$ 아핀 행렬 솔버 — 픽셀(u,v) ↔ 로봇/스테이지(mm) 매핑</span>
+              <h2>카메라 ↔ 축 좌표 맞추기 <small class="h2-tech">캘리브레이션</small></h2>
+              <span class="subtext">카메라에 보이는 점과 그때의 축 위치를 3점 이상 짝지어 적고 [계산하고 저장]을 누릅니다</span>
             </div>
             <div style="display:flex;gap:6px;">
-              <button class="btn btn-sm" id="btnAddCalPoint">+ 보정점 추가</button>
-              <button class="btn btn-sm btn-start" id="btnSolveCalibration">🧮 행렬 계산 &amp; 영구 저장</button>
+              <button class="btn btn-sm" id="btnAddCalPoint">+ 점 추가</button>
+              <button class="btn btn-sm btn-primary" id="btnSolveCalibration">계산하고 저장</button>
               <button class="btn btn-sm" id="btnResetCalibration">초기화</button>
             </div>
           </div>
 
           <div class="axis-bars" id="calSummaryCards" style="margin-bottom:10px;"></div>
-          <pre class="code-viewer" id="calMatrixViewer" style="min-height:92px;max-height:110px;margin-bottom:10px;">Loading Hand-Eye Calibration Matrix...</pre>
+          <pre class="code-viewer" data-level="expert" id="calMatrixViewer" style="min-height:92px;max-height:110px;margin-bottom:10px;">불러오는 중…</pre>
 
           <div class="audit-scroll" style="max-height:290px;">
             <table class="data-table" id="calPointsTable">
               <thead>
                 <tr>
                   <th>#</th>
-                  <th>카메라 Pixel U (px)</th>
-                  <th>카메라 Pixel V (px)</th>
-                  <th>모션 Stage X (mm)</th>
-                  <th>모션 Stage Y (mm)</th>
+                  <th>카메라 가로 (px)</th>
+                  <th>카메라 세로 (px)</th>
+                  <th>축 X (mm)</th>
+                  <th>축 Y (mm)</th>
                   <th>삭제</th>
                 </tr>
               </thead>
@@ -643,35 +610,36 @@
         <div class="card">
           <div class="card-header">
             <div>
-              <h2>품질 관리도 · 공정 능력 <small class="h2-tech">SPC · Cp/Cpk · X-bar</small></h2>
-              <span class="subtext" id="bangDbBadge">BangDB B+Tree WAL Historian 연결 중...</span>
+              <h2>품질 관리도 <small class="h2-tech">SPC</small></h2>
+              <span class="subtext">측정값이 관리선(주황) 안에서 고르게 움직이면 공정이 안정된 것입니다. 빨간 선은 규격입니다.</span>
+              <span class="subtext" data-level="expert" id="bangDbBadge">기록 저장소 연결 중…</span>
             </div>
             <div style="display:flex;gap:6px;flex-wrap:wrap;align-items:center;">
               <select id="spcParamSelect" class="recipe-select">
-                <option value="vision_dx">비전 정렬 오차 ΔX (mm)</option>
-                <option value="vacuum_kpa">노즐 피크 진공압 (kPa)</option>
-                <option value="servo_torque">서보 피크 부하 토크 (%)</option>
-                <option value="vibration_g">본드헤드 진동 가속도 (g)</option>
-                <option value="cycle_tact">유닛 사이클 택트타임 (ms)</option>
+                <option value="vision_dx">카메라로 잰 X 어긋남 (mm)</option>
+                <option value="vacuum_kpa">노즐 진공 압력 (kPa)</option>
+                <option value="servo_torque">서보 부하 (%)</option>
+                <option value="vibration_g">헤드 진동 (g)</option>
+                <option value="cycle_tact">사이클 시간 (ms)</option>
               </select>
-              <a class="btn btn-sm btn-start hidden" id="btnBangDbConsole" href="http://127.0.0.1:18080" target="_blank" rel="noopener" style="text-decoration:none;">🌐 BangDB 콘솔</a>
-              <a class="btn btn-sm btn-reset" href="/api/analytics/spc/export.csv" download style="text-decoration:none;">BangDB CSV 추출</a>
+              <a class="btn btn-sm btn-start hidden" data-level="expert" id="btnBangDbConsole" href="http://127.0.0.1:18080" target="_blank" rel="noopener" style="text-decoration:none;">기록 저장소 열기</a>
+              <a class="btn btn-sm" href="/api/analytics/spc/export.csv" download>CSV로 받기</a>
             </div>
           </div>
 
           <div class="axis-bars" id="spcKpiCards" style="margin-bottom:8px;"></div>
           <canvas id="spcChartCanvas" style="width:100%;height:265px;background:#060a12;border:1px solid #28344e;border-radius:6px;"></canvas>
-          <div id="spcNelsonBox" class="validation-box valid" style="margin-top:8px;margin-bottom:10px;">Nelson 관리도 규칙 판정 대기 중...</div>
+          <div id="spcNelsonBox" class="validation-box valid" style="margin-top:8px;margin-bottom:10px;">판정할 측정값을 기다립니다</div>
 
           <div class="card-header">
             <div>
-              <h2>장기 Lot 생산 완료 이력 (`lot_summaries` BangDB 테이블)</h2>
+              <h2>완료한 LOT</h2>
             </div>
           </div>
           <div class="audit-scroll" style="max-height:160px;">
             <table class="data-table" id="bangDbLotsTable">
               <thead>
-                <tr><th>Lot #</th><th>완료 시각</th><th>레시피</th><th>수량</th><th>평균 Tact</th><th>UPH</th><th>Vision Cpk</th><th>설비 건강도</th></tr>
+                <tr><th>Lot #</th><th>완료 시각</th><th>레시피</th><th>수량</th><th>평균 사이클</th><th>시간당 수량</th><th>Cpk</th><th>설비 건강도</th></tr>
               </thead>
               <tbody></tbody>
             </table>
@@ -681,30 +649,30 @@
         <div class="card">
           <div class="card-header">
             <div>
-              <h2>고장 예측 · 설비 건강도 <small class="h2-tech">FDC · EWMA</small></h2>
-              <span class="subtext">토크·진동·진공도 드리프트 감시 및 열화 시뮬레이션 검증</span>
+              <h2>고장 예측 · 설비 건강도 <small class="h2-tech">FDC</small></h2>
+              <span class="subtext">서보 부하·진동·진공이 평소에서 얼마나 벗어났는지 봅니다</span>
             </div>
-            <span class="badge-ok mono" id="fdcHealthBadge">HEALTH 100.0%</span>
+            <span class="badge-ok mono" id="fdcHealthBadge">건강도 100.0%</span>
           </div>
 
-          <div style="display:flex;flex-wrap:wrap;gap:6px;margin-bottom:10px;">
-            <button class="btn btn-sm btn-start" id="btnFdcNormalBatch">⚙️ 정상 샘플 6회 적재</button>
-            <button class="btn btn-sm btn-hold" id="btnFdcInjectTorque">🔥 서보 토크 과부하 드리프트 주입</button>
-            <button class="btn btn-sm btn-abort" id="btnFdcInjectVib">📳 베어링 마모 진동 이상 주입</button>
-            <button class="btn btn-sm btn-clear" id="btnFdcClearFaults">✅ 기구 정비 복구 (정상화)</button>
+          <div class="try-row"><span>시험 삼아 넣기</span>
+            <button class="btn btn-sm" id="btnFdcNormalBatch">정상값 6개</button>
+            <button class="btn btn-sm" id="btnFdcInjectTorque">서보 과부하</button>
+            <button class="btn btn-sm" id="btnFdcInjectVib">베어링 진동</button>
+            <button class="btn btn-sm" id="btnFdcClearFaults">정비 완료(정상으로)</button>
           </div>
 
           <div id="fdcChannelsContainer" style="display:flex;flex-direction:column;gap:8px;margin-bottom:12px;"></div>
 
           <div class="card-header">
             <div>
-              <h2>FDC 이상 감지 &amp; 예지보전 알람 원장 (`fdc_anomaly_events` BangDB 테이블)</h2>
+              <h2>지난 이상 감지</h2>
             </div>
           </div>
           <div class="audit-scroll" style="max-height:255px;">
             <table class="data-table" id="fdcAnomaliesTable">
               <thead>
-                <tr><th>시각</th><th>파라미터</th><th>관측값 (EWMA)</th><th>Z-Score</th><th>진단 소견</th></tr>
+                <tr><th>시각</th><th>항목</th><th>측정값 (이동평균)</th><th>벗어난 정도 (σ)</th><th>의심되는 원인</th></tr>
               </thead>
               <tbody></tbody>
             </table>
@@ -723,12 +691,12 @@
         <div class="card">
           <div class="card-header">
             <div>
-              <h2>제품 맵 (웨이퍼 · 트레이 양품/불량) <small class="h2-tech">SEMI E142</small></h2>
-              <span class="subtext">지그재그(Boustrophedon) 스캔 실시간 연동 · 임의 다이/셀 클릭 시 상세 오프셋 조회 및 작업 제외(Skip) 토글</span>
+              <h2>제품 맵 <small class="h2-tech">웨이퍼 · 트레이</small></h2>
+              <span class="subtext">칸 하나가 제품 하나입니다. 누르면 측정값을 보고, 작업에서 뺄 수도 있습니다</span>
             </div>
             <div style="display:flex;gap:6px;">
-              <button class="btn btn-sm" id="btnResetWaferMap">🔄 신규 맵 로드</button>
-              <a class="btn btn-sm btn-reset" href="/api/production/wafermap/export.xml" download style="text-decoration:none;">📥 SEMI E142 XML 추출</a>
+              <button class="btn btn-sm" id="btnResetWaferMap">새 맵으로 시작</button>
+              <a class="btn btn-sm" href="/api/production/wafermap/export.xml" download title="SEMI E142 형식">XML로 받기</a>
             </div>
           </div>
 
@@ -736,47 +704,47 @@
 
           <div class="wafer-stage-wrap">
             <div id="waferMapGrid" class="wafer-grid round-wafer"></div>
-            <div style="display:flex;gap:12px;margin-top:10px;font-size:11px;color:#94a3b8;flex-wrap:wrap;">
-              <span>🟦 <strong>ACTIVE</strong>: 현재 작업 위치</span>
-              <span>🟩 <strong>BIN1</strong>: 양품 본딩 완료</span>
-              <span>🟥 <strong>BIN9</strong>: 비전/공정 NG</span>
-              <span>⬜ <strong>READY</strong>: 대기 다이</span>
-              <span>⬛ <strong>SKIP</strong>: 작업 제외(클릭 토글)</span>
+            <div style="display:flex;gap:12px;margin-top:10px;font-size:12px;color:#94a3b8;flex-wrap:wrap;">
+              <span>🟦 지금 작업 중</span>
+              <span>🟩 양품</span>
+              <span>🟥 불량</span>
+              <span>⬜ 대기</span>
+              <span>⬛ 작업에서 뺌</span>
             </div>
           </div>
 
           <div id="waferSelectedDieBox" class="validation-box" style="margin-top:8px;">
-            다이를 클릭하면 좌표 <strong>(Row, Col)</strong>, 스캔 순번, 비전 정렬 오차 <strong>(ΔX, ΔY)</strong> 조회 및 <strong>Skip 마스크 토글</strong>을 수행합니다.
+            칸을 누르면 여기에 자세한 내용이 나옵니다.
           </div>
         </div>
 
         <div class="card">
           <div class="card-header">
             <div>
-              <h2>설비 가동률 (OEE = 가동률 × 성능 × 양품률) <small class="h2-tech">SEMI E10</small></h2>
-              <span class="subtext">실시간 SEMI E10 6대 상태 시간 누적 · MTBF / MTTR 신뢰성 지표 · 알람 발생 시 표준 복구 절차서(SOP) 자동 표시</span>
+              <h2>설비 종합 효율 <small class="h2-tech">OEE</small></h2>
+              <span class="subtext">종합 효율 = 가동률 × 성능 × 양품률. 교대가 바뀌면 [교대 시작]을 누르세요</span>
             </div>
             <div style="display:flex;gap:6px;align-items:center;">
-              <span class="badge-ok mono" id="e10StateBadge">E10: SBY</span>
-              <button class="btn btn-sm" id="btnResetOeeShift">교대조 리셋</button>
+              <span class="badge-ok mono" id="e10StateBadge">대기</span>
+              <button class="btn btn-sm" id="btnResetOeeShift">교대 시작</button>
             </div>
           </div>
 
           <div class="axis-bars" id="oeeKpiCards" style="margin-bottom:6px;"></div>
 
           <div style="background:#080d17;border:1px solid #263450;border-radius:8px;padding:10px 12px;margin-bottom:10px;">
-            <div style="display:flex;justify-content:space-between;font-size:11.5px;font-weight:700;">
-              <span>SEMI E10 설비 시간 점유율 분포 (Shift Time Distribution)</span>
-              <span class="mono" id="oeeMtbfMttrText" style="color:#38bdf8;">MTBF: 0.0s | MTTR: 0.0s | 고장: 0건</span>
+            <div style="display:flex;justify-content:space-between;font-size:12.5px;font-weight:700;">
+              <span>이번 교대에 시간을 어디에 썼나</span>
+              <span class="mono" id="oeeMtbfMttrText" style="color:#38bdf8;">고장 0건</span>
             </div>
             <div id="e10StackBar" class="e10-stack-bar"></div>
-            <div id="e10LegendBox" class="mono" style="display:flex;gap:12px;flex-wrap:wrap;font-size:11px;color:#cbd5e1;"></div>
+            <div id="e10LegendBox" class="mono" style="display:flex;gap:12px;flex-wrap:wrap;font-size:12px;color:#cbd5e1;"></div>
           </div>
 
           <div class="card-header">
             <div>
-              <h2>알람 조치 절차서 <small class="h2-tech">SOP</small></h2>
-              <span class="subtext">설비 알람 발생 시 안전 잠금(LOTO) 지침 및 단계별 복구 체크리스트가 자동 활성화됩니다.</span>
+              <h2>알람 조치 순서</h2>
+              <span class="subtext">알람이 나면 확인할 순서가 여기에 나옵니다</span>
             </div>
           </div>
           <div id="sopChecklistContainer" style="display:flex;flex-direction:column;gap:8px;overflow-y:auto;max-height:265px;"></div>
@@ -802,19 +770,19 @@
             <button class="btn btn-sm btn-abort" id="btnE84Curtain">🚧 광학 안전 커튼 침입</button>
             <button class="btn btn-sm" id="btnE84TpFault">⏱️ TP 타임아웃 결함 주입</button>
             <button class="btn btn-sm btn-clear" id="btnE84Reset">🔄 E84 에러 초기화</button>
-            <label style="font-size:11.5px;color:#cbd5e1;display:flex;align-items:center;gap:4px;margin-left:auto;cursor:pointer;">
+            <label style="font-size:12.5px;color:#cbd5e1;display:flex;align-items:center;gap:4px;margin-left:auto;cursor:pointer;">
               <input type="checkbox" id="chkE84AutoLot" checked /> 반입 완료 시 자동 Lot 기동
             </label>
           </div>
 
           <div class="e84-stage-grid">
             <div class="e84-hoist-box" id="e84HoistBox">
-              <div style="display:flex;justify-content:space-between;font-size:11.5px;font-weight:800;">
+              <div style="display:flex;justify-content:space-between;font-size:12.5px;font-weight:800;">
                 <span id="e84VehicleLabel">🚈 OHT-01 ⇄ LP1</span>
                 <span class="mono" id="e84TimerLabel" style="color:#38bdf8;">TP: 대기</span>
               </div>
               <div>
-                <div style="font-size:10.5px;color:#94a3b8;display:flex;justify-content:space-between;">
+                <div style="font-size:12px;color:#94a3b8;display:flex;justify-content:space-between;">
                   <span>호이스트 / 포크 위치</span>
                   <span class="mono" id="e84HoistPctText">0%</span>
                 </div>
@@ -823,36 +791,36 @@
                 </div>
               </div>
               <div>
-                <div style="font-size:10px;color:#94a3b8;display:flex;justify-content:space-between;">
+                <div style="font-size:12px;color:#94a3b8;display:flex;justify-content:space-between;">
                   <span>광학 안전 커튼(Light Curtain)</span>
                   <span class="mono" id="e84CurtainStatus">CLEAR</span>
                 </div>
                 <div id="e84CurtainBeam" class="e84-curtain-beam"></div>
               </div>
               <div style="background:#111a2e;border:1px solid #2d3e5e;border-radius:6px;padding:6px 8px;text-align:center;">
-                <div style="font-size:10px;color:#94a3b8;">LP1 안착 캐리어 상태</div>
+                <div style="font-size:12px;color:#94a3b8;">LP1 안착 캐리어 상태</div>
                 <div class="mono" id="e84CarrierBoxText" style="font-size:13px;font-weight:800;color:#4ade80;">📦 FOUP-301A (재하)</div>
               </div>
             </div>
 
             <div style="display:flex;flex-direction:column;gap:8px;justify-content:space-between;">
               <div>
-                <div style="font-size:11px;color:#7dd3fc;font-weight:700;margin-bottom:4px;">반송 대차 → 설비 입력 핀 (Active Signals · 클릭 시 수동 토글)</div>
+                <div style="font-size:12px;color:#7dd3fc;font-weight:700;margin-bottom:4px;">반송 대차 → 설비 입력 핀 (Active Signals · 클릭 시 수동 토글)</div>
                 <div class="e84-pin-grid" id="e84ActivePins"></div>
               </div>
               <div>
-                <div style="font-size:11px;color:#86efac;font-weight:700;margin-bottom:4px;">설비 로드포트 → 대차 응답 핀 (Passive Signals · 인터락 자동 출력)</div>
+                <div style="font-size:12px;color:#86efac;font-weight:700;margin-bottom:4px;">설비 로드포트 → 대차 응답 핀 (Passive Signals · 인터락 자동 출력)</div>
                 <div class="e84-pin-grid" id="e84PassivePins"></div>
               </div>
-              <div id="e84LastMsgBox" class="validation-box valid" style="margin:0;padding:6px 10px;font-size:11.5px;">LP1 Ready (HO_AVBL=1, ES=1)</div>
+              <div id="e84LastMsgBox" class="validation-box valid" style="margin:0;padding:6px 10px;font-size:12.5px;">LP1 Ready (HO_AVBL=1, ES=1)</div>
             </div>
           </div>
 
-          <div style="font-size:11.5px;font-weight:700;color:#cbd5e1;margin-bottom:4px;">SEMI E84 10채널 실시간 로직 애널라이저 타이밍 파형도</div>
+          <div style="font-size:12.5px;font-weight:700;color:#cbd5e1;margin-bottom:4px;">SEMI E84 10채널 실시간 로직 애널라이저 타이밍 파형도</div>
           <canvas id="e84WaveformCanvas" style="width:100%;height:195px;background:#060a12;border:1px solid #28344e;border-radius:6px;margin-bottom:8px;"></canvas>
 
           <div class="audit-scroll" style="max-height:110px;">
-            <div id="e84LogList" class="mono" style="font-size:11px;color:#94a3b8;display:flex;flex-direction:column;gap:3px;"></div>
+            <div id="e84LogList" class="mono" style="font-size:12px;color:#94a3b8;display:flex;flex-direction:column;gap:3px;"></div>
           </div>
         </div>
 
@@ -877,7 +845,7 @@
 
           <div class="axis-bars" id="fleetKpiCards" style="margin-bottom:8px;"></div>
 
-          <div style="font-size:11px;color:#94a3b8;font-weight:700;margin-bottom:4px;">AMHS 무인 반송 레일 트랙 (실시간 OHT / AGV 위치 추적)</div>
+          <div style="font-size:12px;color:#94a3b8;font-weight:700;margin-bottom:4px;">AMHS 무인 반송 레일 트랙 (실시간 OHT / AGV 위치 추적)</div>
           <div class="amhs-rail-wrap" id="amhsRailTrack"></div>
 
           <div class="fleet-cells-grid" id="fleetCellsGrid"></div>
@@ -885,7 +853,7 @@
           <div id="fleetBottleneckBox" class="validation-box" style="margin-bottom:8px;border-color:#f59e0b;">병목 공정 분석 중...</div>
 
           <div class="audit-scroll" style="max-height:110px;">
-            <div id="fleetEventList" class="mono" style="font-size:11px;color:#94a3b8;display:flex;flex-direction:column;gap:3px;"></div>
+            <div id="fleetEventList" class="mono" style="font-size:12px;color:#94a3b8;display:flex;flex-direction:column;gap:3px;"></div>
           </div>
         </div>
       </div>
@@ -913,11 +881,11 @@
               <a class="btn btn-sm" href="/api/traceability/genealogy/export.csv" style="text-decoration:none;">📥 BangDB e-DHR CSV 추출</a>
             </div>
 
-            <div id="rfidMetaBar" class="mono" style="font-size:11px;color:#cbd5e1;background:#080e1a;border:1px solid #263450;border-radius:6px;padding:6px 10px;margin-bottom:6px;">
+            <div id="rfidMetaBar" class="mono" style="font-size:12px;color:#cbd5e1;background:#080e1a;border:1px solid #263450;border-radius:6px;padding:6px 10px;margin-bottom:6px;">
               UID: - | Carrier: - | Lot: -
             </div>
 
-            <div style="font-size:10.5px;color:#94a3b8;margin-bottom:3px;display:flex;justify-content:space-between;">
+            <div style="font-size:12px;color:#94a3b8;margin-bottom:3px;display:flex;justify-content:space-between;">
               <span>광학 매퍼 25-슬롯 적재 상태 (초록=정상 재하 · 회색=빈 슬롯 · 적색 점멸=Cross-Slot 불량)</span>
               <span class="mono" id="rfidValidSlotText">24 / 25 매</span>
             </div>
@@ -965,7 +933,7 @@
               <button class="btn btn-sm btn-hold" id="btnR2RToggleDrift">🔥 열변위 드리프트 주입: OFF</button>
               <button class="btn btn-sm btn-start" id="btnR2RSimBatch">⚡ 6사이클 연속 드리프트 시험</button>
               <button class="btn btn-sm btn-reset" id="btnR2RReset">🔄 오프셋 0점 초기화</button>
-              <span class="mono" style="font-size:11px;color:#94a3b8;margin-left:auto;">
+              <span class="mono" style="font-size:12px;color:#94a3b8;margin-left:auto;">
                 λ=<input id="inpR2RLambda" type="number" step="0.05" min="0.1" max="0.9" value="0.55" class="inline-input mono" style="width:52px;padding:2px 4px;" />
                 Clamp±<input id="inpR2RClamp" type="number" step="10" min="50" max="400" value="220" class="inline-input mono" style="width:56px;padding:2px 4px;" />um
               </span>
@@ -988,26 +956,26 @@
 
           <div style="display:flex;flex-wrap:wrap;gap:6px;align-items:center;margin-bottom:8px;">
             <select id="blackboxIncidentSelect" class="recipe-select mono" style="flex:1;min-width:200px;"></select>
-            <button class="btn btn-sm btn-start" id="btnBlackboxFreezeNow">📼 현재 순간 스냅샷 동결</button>
+            <button class="btn btn-sm btn-start" id="btnBlackboxFreezeNow">지금 순간 기록</button>
             <button class="btn btn-sm btn-unhold" id="btnBlackboxPlayPause">▶ 슬로모션 재생</button>
             <button class="btn btn-sm btn-reset" id="btnBlackboxJumpZero">🎯 t=0ms 알람 시점</button>
           </div>
 
           <div class="blackbox-scrubber-box" id="blackboxScrubberBox">
             <div style="display:flex;justify-content:space-between;align-items:center;font-size:12px;margin-bottom:4px;">
-              <strong id="blackboxIncidentTitle" style="color:#f8fafc;">동결된 사고 캡슐 대기 중 (알람 발생 시 자동 녹화 또는 [현재 순간 스냅샷 동결] 클릭)</strong>
+              <strong id="blackboxIncidentTitle" style="color:#f8fafc;">동결된 사고 캡슐 대기 중 (알람 발생 시 자동 녹화 또는 [지금 순간 기록] 클릭)</strong>
               <span class="mono" id="blackboxTimeReadout" style="color:#38bdf8;font-weight:800;">t = 0.0 ms</span>
             </div>
             <input type="range" id="blackboxTimelineSlider" class="blackbox-slider" min="0" max="0" value="0" />
-            <div class="mono" style="display:flex;justify-content:space-between;font-size:10.5px;color:#94a3b8;margin-top:2px;">
+            <div class="mono" style="display:flex;justify-content:space-between;font-size:12px;color:#94a3b8;margin-top:2px;">
               <span id="blackboxMinTimeLbl">-0 ms</span>
               <span style="color:#f87171;font-weight:700;">▲ t = 0.0 ms (Trigger)</span>
               <span id="blackboxMaxTimeLbl">+0 ms</span>
             </div>
           </div>
 
-          <div id="blackboxFrameInspector" class="mono" style="flex:1;min-height:260px;background:#070c16;border:1px solid #263450;border-radius:8px;padding:12px;font-size:11.5px;color:#cbd5e1;overflow-y:auto;">
-            상단 [📼 현재 순간 스냅샷 동결]을 누르거나 안전 도어/커튼 알람을 발생시키면 직전 기구 궤적과 I/O 상태가 이곳에 시간대별로 복원됩니다.
+          <div id="blackboxFrameInspector" class="mono" style="flex:1;min-height:260px;background:#070c16;border:1px solid #263450;border-radius:8px;padding:12px;font-size:12.5px;color:#cbd5e1;overflow-y:auto;">
+            상단 [지금 순간 기록]을 누르거나 안전 도어/커튼 알람을 발생시키면 직전 기구 궤적과 I/O 상태가 이곳에 시간대별로 복원됩니다.
           </div>
         </div>
       </div>
@@ -1027,19 +995,19 @@
           </div>
 
           <div id="scurveParamControls" style="display:flex;flex-wrap:wrap;gap:8px;align-items:center;margin-bottom:8px;background:#080e1a;border:1px solid #1e293b;border-radius:8px;padding:8px 10px;">
-            <label class="mono" style="font-size:11.5px;color:#cbd5e1;">
+            <label class="mono" style="font-size:12.5px;color:#cbd5e1;">
               이동거리(mm)
               <input id="inpScurveTarget" type="number" step="5" value="360" class="inline-input mono" style="width:66px;padding:3px 5px;" />
             </label>
-            <label class="mono" style="font-size:11.5px;color:#cbd5e1;">
+            <label class="mono" style="font-size:12.5px;color:#cbd5e1;">
               Vmax(mm/s)
               <input id="inpScurveVel" type="number" step="50" value="1000" class="inline-input mono" style="width:68px;padding:3px 5px;" />
             </label>
-            <label class="mono" style="font-size:11.5px;color:#cbd5e1;">
+            <label class="mono" style="font-size:12.5px;color:#cbd5e1;">
               Amax(mm/s²)
               <input id="inpScurveAccel" type="number" step="500" value="6000" class="inline-input mono" style="width:74px;padding:3px 5px;" />
             </label>
-            <label class="mono" style="font-size:11.5px;color:#cbd5e1;">
+            <label class="mono" style="font-size:12.5px;color:#cbd5e1;">
               Jmax(mm/s³)
               <input id="inpScurveJerk" type="number" step="5000" value="60000" class="inline-input mono" style="width:82px;padding:3px 5px;" />
             </label>
@@ -1068,7 +1036,7 @@
           <div class="axis-bars" id="rtKernelSummaryCards" style="margin-bottom:8px;"></div>
 
           <div id="rtWatchdogControls" style="display:flex;flex-wrap:wrap;gap:6px;align-items:center;margin-bottom:8px;">
-            <span class="mono" style="font-size:11.5px;color:#cbd5e1;">
+            <span class="mono" style="font-size:12.5px;color:#cbd5e1;">
               허용 지터 한계(Guardband):
               <input id="inpRtGuardbandUs" type="number" step="100" min="200" max="10000" value="1500" class="inline-input mono" style="width:68px;padding:2px 5px;" /> µs
             </span>
@@ -1076,11 +1044,11 @@
             <button class="btn btn-sm btn-reset" id="btnRtResetStats" style="margin-left:auto;">🔄 히스토그램 초기화</button>
           </div>
 
-          <div id="rtJitterStatsStrip" class="mono" style="display:flex;justify-content:space-between;background:#080e1a;border:1px solid #1e293b;border-radius:6px;padding:6px 10px;font-size:11.5px;color:#cbd5e1;margin-bottom:8px;"></div>
+          <div id="rtJitterStatsStrip" class="mono" style="display:flex;justify-content:space-between;background:#080e1a;border:1px solid #1e293b;border-radius:6px;padding:6px 10px;font-size:12.5px;color:#cbd5e1;margin-bottom:8px;"></div>
 
           <canvas id="rtJitterHistogramCanvas" style="width:100%;height:185px;background:#060a12;border:1px solid #28344e;border-radius:8px;margin-bottom:10px;"></canvas>
 
-          <div id="ubuntuDeployCmdBox" class="mono" style="background:#070c16;border:1px solid #263450;border-radius:8px;padding:10px;font-size:11.5px;color:#cbd5e1;line-height:1.55;">
+          <div id="ubuntuDeployCmdBox" class="mono" style="background:#070c16;border:1px solid #263450;border-radius:8px;padding:10px;font-size:12.5px;color:#cbd5e1;line-height:1.55;">
             <div style="color:#38bdf8;font-weight:700;margin-bottom:4px;">🐧 Ubuntu Server 22.04 / 24.04 LTS 무모니터(Headless) 원클릭 배포 명령어</div>
             <div>1) 베어메탈 systemd 데몬 설치 (LAN 원격 접속 활성화):</div>
             <div style="color:#4ade80;padding-left:10px;">$ sudo bash deploy/ubuntu/install-ubuntu-server.sh --bind 0.0.0.0 --port 5180</div>
@@ -1091,6 +1059,7 @@
       </div>
     </section>
   </main>
+  </div>
 
   <!-- Inter-Unit Drag & Drop Handshake Link Builder Modal -->
   <div id="interUnitLinkModal" class="fb-modal-backdrop hidden">
@@ -1098,7 +1067,7 @@
       <div class="fb-modal-head">
         <div>
           <h3 style="font-size:14px;color:#f3e8ff;">⚡ 유닛 간 드래그 앤 드롭 핸드셰이크 동기화 연결</h3>
-          <span style="font-size:11.5px;color:#94a3b8;">출발 유닛이 동작을 마치고 신호를 켜면, 도착 유닛이 그 신호를 받아 다음 단계로 출발합니다.</span>
+          <span style="font-size:12.5px;color:#94a3b8;">출발 유닛이 동작을 마치고 신호를 켜면, 도착 유닛이 그 신호를 받아 다음 단계로 출발합니다.</span>
         </div>
         <button class="btn btn-sm" id="btnCancelInterUnitModal">✕ 닫기</button>
       </div>
@@ -1166,16 +1135,16 @@
     <div class="fb-modal-card pm-modal-card" role="dialog" aria-modal="true" aria-labelledby="pmModalTitle">
       <div class="fb-modal-head">
         <div>
-          <strong id="pmModalTitle">🗂️ 설비 프로젝트 파일 매니저 (생성 · 열기 · 다른 이름 저장 · PC 내보내기)</strong>
+          <strong id="pmModalTitle">프로젝트</strong>
           <div class="subtext" id="pmCurrentActiveLabel">현재 활성 프로젝트: 로딩 중...</div>
         </div>
         <button class="btn btn-sm" id="btnCloseProjectModal">✕ 닫기</button>
       </div>
 
       <div class="pm-tabs-bar">
-        <button class="pm-tab-btn active" data-pm-tab="open">📂 프로젝트 열기 · 로컬 파일 가져오기</button>
-        <button class="pm-tab-btn" data-pm-tab="create">📄 새 프로젝트 생성</button>
-        <button class="pm-tab-btn" data-pm-tab="saveas">📑 다른 이름으로 저장 · PC 내보내기</button>
+        <button class="pm-tab-btn active" data-pm-tab="open">열기</button>
+        <button class="pm-tab-btn" data-pm-tab="create">새로 만들기</button>
+        <button class="pm-tab-btn" data-pm-tab="saveas">다른 이름으로 저장</button>
       </div>
 
       <div class="fb-modal-body">
@@ -1184,19 +1153,19 @@
           <div class="pm-local-dropzone" id="pmLocalDropzone">
             <div style="display:flex;justify-content:space-between;align-items:center;gap:10px;flex-wrap:wrap;">
               <div>
-                <strong style="color:#bae6fd;font-size:12.5px;">💻 내 PC의 프로젝트 파일 열기 (<code>.fbproj.json</code> / <code>.json</code>)</strong>
-                <div style="font-size:11px;color:#94a3b8;margin-top:2px;">여기로 프로젝트 JSON 파일을 드래그 앤 드롭하거나 우측 [파일 선택] 버튼으로 불러오면 정적 검증 후 즉시 실행됩니다.</div>
+                <strong style="color:#bae6fd;font-size:12.5px;">내 PC의 파일 열기 (<code>.fbproj.json</code> / <code>.json</code>)</strong>
+                <div style="font-size:12px;color:#94a3b8;margin-top:2px;">파일을 여기로 끌어다 놓거나 [파일 고르기]를 누르세요. 검사한 뒤 바로 엽니다.</div>
               </div>
               <label class="btn btn-sm btn-reset" style="cursor:pointer;margin:0;">
-                📁 내 PC 파일 선택...
+                파일 고르기
                 <input type="file" id="pmLocalFileInput" accept=".json,.fbproj.json,application/json" style="display:none;" />
               </label>
             </div>
           </div>
 
           <div style="display:flex;justify-content:space-between;align-items:center;margin-top:4px;">
-            <span class="iu-field-lbl" style="margin:0;">서버 워크스페이스 프로젝트 (<code>projects/</code>) 및 표준 레퍼런스 템플릿 (<code>templates/</code>)</span>
-            <button class="btn btn-xs" id="btnRefreshProjectList">🔄 목록 새로고침</button>
+            <span class="iu-field-lbl" style="margin:0;">저장된 프로젝트와 기본 템플릿</span>
+            <button class="btn btn-xs" id="btnRefreshProjectList">새로고침</button>
           </div>
 
           <div id="pmProjectListContainer" class="pm-project-list"></div>
@@ -1306,7 +1275,7 @@
           <div class="pm-export-box">
             <div>
               <strong style="color:#86efac;font-size:12.5px;">⬇️ 내 PC 로컬 파일로 내보내기 (<code>.fbproj.json</code>)</strong>
-              <div style="font-size:11px;color:#94a3b8;margin-top:2px;">현재 편집 중인 설비 프로젝트 전체 JSON 모델을 내 PC 다운로드 폴더로 즉시 저장하여 백업하거나 다른 장비 PC로 전달할 수 있습니다.</div>
+              <div style="font-size:12px;color:#94a3b8;margin-top:2px;">현재 편집 중인 설비 프로젝트 전체 JSON 모델을 내 PC 다운로드 폴더로 즉시 저장하여 백업하거나 다른 장비 PC로 전달할 수 있습니다.</div>
             </div>
             <button class="btn btn-start" id="btnDownloadCurrentProject">⬇️ PC 파일(.fbproj.json) 다운로드</button>
           </div>
@@ -1315,26 +1284,18 @@
     </div>
   </div>
 
-  <!-- 시작 가이드: 처음 쓰는 사람을 위한 단계별 체크리스트 -->
-  <aside id="startGuide" class="start-guide hidden" aria-label="시작 가이드">
-    <div class="start-guide-head">
-      <strong>🧭 시작 가이드</strong>
-      <span class="start-guide-progress" id="startGuideProgress">0 / 7</span>
-      <button class="btn btn-sm" id="btnCloseStartGuide" title="닫기 (상단 🧭 시작 가이드로 다시 열 수 있습니다)">✕</button>
-    </div>
-    <div class="start-guide-sub">이 순서대로 하면 빈 프로젝트에서 실제 운전까지 갈 수 있습니다. 모르는 말은 <a href="#" data-term="시퀀스">📖 용어 사전</a>에서 찾아보세요.</div>
-    <ol class="start-guide-steps" id="startGuideSteps"></ol>
-  </aside>
-
   <script src="/packml-guard.js?v=4"></script>
   <script src="/expression.js?v=1"></script>
-  <script src="/project-refs.js?v=1"></script>
-  <script src="/live-ops.js?v=1"></script>
+  <script src="/project-refs.js?v=2"></script>
+  <script src="/live-ops.js?v=2"></script>
   <script src="/history-view.js?v=1"></script>
-  <script src="/equipment-editor.js?v=1"></script>
-  <script src="/glossary.js?v=5"></script>
-  <script src="/app.js?v=14"></script>
-  <script src="/resizer.js?v=3"></script>
-  <script src="/tooltip.js?v=8"></script>
+  <script src="/equipment-editor.js?v=3"></script>
+  <script src="/glossary.js?v=7"></script>
+  <script src="/dialogs.js?v=1"></script>
+  <script src="/versions-view.js?v=1"></script>
+  <script src="/home-view.js?v=1"></script>
+  <script src="/app.js?v=18"></script>
+  <script src="/resizer.js?v=4"></script>
+  <script src="/tooltip.js?v=11"></script>
 </body>
 </html>

@@ -49,7 +49,7 @@
       }
     }
     for (const r of p.interlocks || []) {
-      const go = { tab: 'tab-hal' };
+      const go = { tab: 'tab-interlock' };
       yield slot(r, 'targetDeviceOrAxis', { kinds: ['axis', 'device', 'io'], where: `인터락 ${r.id} 대상`, go });
       yield slot(r, 'guardExpression', { expr: true, where: `인터락 ${r.id} 조건`, go });
       yield slot(r, 'alarmCode', { kinds: ['alarm'], where: `인터락 ${r.id} 알람`, go });

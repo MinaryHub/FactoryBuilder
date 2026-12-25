@@ -92,7 +92,7 @@
       if (!el) return;
       let res;
       if (el.dataset.opsSkip) {
-        if (!confirm(`${el.dataset.opsSkipName}\n\n이 스텝을 끝내지 않고 다음 스텝으로 넘깁니다. 제품과 기구 상태를 눈으로 확인했나요?\n(넘긴 뒤 [운전 재개]를 눌러야 움직입니다)`)) return;
+        if (!await FBDialog.confirm({ title: '이 스텝을 건너뛸까요?', message: `${el.dataset.opsSkipName}\n\n이 스텝을 끝내지 않고 다음 스텝으로 넘깁니다. 제품과 기구 상태를 눈으로 확인하세요.\n넘긴 뒤 [운전 재개]를 눌러야 움직입니다.`, ok: '건너뛰기', danger: true })) return;
         res = await send('/api/command/skip-step', { unitId: el.dataset.opsSkip });
       } else if ('opsBuzzer' in el.dataset) res = await send('/api/command/buzzer-off', {});
       else res = await send('/api/command/cycle-stop', { enabled: el.getAttribute('aria-pressed') !== 'true' });

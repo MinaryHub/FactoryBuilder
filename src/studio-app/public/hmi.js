@@ -64,7 +64,7 @@
         currentRole = 'Operator';
         authToken = '';
         updateRoleUi();
-        showToast('운전자(Operator) 보호 모드로 잠금 전환되었습니다.', true);
+        showToast('운전자 화면으로 잠갔습니다.', true);
       } else {
         document.getElementById('pinInputDisplay').value = '';
         document.getElementById('pinModal').classList.remove('hidden');
@@ -115,15 +115,15 @@
     const ctrlBox = document.getElementById('hmiManualControlsBox');
 
     if (currentRole === 'Operator') {
-      badge.textContent = '🔒 OPERATOR (운전자)';
+      badge.textContent = '운전자';
       badge.className = 'role-badge operator';
-      btn.textContent = '권한 잠금해제 (PIN)';
+      btn.textContent = '잠금 풀기';
       lockedBox.classList.remove('hidden');
       ctrlBox.classList.add('hidden');
     } else {
-      badge.textContent = `🔓 ${currentRole.toUpperCase()} (수동조작 활성)`;
+      badge.textContent = currentRole === 'Admin' ? '관리자' : '엔지니어';
       badge.className = 'role-badge';
-      btn.textContent = '운전자 모드로 잠금';
+      btn.textContent = '다시 잠그기';
       lockedBox.classList.add('hidden');
       ctrlBox.classList.remove('hidden');
     }
@@ -134,7 +134,7 @@
     project = await resp.json();
     projectRevision = resp.headers.get('X-FB-Revision') || '';
     document.getElementById('hmiEquipTitle').textContent =
-      `${project.equipment.name} [${project.equipment.domain}]`;
+      project.equipment.name;
 
     const sel = document.getElementById('hmiRecipeSelect');
     sel.innerHTML = project.recipes.map(r => `<option value="${esc(r.id)}">${esc(r.name)} (${esc(r.id)})</option>`).join('');
@@ -200,17 +200,8 @@
     }
 
     document.getElementById('hmiSubInfo').textContent =
-      `비상정지: ${telemetry.estopLatched ? '걸림' : '정상'} · 스캔 #${telemetry.scanCount}`;
+      `${telemetry.realPlantMode ? '실장비' : '가상 설비 (실제 장비는 움직이지 않습니다)'} · 비상정지 ${telemetry.estopLatched ? '걸림' : '정상'}`;
 
-    const modeChip = document.getElementById('hmiModeChip');
-    if (modeChip) {
-      const isReal = !!telemetry.realPlantMode;
-      modeChip.textContent = isReal ? '🏭 실장비' : '🧪 가상 설비';
-      modeChip.className = `mono ${isReal ? 'badge-ok' : 'paused-tag'}`;
-      modeChip.title = isReal
-        ? '실장비 모드: 실제 PLC/필드버스 입출력으로 운전 중입니다.'
-        : '가상 설비 모드: 센서·축 응답은 시뮬레이션 값입니다.';
-    }
     const e84Bar = document.getElementById('hmiE84SimBar');
     if (e84Bar) {
       e84Bar.style.display = telemetry.realPlantMode ? 'none' : 'grid';
@@ -245,8 +236,8 @@
       document.getElementById('hmiRunHintText').textContent = guard.hint(st, { estopLatched: telemetry.estopLatched, alarm: alarm0, startBlockers: telemetry.startBlockers, cycleStop: telemetry.cycleStopRequested });
       hintBox.dataset.tone = alarm0 || telemetry.estopLatched ? 'err' : guard.stateTone(st);
     }
-    document.getElementById('hmiTactText').textContent = `${(telemetry.lastCycleTimeMs || 0).toFixed(1)} ms`;
-    document.getElementById('hmiUphText').textContent = `${(telemetry.estimatedUph || 0).toFixed(0)} UPH`;
+    document.getElementById('hmiTactText').textContent = `${((telemetry.lastCycleTimeMs || 0) / 1000).toFixed(1)}초`;
+    document.getElementById('hmiUphText').textContent = `${(telemetry.estimatedUph || 0).toFixed(0)}개`;
 
     if (telemetry.allRecipes) {
       const sel = document.getElementById('hmiRecipeSelect');
@@ -264,8 +255,7 @@
       const gChip = document.getElementById('hmiGemChip');
       if (gChip) {
         const isRem = telemetry.gemControlState === 'OnlineRemote';
-        gChip.textContent = isRem ? '🌐 GEM REMOTE' : (telemetry.gemControlState === 'OnlineLocal' ? '🏠 GEM LOCAL' : '⚫ GEM OFFLINE');
-        gChip.className = `mono ${isRem ? 'badge-ok' : 'paused-tag'}`;
+        gChip.textContent = `상위 시스템(MES) ${isRem ? '원격 허용' : telemetry.gemControlState === 'OnlineLocal' ? '현장 전용' : '연결 안 함'}`;
       }
     }
 
@@ -274,17 +264,14 @@
       const hasCarrier = !!telemetry.e84CarrierPresent;
       const rfidOk = !telemetry.rfidTag || telemetry.rfidTag.verificationStatus === 'VERIFIED_PROCEED';
       const lotInfo = telemetry.rfidTag?.lotId ? ` · ${telemetry.rfidTag.lotId}` : '';
-      cChip.textContent = hasCarrier
-        ? `${rfidOk ? '📦' : '🚨'} LP1: ${telemetry.e84CarrierId}${lotInfo}`
-        : '📭 LP1: EMPTY';
-      cChip.className = `mono ${hasCarrier && rfidOk ? 'badge-ok' : (hasCarrier ? 'badge-err' : 'paused-tag')}`;
+      cChip.textContent = !hasCarrier ? '캐리어 없음' : `캐리어 ${telemetry.e84CarrierId}${lotInfo}${rfidOk ? '' : ' — 확인되지 않은 자재'}`;
+      cChip.className = hasCarrier && !rfidOk ? 'err' : '';
     }
 
     if (telemetry.oee) {
       const oChip = document.getElementById('hmiOeeChip');
       if (oChip) {
-        oChip.textContent = `📊 OEE ${telemetry.oee.oeePct.toFixed(1)}% (${telemetry.oee.currentE10State})`;
-        oChip.className = `mono ${telemetry.oee.oeePct >= 75 ? 'badge-ok' : 'paused-tag'}`;
+        oChip.textContent = `종합 효율(OEE) ${telemetry.oee.oeePct.toFixed(0)}%`;
       }
     }
 
@@ -293,8 +280,8 @@
       const chip = document.getElementById('hmiHealthChip');
       if (chip) {
         const has = telemetry.fdcHealth.hasData !== false;
-        chip.textContent = !has ? '설비 건강도 측정 안 함' : `${h >= 85 ? '💚' : (h >= 70 ? '⚠️' : '🚨')} 설비 건강도 ${h.toFixed(0)}%`;
-        chip.className = `mono ${!has ? 'paused-tag' : h >= 80 ? 'badge-ok' : 'badge-err'}`;
+        chip.textContent = !has ? '설비 건강도 측정 안 함' : `설비 건강도 ${h.toFixed(0)}%`;
+        chip.className = !has || h >= 85 ? '' : h >= 70 ? 'warn' : 'err';
       }
     }
 
@@ -322,12 +309,12 @@
     if (devBox) {
       const cylCards = (telemetry.cylinders || []).map(c => {
         const pct = Math.round((c.strokeRatio || 0) * 100);
-        const stLbl = c.isFwdSensor ? 'FWD' : (c.isBwdSensor ? 'BWD' : `${pct}%`);
+        const stLbl = c.isFwdSensor ? '전진' : (c.isBwdSensor ? '후진' : `${pct}%`);
         const stColor = c.isFwdSensor ? '#38bdf8' : (c.isBwdSensor ? '#94a3b8' : '#fbbf24');
         return `
           <div class="device-mini-card">
             <div class="device-mini-top">
-              <span>🔧 ${esc(c.id)}</span>
+              <span>${esc(c.id)}</span>
               <span style="color:${stColor}">${stLbl}</span>
             </div>
             <div class="device-stroke-track"><div class="device-stroke-fill" style="width:${pct}%;"></div></div>
@@ -338,8 +325,8 @@
         return `
           <div class="device-mini-card ${on ? 'vac-on' : ''}">
             <div class="device-mini-top">
-              <span>🌀 ${esc(v.id)}</span>
-              <span style="color:${on ? '#4ade80' : '#94a3b8'}">${on ? 'VAC ON' : 'VAC OFF'}</span>
+              <span>${esc(v.id)}</span>
+              <span style="color:${on ? '#4ade80' : '#94a3b8'}">${on ? '흡착됨' : '꺼짐'}</span>
             </div>
             <div class="mono" style="font-size:11.5px;color:#cbd5e1;margin-top:3px;">${v.pressureMeasured === false ? '압력 측정 안 함' : `${Number(v.pressureKpa || 0).toFixed(1)} kPa`}</div>
           </div>`;
@@ -350,8 +337,8 @@
     document.getElementById('hmiUnitsGrid').innerHTML = telemetry.units.map(u => `
       <div class="axis-mini" style="padding:10px 12px;">
         <div style="font-weight:800;font-size:13px;color:#e2e8f0;">${esc(u.unitName)}</div>
-        <div class="mono" style="color:#38bdf8;margin-top:4px;font-size:12.5px;">▶ ${esc(u.activeStateId)} (${esc(u.activeStateName)})</div>
-        <div class="mono" style="color:#94a3b8;font-size:11px;margin-top:4px;">경과: ${(u.stepElapsedMs / 1000).toFixed(1)}초 | 완료: ${u.completedCycles}회</div>
+        <div class="mono" style="color:#38bdf8;margin-top:4px;font-size:12.5px;">▶ ${esc(u.activeStateName || u.activeStateId)}</div>
+        <div class="mono" style="color:#94a3b8;font-size:11px;margin-top:4px;">${(u.stepElapsedMs / 1000).toFixed(1)}초째 · ${u.completedCycles}번 완료</div>
       </div>
     `).join('');
 
@@ -361,13 +348,13 @@
       const yPct = ((stv.pass / Math.max(1, stv.total)) * 100).toFixed(1);
       const vdEl = document.getElementById('hmiVisionVerdict');
       if (vdEl) {
-        vdEl.textContent = `[${v.inspectionId}] ${v.passed ? '✅ VISION PASS' : '🚨 VISION NG'} — ${v.verdictCode}`;
+        vdEl.textContent = v.passed ? '카메라 검사: 정상' : `카메라 검사: 불량 (${v.verdictCode})`;
         vdEl.style.color = v.passed ? '#4ade80' : '#f87171';
       }
       const offEl = document.getElementById('hmiVisionOffsets');
-      if (offEl) offEl.textContent = `ΔX: ${v.offsetDxMm.toFixed(3)}mm | ΔY: ${v.offsetDyMm.toFixed(3)}mm | Δθ: ${v.offsetDThetaDeg.toFixed(2)}°`;
+      if (offEl) offEl.textContent = `어긋남 X ${v.offsetDxMm.toFixed(3)} · Y ${v.offsetDyMm.toFixed(3)}mm · 회전 ${v.offsetDThetaDeg.toFixed(2)}°`;
       const yldEl = document.getElementById('hmiVisionYield');
-      if (yldEl) yldEl.textContent = `ZNCC ${(Math.min(v.primaryScore, v.secondaryScore) * 100).toFixed(1)}% | 수율 ${yPct}% (OK ${stv.pass} / NG ${stv.ng})`;
+      if (yldEl) yldEl.textContent = `양품률 ${yPct}% (양품 ${stv.pass} / 불량 ${stv.ng})`;
       if (v.inspectionId !== lastHmiVisionId) {
         lastHmiVisionId = v.inspectionId;
         const img = document.getElementById('hmiVisionImg');

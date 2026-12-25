@@ -28,14 +28,15 @@
 # 폐쇄망 오프라인 빌드 (.NET 9 / .NET 10 SDK 자동 호환)
 dotnet build src/runtime-dotnet/FactoryBuilder.sln --configfile src/runtime-dotnet/NuGet.offline.Config
 ```
-- **엔지니어링 Studio IDE (`v1.9.0`, 설계·연결·검증·생산/분석·고급 5개 모드)**: http://127.0.0.1:5180
-  - **처음 쓰는 분**: 처음 열면 `🧭 시작 가이드`(7단계)가 뜹니다. 화면은 입문자용 **기본 보기**로 시작하며, 전문가용 화면(고급 모드, 코드 생성, 결함 주입 등)은 헤더의 `👁 기본 보기` 버튼으로 **전체 보기**로 바꾸면 나타납니다.
-  - `연결 · 티칭 › 설비 구성`에서 축·실린더·진공·I/O·신호·알람·레시피·유닛을 추가하고 이름을 바꿉니다. 이름을 바꾸면 스텝·조건식·인터락·C# 스크립트에서 쓰이는 곳이 함께 바뀌고, 지우기 전에는 쓰이는 곳을 보여 줍니다. 편집하는 동안 서버가 계속 검사해 고칠 것을 `⚠ 고칠 것 N건`으로 알려 줍니다.
+- **엔지니어링 Studio IDE (`v1.9.0`, 설계·연결·시험·생산 순서의 메뉴)**: http://127.0.0.1:5180
+  - **처음 쓰는 분**: 프로그램을 열면 **홈**에 7단계 진행 순서가 나옵니다. 끝낸 단계는 체크되고, 지금 할 단계가 강조됩니다. 메뉴는 왼쪽에 `설계 → 연결 → 시험 → 생산` 순서로 있습니다.
+  - 전문가용 화면(코드 생성, 물류, 자재 추적, 모션 등)은 왼쪽 아래 `전문가 화면 보기`를 눌러야 나옵니다.
+  - `설계 › 설비 구성`에서 축·실린더·진공·I/O·신호·알람·레시피·유닛을 추가하고 이름을 바꿉니다. 이름을 바꾸면 스텝·조건식·인터락·C# 스크립트에서 쓰이는 곳이 함께 바뀌고, 지우기 전에는 쓰이는 곳을 보여 줍니다. 편집하는 동안 서버가 계속 검사해 고칠 것을 `⚠ 고칠 것 N건`으로 알려 줍니다.
   - 운전 바 아래 **다음 할 일** 줄이 지금 눌러야 할 버튼을 알려 주고, 알람이 나면 원인과 복구 순서를 번호로 보여 줍니다.
-  - 모르는 용어는 `📖 용어 사전`에서 현장(PLC) 용어와 나란히 찾아볼 수 있습니다 (예: 시퀀스 = SFC, 전이 = 스텝 진행 조건).
+  - 모르는 용어는 `도움말 › 용어 사전`에서 현장(PLC) 용어와 나란히 찾아볼 수 있습니다 (예: 시퀀스 = SFC, 전이 = 스텝 진행 조건).
 - **가상 시운전**: 실제 장비 없이 [원점 초기화] → [자동 시작]으로 가상 설비를 돌리고, 시퀀스 그림의 현재 스텝과 기구 상태 패널로 확인합니다. 대상 장비의 제어 주기·지터는 `scripts/jitter-bench/run-scenario.sh`로 실측합니다.
 - **내장 BangDB 웹 콘솔 & BangDB Manager `/v1` API**: http://127.0.0.1:18080 (`bangdb://127.0.0.1:7432`)
-- **현장 오퍼레이터 터치 HMI**: http://127.0.0.1:5180/hmi.html (상단에 `🏭 실장비` / `🧪 가상 설비` 모드 배지 표시. 엔지니어/관리자 PIN은 서버 환경변수 `FB_PIN_ENGINEER` / `FB_PIN_ADMIN`으로 설정 — 현장 설치 시 기본값을 반드시 변경)
+- **현장 오퍼레이터 터치 HMI**: http://127.0.0.1:5180/hmi.html (설비 이름 아래에 실장비인지 가상 설비인지 표시. 엔지니어/관리자 PIN은 서버 환경변수 `FB_PIN_ENGINEER` / `FB_PIN_ADMIN`으로 설정 — 현장 설치 시 기본값을 반드시 변경)
 
 #### 시퀀스 작성
 - **스텝 동작 15종**: 기다리기(`None`, `Dwell`, `DwellRecipeParam`) · 움직이기(`MoveAxisNamed`, `MoveAxisAbs`, `MoveAxisRel`, `CylinderActuate`, `VacuumActuate`) · 출력과 신호(`SetOutput`, `SetAnalog`, `SetSignal`) · 생산과 알람(`JudgePart`, `IncrementCycleCount`, `RaiseAlarm`) · 고급(`InvokeCustomHook`). 숫자가 들어가는 자리에는 `Recipe.항목이름`을 쓸 수 있습니다.
@@ -43,14 +44,23 @@ dotnet build src/runtime-dotnet/FactoryBuilder.sln --configfile src/runtime-dotn
 - **인터락**: 축(`MoveAny`/`MovePositive`/`MoveNegative`/`Home`), 실린더(`ActuateFwd`/`ActuateBwd`), 진공(`Suction`/`Release`), 출력(`OutputOn`/`OutputOff`), 설비 전체(`SystemExecute`)를 막습니다. 움직이는 도중에 조건이 깨지면 축을 세웁니다.
 - **저장 규칙**: 설비를 만들 수 없는 오류(중복 이름, 빠진 배선 등)는 저장을 거부합니다. 그 밖의 오류는 저장은 되지만 고칠 때까지 자동 시작이 막힙니다. 다른 화면에서 먼저 저장했으면 덮어쓰기 전에 묻습니다. 직전 파일은 `project.json.bak`으로 남습니다.
 
+#### 버전 관리
+- **저장할 때마다 버전이 하나 남습니다.** 따로 할 일은 없습니다. 내용이 같으면 새 버전을 만들지 않습니다. 왼쪽 메뉴의 `버전 기록`이나 위쪽의 `버전 N`에서 봅니다.
+- **바뀐 것 보기**: 버전마다 무엇이 어떻게 바뀌었는지(예: `Axis_X › Pos_PickTray 위치 80 → 82.5`) 보여 줍니다. 직전 버전 또는 지금 편집 중인 내용과 비교할 수 있고, 저장하지 않은 변경도 저장 전에 확인합니다.
+- **이름과 메모**: 출하 버전처럼 중요한 것에 이름을 붙입니다. 저장할 때 메모를 남길 수도 있습니다. 만든 사람은 `내 이름`에 적어 두면 기록됩니다(로그인과는 별개이며 스스로 적는 값입니다).
+- **되돌리기**: 예전 내용으로 **새 버전을 만듭니다**. 지금 버전은 지워지지 않습니다. 운전 중에는 거부합니다. `새 프로젝트로 복사`와 `파일로 받기`도 됩니다.
+- **보관**: `data/versions/`에 프로젝트별로 저장합니다. 이름 없는 버전은 최근 300개까지, 이름을 붙인 버전과 첫 버전은 계속 남습니다. 예전 스냅샷은 처음 한 번 자동으로 가져옵니다. 다른 디스크로의 백업은 따로 하세요.
+- 자동 점검 성적서에는 점검한 버전 번호가 적힙니다. 그 뒤에 프로젝트가 바뀌면 홈에서 다시 점검하라고 알려 줍니다.
+- API: `GET /api/versions`, `GET /api/versions/{n}`, `POST /api/versions/compare`, `POST /api/versions/{n}/describe`, `POST /api/versions/{n}/restore` (이전 `/api/snapshots`는 없어졌습니다).
+
 #### 생산 운전
 - **완료 후 정지**: 지금 만드는 제품까지 끝내고 일시정지합니다(`POST /api/command/cycle-stop`). **스텝 건너뛰기**는 알람 설정에서 `무시`를 허용한 알람으로 멈췄을 때만 됩니다(`/api/command/skip-step`).
 - **신호탑·부저**: `DO_TowerLampRed` / `Yellow` / `Green` / `Buzzer` 이름의 출력이 있으면 설비 상태에 맞춰 켭니다. 화면의 램프도 같은 값입니다. `부저 끄기`는 알람을 지우지 않습니다.
-- **이력**: 알람 이력, 자주 나는 알람, 시간대별 생산 실적을 `생산·분석 › 알람 이력 · 생산 실적`과 HMI에서 보고 CSV로 받습니다(`data/alarm_history.jsonl`, `data/production_history.jsonl`에 저장되어 다시 켜도 남습니다). API: `/api/alarms/history`, `/api/alarms/statistics`, `/api/production/runs`.
+- **이력**: 알람 이력, 자주 나는 알람, 시간대별 생산 실적을 `생산 › 알람 · 생산 이력`과 HMI에서 보고 CSV로 받습니다(`data/alarm_history.jsonl`, `data/production_history.jsonl`에 저장되어 다시 켜도 남습니다). API: `/api/alarms/history`, `/api/alarms/statistics`, `/api/production/runs`.
 - **연결 끊김**: 서버에서 3초 동안 소식이 없으면 화면을 흐리게 하고 끊김을 알립니다. 화면의 비상정지가 서버에 닿지 않으면 **현장 EMO 버튼을 누르라고** 바로 경고합니다.
 
 #### 실장비 연결 (가상 설비 → 실제 PLC)
-- Studio `연결 · 티칭 › 통신`의 **실장비 연결 · I/O 주소**에서 설비 모드를 `실장비`로 바꾸고, 모든 입출력에 드라이버와 주소를 지정한 뒤 정지 상태에서 저장합니다. (`equipment.plantMode: "Real"`, 환경변수 `FB_PLANT_MODE`가 우선)
+- Studio `연결 › PLC · 통신`의 **실장비 연결 · I/O 주소**에서 설비 모드를 `실장비`로 바꾸고, 모든 입출력에 드라이버와 주소를 지정한 뒤 정지 상태에서 저장합니다. (`equipment.plantMode: "Real"`, 환경변수 `FB_PLANT_MODE`가 우선)
 - **실통신 I/O 드라이버 (256 DI/DO 채널 `0..255`, 32 AI/AO 채널 `0..31` + `Scale`/`Offset` 스케일링 지원)**:
   - **Modbus TCP (`ModbusTcp`)**: 디지털 입력 `DI:n`(FC02) 또는 `COIL:n`(FC01), 디지털 출력 `COIL:n`(FC0F), 아날로그 입력 `IR:n`(FC04)/`HR:n`(FC03), 아날로그 출력 `HR:n`(FC06/FC10). 엔드포인트 `IP:포트/유닛ID`. 원자적 쓰기 스냅샷 및 120레지스터 청킹 지원.
   - **Mitsubishi MELSEC MC 3E Binary TCP (`MelsecMc3E`)**: 비트 디바이스 `X/Y/M/L/B:n` (`0x0401`/`0x1401` sub `0x0001`), 워드/아날로그 디바이스 `D/W/ZR:n` (sub `0x0000`). 엔드포인트 `IP:포트`.
@@ -73,12 +83,12 @@ dotnet build src/runtime-dotnet/FactoryBuilder.sln --configfile src/runtime-dotn
 #### 안전·보안·성능 기본 동작 (현장 적용 전 확인)
 - **권한·세션·감사 로그**: 로그인 없이 접속하면 *이 PC(루프백)*에서만 엔지니어, 다른 PC에서는 운전자(Operator)입니다. 리버스 프록시 뒤에서는 `FB_TRUST_LOOPBACK=0`으로 모든 접속에 로그인을 요구하세요. 로그인 세션은 `FB_SESSION_TTL_MINUTES`(기본 480분) 후 자동 만료되며, HMI/Studio 잠금 시 `POST /api/auth/logout`으로 토큰을 즉시 폐기합니다. 모든 감사 로그(JSONL/CSV)에는 수행자(`Actor`)가 함께 기록됩니다.
 - **CORS & PIN**: CORS는 기본적으로 동일 출처만 허용하며, 외부 도메인이 필요할 때만 `FB_CORS_ORIGINS`(쉼표 구분)로 명시합니다. `FB_PIN_ENGINEER` / `FB_PIN_ADMIN`을 정하지 않으면 기본 PIN은 이 PC에서만 통합니다(다른 PC에서는 로그인 거부). PIN을 5번 틀리면 1분간 잠깁니다.
-- **운전 중 변경 금지**: 자동 운전·일시정지 중에는 저장·프로젝트 전환·스냅샷 복원·**레시피 전환(`POST /api/command/recipe`)**이 모두 거부(HTTP 409)됩니다(정지·준비 완료·생산 완료·비상정지 상태에서만 가능). 저장해도 비상정지 래치와 출력(DO/AO)은 바뀌지 않습니다.
+- **운전 중 변경 금지**: 자동 운전·일시정지 중에는 저장·프로젝트 전환·버전 되돌리기·**레시피 전환(`POST /api/command/recipe`)**이 모두 거부(HTTP 409)됩니다(정지·준비 완료·생산 완료·비상정지 상태에서만 가능). 저장해도 비상정지 래치와 출력(DO/AO)은 바뀌지 않습니다.
 - **수동 조작 및 I/O Force 안전 보호**: 축 이동·실린더·진공·아날로그 출력(`AnalogOut`)·강제 출력은 자동 운전 중에 거부됩니다. 실장비 모드에서는 **비상정지 DI(`emergencyAbort: true`)의 Force가 차단**되며, 활성화된 I/O Force가 남아 있는 상태에서는 **자동 시작(`Start`)이 차단**됩니다.
 - **비상정지 해제**: [알람 해제]/[원점 초기화]는 비상정지 인터락(`emergencyAbort: true`) 조건이 실제 입력에서 모두 정상일 때만 래치를 풉니다. **소프트웨어 래치는 하드웨어 안전 회로(안전 릴레이·안전 PLC)를 대신하지 않습니다.**
 - **비동기 영속화 & 경량 Telemetry**: 호스트 런타임에서는 BangDB 이력 저장과 `AuditHistoryStore` JSONL 기록이 `Channel` 백그라운드 워커로 분리되어 제어 스캔 루프를 블로킹하지 않습니다. 20Hz `/ws/telemetry`는 직렬화 프레임 버퍼를 다수 클라이언트 간 공유하며, 무거운 진단 블록은 2Hz로 갱신합니다.
 - **데이터 정직성**: OEE, RT 스캔 지터, 액추에이터 응답시간은 가짜 초기 시드 없이 0에서 시작합니다(데모 시드는 가상 설비 모드에서 `FB_SEED_DEMO_DATA=1`을 명시한 경우에만 생성). RT 허용치 초과 알람은 대상 장비에서 `FB_RT_WATCHDOG_ENFORCE=1`로 켭니다.
-- **스텝 스크립트**: 파일·네트워크·프로세스·리플렉션 등 위험 API를 쓰는 C# 스크립트는 컴파일 단계에서 거부됩니다(완전한 격리는 아니며 무한 루프는 막지 못함).
+- **스텝 스크립트**: 파일·네트워크·프로세스·리플렉션 등 위험 API를 쓰는 C# 스크립트는 컴파일 단계에서 거부됩니다(완전한 격리는 아니며 무한 루프는 막지 못함). 컴파일은 프로젝트를 열거나 저장할 때 미리 하므로 운전 중에 제어 스캔을 멈추지 않습니다.
 
 ### 2. 무모니터(Headless) Ubuntu Server 22.04 / 24.04 LTS 현장 설치
 ```bash
@@ -89,11 +99,11 @@ sudo bash deploy/ubuntu/install-ubuntu-server.sh --bind 0.0.0.0 --port 5180
 docker compose up -d --build
 ```
 
-### 3. End-to-End 자동 검증 스위트 실행 (`103/103 PASS`)
+### 3. End-to-End 자동 검증 스위트 실행 (`109/109 PASS`)
 ```powershell
 dotnet run --project src/runtime-dotnet/FactoryBuilder.Tests --no-build            # 전체
 dotnet run --project src/runtime-dotnet/FactoryBuilder.Tests --no-build -- --core  # 1~75만
-dotnet run --project src/runtime-dotnet/FactoryBuilder.Tests --no-build -- --new   # 76~103만 (둘을 동시에 돌려도 됩니다)
+dotnet run --project src/runtime-dotnet/FactoryBuilder.Tests --no-build -- --new   # 76~109만 (둘을 동시에 돌려도 됩니다)
 node --test src/studio-app/tests/project-refs.test.cjs                             # Studio 이름 바꾸기·조건식
 ```
 - `Test 1 ~ 22`: L1 Rust HAL, 코드생성, 인터락, 병렬 Lot, 결함 복구, 디버거, Roslyn, PLC/OPC-UA 드라이버, RBAC, 시맨틱 Diff, 100Hz 오실로스코프, 자동 FAT(`6/6 PASS`)
@@ -102,7 +112,7 @@ node --test src/studio-app/tests/project-refs.test.cjs                          
 - `Test 49 ~ 56`: CC-Link IE (`SLMP 0x0E00`), ODVA DeviceNet (`CAN & CIP`), PROFINET IO RT (`0x8892`), FANUC FOCAS2 CNC, Ubuntu Server LAN 바인딩, 7구간 $C^2$ S-Curve, 마이크로초 지터 히스토그램 & 하드웨어 워치독(`#7001`), Ubuntu `systemd`·Docker 무결성
 - `Test 57 ~ 66`: Clean Starter 프로젝트 & 워크스페이스 관리, 운전 중 핫 리로드 차단, 비상정지 복구 안전 게이트, 정적 식/심볼 검증, 스텝 스크립트 API 차단, Modbus TCP 실통신 I/O 및 PLC 위치결정 축 원점/이동 핸드셰이크
 - `Test 67 ~ 75`: **E-Stop 시 PLC `MoveStart` 초기화·`TargetVelRegister`·`StopDo`, 안전 DI Force 및 Force 활성 시 Start 차단, 세션 TTL/로그아웃/Actor 감사 로그, 운전 중 레시피 전환 차단, 256 DI/DO + 32 AI/AO L1 Rust HAL, Modbus TCP 아날로그 스케일링 및 수식 평가, 실통신 MELSEC MC 3E Binary TCP 종단간 제어, 비동기 BangDB/Audit `Channel` 영속화 검증**
-- `Test 76 ~ 103`: 조건식 문법과 저장 전 검증, 새 스텝 명령, 완료 후 정지·스텝 건너뛰기, 이동 중 인터락, 신호탑, 알람·생산 이력, Siemens S7·LS XGT 종단간 제어(모의 PLC), 원점 순서, 생존 신호, 종료 때 출력 처리, 스키마와 모델 대조
+- `Test 76 ~ 109`: 조건식 문법과 저장 전 검증, 새 스텝 명령, 완료 후 정지·스텝 건너뛰기, 이동 중 인터락, 신호탑, 알람·생산 이력, Siemens S7·LS XGT 종단간 제어(모의 PLC), 원점 순서, 생존 신호, 종료 때 출력 처리, 스키마와 모델 대조, 버전 이력(기록·비교·되돌리기·복구·예전 스냅샷 가져오기), 스크립트 사전 컴파일
 
 ### 4. 폐쇄망(Fab) 반입용 독립 배포 아카이브 패키징 (`Windows x64` & `Ubuntu Server x64`)
 ```powershell

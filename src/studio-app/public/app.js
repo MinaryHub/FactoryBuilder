@@ -8,9 +8,8 @@
   let dragCtx = null;
   let wireDragCtx = null;
   let panCtx = null;
-  let multiUnitView = true;
+  let multiUnitView = (() => { try { return localStorage.getItem('fb.studio.allUnits') === '1'; } catch { return false; } })();
   let inspectorOpen = true;
-  let inspectorWide = false;
   let svgViewBox = { x: 0, y: 0, w: 1480, h: 720, initialized: false };
   let pendingInterUnitModalCtx = null;
   let isDirty = false;
@@ -28,6 +27,9 @@
   let lastOeeSig = '';
   let hostRecipeSeq = 1;
   let historyView = null;
+  let homeView = null;
+  let versionsView = null;
+  let activeProjectSource = 'template';
   let projectIssues = []; // 서버가 지금 편집 중인 내용을 검사한 결과
   let toastTimer = null;
   let projectRevision = '';  // 이 화면이 불러온(또는 저장한) 프로젝트 내용의 지문
@@ -53,14 +55,26 @@
     });
     historyView = FBHistory.mount(document.getElementById('historyView'));
     FBOps.bindOps({ send: postJson, toast: showToast });
+    versionsView = FBVersions.mount(document.getElementById('versionsView'), {
+      escapeHtml, toast: showToast, post: postJson, getProject: () => project, isDirty: () => isDirty,
+      save: saveAndHotReloadProject, reload: () => reloadFullStudioWorkspaceAfterProjectSwitch(), leaveUnsaved, readable: readableChange
+    });
+    homeView = FBHome.mount(document.getElementById('homeView'), {
+      escapeHtml, getProject: () => project, getTelemetry: () => telemetry, isDirty: () => isDirty, getIssues: () => projectIssues,
+      gapCount: () => findSequenceGaps().size, projectSource: () => activeProjectSource,
+      versionTitle: v => versionsView.title(v), when: iso => versionsView.when(iso),
+      goToIssue: path => FBEquipment.goToPath(path), go: goFromHome
+    });
     bindGlobalControls();
     await loadTemplates();
     await loadProject();
-    await loadSnapshots();
+    if (isTabOpen('tab-home')) homeView.show();
+    if (isTabOpen('tab-versions')) versionsView.show();
     await loadVisionState();
     await pollAnalyticsIfActive(true);
     await refreshCodegen();
     connectWebSocket();
+    setInterval(() => { if (isTabOpen('tab-home')) homeView.render(); }, 1000);
     setInterval(pollOscilloscopeIfActive, 180);
     setInterval(pollAnalyticsIfActive, 1200);
     setInterval(pollLogisticsIfActive, 180);
@@ -68,10 +82,36 @@
     setInterval(pollRtMotionIfActive, 900);
   }
 
+  const isTabOpen = id => document.getElementById(id).classList.contains('active');
+
+  function goFromHome(kind, arg) {
+    if (kind === 'tab') gotoTab(arg);
+    else if (kind === 'hmi') window.open('/hmi.html', '_blank');
+    else if (kind === 'glossary') window.Glossary?.toggle();
+    else if (kind === 'draft' || kind === 'version') { gotoTab('tab-versions'); versionsView.show(kind === 'draft' ? 'draft' : arg); }
+    else openProjectManagerModal(kind);
+  }
+
+  function showDirty(on) {
+    isDirty = on;
+    document.getElementById('dirtyIndicator').classList.toggle('hidden', !on);
+    document.getElementById('globalSaveBtn').classList.toggle('needs-save', on);
+  }
+
   function syncDirtyIndicator() {
     const curJson = historyTimeline[historyCursor]?.projectJson ?? (project ? JSON.stringify(project) : '');
-    isDirty = !!savedProjectJson && curJson !== savedProjectJson;
-    document.getElementById('dirtyIndicator')?.classList.toggle('hidden', !isDirty);
+    showDirty(!!savedProjectJson && curJson !== savedProjectJson);
+  }
+
+  // 저장 안 한 변경이 있을 때 다른 프로젝트로 넘어가도 되는지 묻는다. 넘어가도 되면 true.
+  async function leaveUnsaved() {
+    if (!isDirty) return true;
+    const answer = await FBDialog.confirm({
+      title: '저장 안 한 변경이 있습니다', message: '저장하지 않고 넘어가면 고친 내용이 사라집니다.',
+      ok: '저장하고 계속', alt: '버리고 계속'
+    });
+    if (answer === true) await saveAndHotReloadProject();
+    return answer === 'alt' || (answer === true && !isDirty);
   }
 
   function syncUndoRedoButtons() {
@@ -80,38 +120,12 @@
     const undoLbl = undoCount > 0 ? historyTimeline[historyCursor]?.label || '이전 편집' : '';
     const redoLbl = redoCount > 0 ? historyTimeline[historyCursor + 1]?.label || '다음 편집' : '';
 
-    const gUndo = document.getElementById('globalUndoBtn');
-    const cUndo = document.getElementById('canvasUndoBtn');
-    const gRedo = document.getElementById('globalRedoBtn');
-    const cRedo = document.getElementById('canvasRedoBtn');
-
-    const undoTitle = undoCount > 0
-      ? `실행 취소: ${undoLbl} (Ctrl+Z · ${undoCount}단계 가능)`
-      : '실행 취소할 편집 내역이 없습니다 (Ctrl+Z)';
-    const redoTitle = redoCount > 0
-      ? `다시 실행: ${redoLbl} (Ctrl+Y / Ctrl+Shift+Z · ${redoCount}단계 가능)`
-      : '다시 실행할 편집 내역이 없습니다 (Ctrl+Y)';
-
-    if (gUndo) {
-      gUndo.disabled = undoCount === 0;
-      gUndo.textContent = undoCount > 0 ? `↩️ 취소 (${undoCount})` : '↩️ 취소';
-      gUndo.title = undoTitle;
-    }
-    if (cUndo) {
-      cUndo.disabled = undoCount === 0;
-      cUndo.textContent = undoCount > 0 ? `↩️ 실행 취소 (${undoCount})` : '↩️ 실행 취소';
-      cUndo.title = undoTitle;
-    }
-    if (gRedo) {
-      gRedo.disabled = redoCount === 0;
-      gRedo.textContent = redoCount > 0 ? `↪️ 재실행 (${redoCount})` : '↪️ 재실행';
-      gRedo.title = redoTitle;
-    }
-    if (cRedo) {
-      cRedo.disabled = redoCount === 0;
-      cRedo.textContent = redoCount > 0 ? `↪️ 다시 실행 (${redoCount})` : '↪️ 다시 실행';
-      cRedo.title = redoTitle;
-    }
+    const undo = document.getElementById('globalUndoBtn');
+    const redo = document.getElementById('globalRedoBtn');
+    undo.disabled = undoCount === 0;
+    undo.title = undoCount > 0 ? `실행 취소: ${undoLbl} (Ctrl+Z · ${undoCount}번 가능)` : '취소할 편집이 없습니다 (Ctrl+Z)';
+    redo.disabled = redoCount === 0;
+    redo.title = redoCount > 0 ? `다시 실행: ${redoLbl} (Ctrl+Y · ${redoCount}번 가능)` : '다시 실행할 편집이 없습니다 (Ctrl+Y)';
   }
 
   function resetHistoryBaseline(label = '프로젝트 초기 로드') {
@@ -119,8 +133,7 @@
       historyTimeline = [];
       historyCursor = -1;
       savedProjectJson = '';
-      isDirty = false;
-      document.getElementById('dirtyIndicator')?.classList.add('hidden');
+      showDirty(false);
       syncUndoRedoButtons();
       return;
     }
@@ -152,8 +165,7 @@
     if (isApplyingHistory) return;
     FBEquipment.projectChanged();
     if (!flag) {
-      isDirty = false;
-      document.getElementById('dirtyIndicator')?.classList.add('hidden');
+      showDirty(false);
       return;
     }
     if (!project) return;
@@ -356,27 +368,19 @@
     document.body.classList.toggle('view-basic', basic);
     if (persist) storageSet('fb.studio.viewLevel', basic ? 'basic' : 'full');
     const btn = document.getElementById('btnViewLevel');
-    if (btn) {
-      const hiddenCount = document.querySelectorAll('[data-level="expert"]').length;
-      btn.textContent = basic ? '👁 기본 보기' : '👁 전체 보기';
-      btn.title = basic
-        ? `입문자용 기본 보기입니다. 전문가용 화면·버튼 ${hiddenCount}개를 숨겼습니다. 누르면 전체 보기로 바뀝니다.`
-        : '모든 화면과 버튼을 보여 줍니다. 누르면 입문자용 기본 보기로 바뀝니다.';
-      btn.classList.toggle('btn-active-soft', !basic);
-    }
+    btn.textContent = basic ? '전문가 화면 보기' : '전문가 화면 숨기기';
+    btn.title = basic ? '코드 생성·물류·모션 진단처럼 자주 쓰지 않는 화면과 버튼도 보여 줍니다.' : '자주 쓰는 화면과 버튼만 남깁니다.';
     // 지금 보던 화면이 숨겨졌으면 같은 단계의 첫 화면(또는 설계)으로 이동
-    const activeMode = document.querySelector('.mode-btn.active')?.dataset.mode || 'design';
     const activeTab = document.querySelector('.tab-btn.active');
-    if (hiddenByLevel(document.querySelector(`.mode-btn[data-mode="${activeMode}"]`))) activateMode('design');
+    const activeMode = activeTab?.dataset.mode || 'home';
+    if (hiddenByLevel(document.querySelector(`.mode-btn[data-mode="${activeMode}"]`))) activateMode('home');
     else if (!activeTab || hiddenByLevel(activeTab)) activateMode(activeMode);
   }
 
   function activateMode(mode) {
-    if (hiddenByLevel(document.querySelector(`.mode-btn[data-mode="${CSS.escape(mode)}"]`))) mode = 'design';
+    if (hiddenByLevel(document.querySelector(`.mode-btn[data-mode="${CSS.escape(mode)}"]`))) mode = 'home';
     document.querySelectorAll('.mode-btn').forEach(b => b.classList.toggle('active', b.dataset.mode === mode));
-    const tabs = [...document.querySelectorAll('.tab-btn')];
-    tabs.forEach(b => b.classList.toggle('hidden', b.dataset.mode !== mode));
-    const visible = tabs.filter(b => b.dataset.mode === mode && !hiddenByLevel(b));
+    const visible = [...document.querySelectorAll('.tab-btn')].filter(b => b.dataset.mode === mode && !hiddenByLevel(b));
     const target = visible.find(b => b.dataset.tab === lastTabByMode[mode]) || visible[0];
     target?.click();
   }
@@ -390,7 +394,6 @@
     activateMode(btn.dataset.mode);
   }
 
-  // ===== 시작 가이드 =====
   const FAT_PREVIEW_HTML = `<ol class="fat-preview">
             <li><strong>설계 검사</strong> — 시퀀스·신호 이름이 서로 맞는지, 실행 코드를 만들 수 있는지</li>
             <li><strong>비상정지</strong> — 비상정지를 누르면 모든 출력이 바로 꺼지는지</li>
@@ -400,70 +403,33 @@
             <li><strong>LOT 완주</strong> — 목표 수량까지 끝까지 생산되는지, 사이클 시간</li>
           </ol>`;
 
-  const START_GUIDE_STEPS = [
-    { key: 'project', title: '프로젝트 고르기', desc: '비슷한 설비 템플릿에서 시작하면 가장 빠릅니다. 위쪽 프로젝트 목록에서 고르거나 [열기]를 누르세요.', go: () => document.getElementById('btnProjectOpen')?.click(), goLabel: '열기' },
-    { key: 'equipment', title: '설비 구성 정하기', desc: '축·실린더·진공·I/O·알람·레시피를 추가하고 이름을 정합니다. 이름을 바꾸면 쓰이는 곳이 모두 함께 바뀝니다.', go: () => gotoTab('tab-equipment') },
-    { key: 'sequence', title: '동작 순서 만들기', desc: '상자(스텝) = 한 가지 동작, 화살표 = 다음으로 넘어가는 조건. PLC 스텝 시퀀스와 같은 방식입니다.', go: () => gotoTab('tab-twin') },
-    { key: 'hardware', title: '티칭 · I/O 확인', desc: '축 위치를 티칭하고, 실린더·센서를 직접 눌러 배선과 동작을 확인합니다.', go: () => gotoTab('tab-hal') },
-    { key: 'dryrun', title: '가상으로 돌려 보기', desc: '위 운전 바에서 [원점 초기화] → [자동 시작]. 실제 장비 없이 시퀀스 그림의 현재 스텝과 오른쪽 기구 상태로 동작을 확인합니다.', go: () => gotoTab('tab-twin') },
-    { key: 'verify', title: '출하 전 자동 점검 (FAT)', desc: '비상정지·인터락·알람 복구가 제대로 되는지 버튼 한 번으로 시험하고 성적서를 받습니다.', go: () => gotoTab('tab-fat') },
-    { key: 'run', title: '현장 운전 화면 (HMI)', desc: '작업자용 터치 화면에서 생산을 시작합니다.', go: () => window.open('/hmi.html', '_blank'), goLabel: '열기' }
-  ];
-  function loadGuideDone() {
-    try { return new Set(JSON.parse(storageGet('fb.studio.guideDone') || '[]')); } catch { return new Set(); }
-  }
-  function renderStartGuide() {
-    const done = loadGuideDone();
-    const list = document.getElementById('startGuideSteps');
-    list.innerHTML = START_GUIDE_STEPS.map((st, i) => `
-      <li class="start-guide-step ${done.has(st.key) ? 'done' : ''}">
-        <label class="start-guide-check" title="완료 표시">
-          <input type="checkbox" data-guide-key="${st.key}" ${done.has(st.key) ? 'checked' : ''} />
-          <span class="start-guide-num">${done.has(st.key) ? '✓' : i + 1}</span>
-        </label>
-        <div class="start-guide-text">
-          <div class="start-guide-title">${st.title}</div>
-          <div class="start-guide-desc">${st.desc}</div>
-        </div>
-        <button class="btn btn-sm" data-guide-go="${i}">${st.goLabel || '이동'} →</button>
-      </li>`).join('');
-    document.getElementById('startGuideProgress').textContent = `${done.size} / ${START_GUIDE_STEPS.length}`;
-    list.querySelectorAll('[data-guide-key]').forEach(cb => cb.addEventListener('change', () => {
-      const d = loadGuideDone();
-      if (cb.checked) d.add(cb.dataset.guideKey); else d.delete(cb.dataset.guideKey);
-      storageSet('fb.studio.guideDone', JSON.stringify([...d]));
-      renderStartGuide();
-    }));
-    list.querySelectorAll('[data-guide-go]').forEach(b => b.addEventListener('click', () => START_GUIDE_STEPS[+b.dataset.guideGo].go()));
-  }
-  function setStartGuideOpen(open) {
-    document.getElementById('startGuide').classList.toggle('hidden', !open);
-    if (open) renderStartGuide();
-  }
-  function bindStartGuide() {
-    document.getElementById('btnStartGuide')?.addEventListener('click', () =>
-      setStartGuideOpen(document.getElementById('startGuide').classList.contains('hidden')));
-    document.getElementById('btnCloseStartGuide')?.addEventListener('click', () => setStartGuideOpen(false));
-    // 처음 방문하면 자동으로 한 번 연다
-    if (!storageGet('fb.studio.guideSeen')) {
-      storageSet('fb.studio.guideSeen', '1');
-      setStartGuideOpen(true);
-    }
+  function setNavMini(mini) {
+    document.body.classList.toggle('nav-mini', mini);
+    storageSet('fb.studio.navMini', mini ? '1' : '');
+    const btn = document.getElementById('btnNavCollapse');
+    btn.textContent = mini ? '»' : '« 메뉴 접기';
+    btn.title = mini ? '메뉴 펼치기' : '메뉴를 아이콘만 남겨 화면을 넓게 씁니다';
+    btn.setAttribute('aria-label', mini ? '메뉴 펼치기' : '메뉴 접기');
+    window.dispatchEvent(new CustomEvent('fb:pane-resized', { detail: { final: true } }));
   }
 
   function bindModeNavigation() {
     document.querySelectorAll('[data-goto-tab]').forEach(b => b.addEventListener('click', () => gotoTab(b.dataset.gotoTab)));
-    bindStartGuide();
+    document.getElementById('btnStartGuide').addEventListener('click', () => gotoTab('tab-home'));
+    document.getElementById('brandHome').addEventListener('click', () => gotoTab('tab-home'));
+    document.getElementById('versionChip').addEventListener('click', () => { gotoTab('tab-versions'); versionsView.show(isDirty ? 'draft' : telemetry?.projectVersion); });
+    document.getElementById('btnNavCollapse').addEventListener('click', () => setNavMini(!document.body.classList.contains('nav-mini')));
+    setNavMini(storageGet('fb.studio.navMini') === '1');
     bindRealIoControls();
     document.getElementById('btnViewLevel')?.addEventListener('click', () =>
       setViewLevel(document.body.classList.contains('view-basic') ? 'full' : 'basic'));
     document.getElementById('btnGlossary')?.addEventListener('click', () => window.Glossary?.toggle());
+    const savedTab = storageGet('fb.studio.lastTab'); // 아래에서 화면을 열면 덮어쓰므로 먼저 읽는다
     setViewLevel(storageGet('fb.studio.viewLevel') === 'full' ? 'full' : 'basic', { persist: false });
     document.querySelectorAll('.mode-btn').forEach(btn => btn.addEventListener('click', () => activateMode(btn.dataset.mode)));
-    const savedTab = storageGet('fb.studio.lastTab');
     const savedBtn = savedTab && document.querySelector(`.tab-btn[data-tab="${CSS.escape(savedTab)}"]`);
     if (savedBtn) lastTabByMode[savedBtn.dataset.mode] = savedTab;
-    activateMode(savedBtn?.dataset.mode || 'design');
+    activateMode(savedBtn?.dataset.mode || 'home');
   }
 
   function bindGlobalControls() {
@@ -471,10 +437,12 @@
       btn.addEventListener('click', () => {
         lastTabByMode[btn.dataset.mode] = btn.dataset.tab;
         storageSet('fb.studio.lastTab', btn.dataset.tab);
-        document.querySelectorAll('.tab-btn').forEach(b => b.classList.remove('active'));
+        document.querySelectorAll('.tab-btn').forEach(b => { b.classList.toggle('active', b === btn); b.toggleAttribute('aria-current', b === btn); });
+        document.querySelectorAll('.mode-btn').forEach(b => b.classList.toggle('active', b.dataset.mode === btn.dataset.mode));
         document.querySelectorAll('.tab-panel').forEach(p => p.classList.remove('active'));
-        btn.classList.add('active');
         document.getElementById(btn.dataset.tab).classList.add('active');
+        if (btn.dataset.tab === 'tab-home') homeView?.show();
+        if (btn.dataset.tab === 'tab-versions') versionsView?.show(null); // 열 때마다 가장 최근 것부터
         if (btn.dataset.tab === 'tab-equipment') FBEquipment.render();
         if (btn.dataset.tab === 'tab-history') historyView?.show();
         if (btn.dataset.tab === 'tab-spc') pollAnalyticsIfActive(true);
@@ -493,9 +461,11 @@
       });
     });
 
-    document.getElementById('templateSelect').addEventListener('change', async e => {
-      await switchTemplate(e.target.value);
+    document.getElementById('projectMenuList').addEventListener('click', e => {
+      const b = e.target.closest('[data-template-id]');
+      if (b) switchTemplate(b.dataset.templateId);
     });
+    document.getElementById('btnProjectExport').addEventListener('click', downloadCurrentProjectJson);
 
     document.getElementById('recipeSelect').addEventListener('change', async e => {
       const res = await postJson('/api/command/recipe', { recipeId: e.target.value });
@@ -523,7 +493,7 @@
         showToast('Operator(운전자) 보호 잠금 모드로 전환되었습니다. 설정 저장 및 매뉴얼 조그가 차단됩니다.', true);
         return;
       }
-      const pin = prompt(`${target} 보안 PIN을 입력하십시오:`, '');
+      const pin = await FBDialog.prompt({ title: `${target === 'Admin' ? '관리자' : '엔지니어'} 권한으로 바꾸기`, ok: '바꾸기', field: { label: 'PIN 번호', type: 'password' } });
       if (pin === null) {
         e.target.value = studioRole;
         return;
@@ -540,11 +510,6 @@
         e.target.value = studioRole;
       }
     });
-
-    // Tab 3 Snapshot & Diff Controls
-    document.getElementById('createSnapshotBtn')?.addEventListener('click', createNewSnapshot);
-    document.getElementById('compareSnapshotBtn')?.addEventListener('click', compareWithSnapshot);
-    document.getElementById('restoreSnapshotBtn')?.addEventListener('click', restoreSelectedSnapshot);
 
     // Tab 4 SDK/EtherCAT / Industrial Bus (CC-Link/DeviceNet/PROFINET/FOCAS) / GEM / OPC-UA Toggle
     const setDriverPane = mode => {
@@ -576,7 +541,7 @@
           const allRcps = telemetry?.allRecipes || project?.recipes || [];
           const curId = telemetry?.activeRecipeId || '';
           const alt = allRcps.find(r => r.id !== curId) || allRcps[0];
-          const ppid = prompt('MES 호스트가 선택할 레시피 PPID를 입력하십시오:', alt?.id || curId);
+          const ppid = await FBDialog.prompt({ title: '상위 시스템이 고를 레시피', ok: '보내기', field: { label: '레시피 ID (PPID)', value: alt?.id || curId } });
           if (!ppid) return;
           parameters = { PPID: ppid.trim() };
         }
@@ -587,7 +552,7 @@
 
     document.getElementById('btnHostDownloadS7F3')?.addEventListener('click', async () => {
       const defaultPpid = `RCP_MES_AUTO_V${hostRecipeSeq++}`;
-      const ppid = prompt('호스트(S7F3)로부터 다운로드할 신규/갱신 PPID:', defaultPpid);
+      const ppid = await FBDialog.prompt({ title: '상위 시스템에서 레시피 내려받기', ok: '내려받기', field: { label: '레시피 ID (PPID)', value: defaultPpid } });
       if (!ppid) return;
       const res = await postJson('/api/drivers/secsgem/s7-download', {
         ppid: ppid.trim(),
@@ -659,7 +624,7 @@
     document.getElementById('btnResetOeeShift')?.addEventListener('click', async () => {
       await postJson('/api/production/oee/reset', {});
       lastOeeSig = '';
-      showToast('SEMI E10 교대조 OEE 및 MTBF/MTTR 누적 카운터가 리셋되었습니다.', true);
+      showToast('교대 기록을 새로 시작했습니다.', true);
     });
 
     // Tab 11 SEMI E84 PIO & Multi-Cell Fleet Controls
@@ -865,8 +830,6 @@
     document.getElementById('globalSaveBtn').addEventListener('click', () => saveAndHotReloadProject());
     document.getElementById('globalUndoBtn')?.addEventListener('click', undoProjectEdit);
     document.getElementById('globalRedoBtn')?.addEventListener('click', redoProjectEdit);
-    document.getElementById('canvasUndoBtn')?.addEventListener('click', undoProjectEdit);
-    document.getElementById('canvasRedoBtn')?.addEventListener('click', redoProjectEdit);
     document.getElementById('btnProjectNew')?.addEventListener('click', () => openProjectManagerModal('create'));
     document.getElementById('btnProjectOpen')?.addEventListener('click', () => openProjectManagerModal('open'));
     document.getElementById('btnProjectSaveAs')?.addEventListener('click', () => openProjectManagerModal('saveas'));
@@ -943,6 +906,9 @@
       }
     });
 
+    // 저장 안 한 변경이 있으면 창을 닫기 전에 브라우저가 묻게 한다
+    window.addEventListener('beforeunload', e => { if (isDirty) e.preventDefault(); });
+
     window.addEventListener('keydown', e => {
       const key = e.key.toLowerCase();
       const mod = e.ctrlKey || e.metaKey;
@@ -1015,16 +981,19 @@
       updateConnectEdgeButton();
       renderFsmGraph();
     });
-    document.getElementById('toggleMultiUnitViewBtn')?.addEventListener('click', () => {
+    const syncMultiUnitButton = () => document.getElementById('toggleMultiUnitViewBtn').setAttribute('aria-pressed', String(multiUnitView));
+    syncMultiUnitButton();
+    document.getElementById('toggleMultiUnitViewBtn').addEventListener('click', () => {
       multiUnitView = !multiUnitView;
-      const btn = document.getElementById('toggleMultiUnitViewBtn');
-      if (btn) {
-        btn.textContent = multiUnitView ? '🌐 전체 유닛 보기' : '🔍 선택 유닛만 보기';
-        btn.classList.toggle('btn-save', multiUnitView);
-      }
+      storageSet('fb.studio.allUnits', multiUnitView ? '1' : '');
+      syncMultiUnitButton();
       fitFsmCanvas();
       renderFsmGraph();
     });
+    document.querySelectorAll('[data-side-pane]').forEach(b => b.addEventListener('click', () => setSidePane(b.dataset.sidePane)));
+    const hint = document.getElementById('fsmCanvasHint');
+    hint.classList.toggle('hidden', storageGet('fb.studio.canvasHint') === 'off');
+    document.getElementById('btnHideCanvasHint').addEventListener('click', () => { storageSet('fb.studio.canvasHint', 'off'); hint.classList.add('hidden'); fitFsmCanvas(); renderFsmGraph(); });
     document.getElementById('fitFsmCanvasBtn')?.addEventListener('click', () => {
       fitFsmCanvas();
       renderFsmGraph();
@@ -1112,7 +1081,8 @@
     const chip = document.getElementById('activeProjectPathChip');
     if (!chip || !slug) return;
     const isUser = source === 'project';
-    chip.textContent = `${isUser ? 'projects' : 'templates'}/${slug}`;
+    activeProjectSource = source;
+    chip.textContent = `${isUser ? '내 프로젝트' : '기본 템플릿'} · ${slug}`;
     chip.classList.toggle('user-proj', isUser);
   }
 
@@ -1120,23 +1090,9 @@
     try {
       const resp = await fetch('/api/templates');
       const data = await resp.json();
-      const sel = document.getElementById('templateSelect');
-      if (!sel || !data.templates) return;
-
-      const userItems = data.templates.filter(t => t.source === 'project');
-      const tplItems = data.templates.filter(t => t.source !== 'project');
-
-      const renderOpt = t =>
-        `<option value="${escapeHtml(t.templateId)}" ${t.isActive || t.templateId === data.activeTemplateId ? 'selected' : ''}>[${escapeHtml(t.domain)}] ${escapeHtml(t.name)} (${escapeHtml(t.slug || t.templateId)})</option>`;
-
-      let html = '';
-      if (userItems.length > 0) {
-        html += `<optgroup label="📁 내 설비 프로젝트 (projects/)">${userItems.map(renderOpt).join('')}</optgroup>`;
-      }
-      if (tplItems.length > 0) {
-        html += `<optgroup label="📦 표준 레퍼런스 템플릿 (templates/)">${tplItems.map(renderOpt).join('')}</optgroup>`;
-      }
-      sel.innerHTML = html;
+      if (!data.templates) return;
+      const option = t => `<button data-template-id="${escapeHtml(t.templateId)}" ${t.isActive ? 'aria-current="true"' : ''}><span>${escapeHtml(t.name)}</span><small>${t.source === 'project' ? '내 프로젝트' : '기본 템플릿'} · ${escapeHtml(t.slug || t.templateId)}${t.isActive ? ' · 열려 있음' : ''}</small></button>`;
+      document.getElementById('projectMenuList').innerHTML = [...data.templates].sort((a, b) => (a.source !== 'project') - (b.source !== 'project')).map(option).join('');
 
       const activeEntry = data.templates.find(t => t.isActive || t.templateId === data.activeTemplateId);
       if (activeEntry) {
@@ -1152,7 +1108,6 @@
     markDirty(false);
     await loadTemplates();
     await loadProject();
-    await loadSnapshots();
     await loadVisionState();
     await refreshCodegen();
     const tbody = document.querySelector('#fatResultsTable tbody');
@@ -1167,10 +1122,7 @@
 
   async function switchTemplate(templateId) {
     if (!templateId) return;
-    if (isDirty && !confirm('저장하지 않은 변경사항이 있습니다. 프로젝트를 전환하시겠습니까?')) {
-      await loadTemplates();
-      return;
-    }
+    if (!await leaveUnsaved()) return;
     const res = await postJson('/api/templates/load', { templateId });
     if (res.accepted) {
       await reloadFullStudioWorkspaceAfterProjectSwitch(res.message);
@@ -1264,10 +1216,10 @@
               <div style="display:flex;align-items:center;gap:6px;flex-wrap:wrap;">
                 <span class="pm-src-badge ${isUser ? 'project' : 'template'}">${isUser ? '📁 내 프로젝트' : '📦 표준 템플릿'}</span>
                 <strong style="font-size:13px;color:#f8fafc;">${escapeHtml(e.name)}</strong>
-                <span class="mono" style="font-size:11px;color:#38bdf8;">${escapeHtml(e.equipmentId)}</span>
-                ${e.isActive ? '<span class="badge-ok mono" style="font-size:10px;padding:1px 6px;">현재 열림</span>' : ''}
+                <span class="mono" style="font-size:12px;color:#38bdf8;">${escapeHtml(e.equipmentId)}</span>
+                ${e.isActive ? '<span class="badge-ok mono" style="font-size:12px;padding:1px 6px;">현재 열림</span>' : ''}
               </div>
-              <div class="mono" style="font-size:11px;color:#94a3b8;margin-top:3px;">
+              <div class="mono" style="font-size:12px;color:#94a3b8;margin-top:3px;">
                 경로: ${isUser ? 'projects' : 'templates'}/${escapeHtml(e.slug)}/project.json · 도메인: ${escapeHtml(e.domain)} · 유닛 ${e.unitCount} · 축 ${e.axisCount} · I/O ${e.ioCount} · ${kb} KB · 수정 ${escapeHtml(dtStr)}
               </div>
             </div>
@@ -1286,7 +1238,7 @@
 
   async function openServerProjectEntry(projectKey) {
     if (!projectKey) return;
-    if (isDirty && !confirm('현재 프로젝트에 저장하지 않은 변경사항이 있습니다. 저장하지 않고 다른 프로젝트를 여시겠습니까?')) {
+    if (!await leaveUnsaved()) {
       return;
     }
     const res = await postJson('/api/projects/open', { projectKey });
@@ -1299,7 +1251,7 @@
   }
 
   async function createNewEquipmentProject() {
-    if (isDirty && !confirm('현재 프로젝트에 저장하지 않은 변경사항이 있습니다. 계속해서 새 프로젝트를 생성하시겠습니까?')) {
+    if (!await leaveUnsaved()) {
       return;
     }
     const starterMode = document.getElementById('pmCreateStarterMode')?.value || 'clean';
@@ -1382,7 +1334,7 @@
 
   async function importLocalProjectFile(file) {
     if (!file) return;
-    if (isDirty && !confirm('현재 프로젝트에 저장하지 않은 변경사항이 있습니다. 선택한 로컬 파일을 열어 덮어쓰시겠습니까?')) {
+    if (!await leaveUnsaved()) {
       return;
     }
     try {
@@ -1411,7 +1363,7 @@
 
   async function deleteServerProjectEntry(slug) {
     if (!slug) return;
-    if (!confirm(`사용자 프로젝트 'projects/${slug}'를 영구 삭제하시겠습니까?\n(표준 템플릿은 보호되며 삭제되지 않습니다.)`)) {
+    if (!await FBDialog.confirm({ title: `‘${slug}’ 프로젝트를 삭제할까요?`, message: '프로젝트 파일을 지웁니다. 버전 기록은 남아서, 같은 이름으로 다시 만들면 이어서 볼 수 있습니다.', ok: '삭제', danger: true })) {
       return;
     }
     const headers = { 'X-FB-Role': studioRole };
@@ -1468,40 +1420,57 @@
     }
   }
 
-  async function saveAndHotReloadProject(overwrite = false) {
-    if (!project) return;
+  // 저장하면 true. note는 버전 기록에 남는 메모다.
+  async function saveAndHotReloadProject({ overwrite = false, note = '' } = {}) {
+    if (!project) return false;
     const headers = { 'Content-Type': 'application/json', 'X-FB-Role': studioRole };
     if (studioToken) headers['X-FB-Token'] = studioToken;
     if (projectRevision && !overwrite) headers['X-FB-Base-Revision'] = projectRevision;
+    // 머리글에는 한글을 그대로 넣을 수 없다
+    if (note) headers['X-FB-Version-Note'] = encodeURIComponent(note);
+    if (versionsView.author()) headers['X-FB-Author'] = encodeURIComponent(versionsView.author());
     let resp, data;
     try {
       resp = await fetch('/api/project', { method: 'PUT', headers, body: JSON.stringify(project) });
       data = await resp.json();
     } catch (e) {
       showToast(`저장하지 못했습니다. 서버에 연결할 수 없습니다 (${e.message}). 이 창을 닫지 말고 연결이 돌아오면 다시 저장하세요.`, false);
-      return;
+      return false;
     }
     if (data.conflict) {
-      if (confirm(`${data.message}\n\n[확인] 지금 화면의 내용으로 덮어쓰기\n[취소] 저장하지 않기 (편집한 내용은 화면에 그대로 남습니다)`)) return saveAndHotReloadProject(true);
-      showToast('저장하지 않았습니다. 다른 곳에서 저장한 내용을 보려면 [다른 이름 저장]으로 지금 내용을 남긴 뒤 새로고침하세요.', 'warn');
-      return;
+      if (await FBDialog.confirm({ title: '다른 곳에서 먼저 저장했습니다', message: `${data.message}\n덮어써도 먼저 저장된 내용은 버전 기록에서 다시 볼 수 있습니다.`, ok: '내 내용으로 덮어쓰기', cancel: '저장하지 않기', danger: true })) return saveAndHotReloadProject({ overwrite: true, note });
+      showToast('저장하지 않았습니다. 편집한 내용은 화면에 그대로 있습니다. 다른 곳에서 저장한 내용은 [버전 기록]에서 볼 수 있습니다.', 'warn');
+      return false;
     }
     if (resp.ok && data.accepted) {
       projectRevision = data.projectRevision || '';
       markSavedBaseline();
+      if (data.version) document.getElementById('versionNow').textContent = data.version.number;
+      const addNote = data.version && !data.version.note ? { label: '메모 남기기', run: () => noteVersion(data.version.number) } : null;
       const gaps = [...findSequenceGaps().entries()];
       if (gaps.length) {
         const names = gaps.slice(0, 4).map(([k, kind]) => `${k.split('::')[1]}(${kind === 'unreachable' ? '연결 없음' : '다음 없음'})`).join(', ');
-        showToast(`${data.message} · ⚠ 확인 필요: ${names}${gaps.length > 4 ? ` 외 ${gaps.length - 4}개` : ''} — 그림에서 ⚠ 표시된 스텝을 확인하세요`, 'warn');
+        showToast(`${data.message} · ⚠ 확인 필요: ${names}${gaps.length > 4 ? ` 외 ${gaps.length - 4}개` : ''} — 그림에서 ⚠ 표시된 스텝을 확인하세요`, 'warn', addNote);
       } else {
-        showToast(data.message, true);
+        showToast(data.message, true, addNote);
       }
+      if (isTabOpen('tab-versions')) versionsView.show();
       await loadTemplates();
       await refreshCodegen();
+      return true;
     } else {
       showToast(`저장하지 않았습니다. ${data.message || '프로젝트에 오류가 있습니다.'}`, false);
       FBEquipment.projectChanged(0);
+      return false;
     }
+  }
+
+  async function noteVersion(number) {
+    const note = await FBDialog.prompt({ title: `v${number}에 메모 남기기`, ok: '남기기', field: { label: '무엇을 왜 바꿨나요?', placeholder: '예: 픽업 위치 0.5mm 보정', multiline: true } });
+    if (!note?.trim()) return;
+    const res = await postJson(`/api/versions/${number}/describe`, { note: note.trim() });
+    showToast(res.accepted ? `v${number}에 메모를 남겼습니다.` : res.message || '메모를 남기지 못했습니다.', !!res.accepted);
+    if (isTabOpen('tab-versions')) versionsView.show();
   }
 
   async function loadProject() {
@@ -1518,6 +1487,8 @@
     FBEquipment.render();
     FBEquipment.projectChanged(0);
     resetHistoryBaseline('프로젝트 초기 로드');
+    if (isTabOpen('tab-home')) homeView.show();
+    if (isTabOpen('tab-versions')) versionsView.show();
   }
 
   // =========================================================================
@@ -1525,13 +1496,15 @@
   // =========================================================================
   function setInspectorDrawerOpen(open) {
     inspectorOpen = !!open;
-    const drawer = document.getElementById('nodeInspector');
-    const btn = document.getElementById('toggleInspectorDrawerBtn');
-    drawer?.classList.toggle('collapsed', !inspectorOpen);
-    if (btn) {
-      btn.textContent = inspectorOpen ? '📋 편집창 닫기' : '📋 편집창 열기';
-      btn.classList.toggle('btn-reset', inspectorOpen);
-    }
+    document.getElementById('fsmSidePanel').classList.toggle('collapsed', !inspectorOpen);
+    document.getElementById('toggleInspectorDrawerBtn').setAttribute('aria-pressed', String(inspectorOpen));
+  }
+
+  // 옆 창: 스텝 편집 | 실시간 상태
+  function setSidePane(name) {
+    document.querySelectorAll('[data-side-pane]').forEach(b => { b.classList.toggle('active', b.dataset.sidePane === name); b.setAttribute('aria-selected', String(b.dataset.sidePane === name)); });
+    document.getElementById('nodeInspector').classList.toggle('hidden', name !== 'edit');
+    document.getElementById('livePane').classList.toggle('hidden', name !== 'live');
   }
 
   function computeUnitSwimlanes() {
@@ -1606,8 +1579,7 @@
   function fitFsmCanvas() {
     const layout = computeUnitSwimlanes();
     // 실제 그림 크기에 맞춘다 (예전에는 최소 1280×680 기준이라 유닛이 적으면 그림이 작게 보였다).
-    // 위쪽 안내 문구가 그림을 가리지 않도록 위 여백을 둔다.
-    const topPad = 70;
+    const topPad = 12;
     const w = layout.contentW || layout.totalW;
     const h = (layout.contentH || layout.totalH) + topPad;
     svgViewBox = {
@@ -1691,12 +1663,13 @@
 
     strip.innerHTML = project.units.map((u, idx) => {
       const liveU = telemetry?.units?.find(tu => tu.unitId === u.id);
-      const activeText = liveU ? `${liveU.activeStateId} (${liveU.stepElapsedMs}ms)` : u.initialStateId;
-      const pausedBadge = liveU?.isStepPaused ? `<span class="paused-tag">PAUSED</span>` : '';
+      const nowId = liveU?.activeStateId || u.initialStateId;
+      const activeText = `${u.states.find(s => s.id === nowId)?.name || nowId}${liveU?.stepElapsedMs ? ` · ${(liveU.stepElapsedMs / 1000).toFixed(1)}초` : ''}`;
+      const pausedBadge = liveU?.isStepPaused ? `<span class="paused-tag">멈춤</span>` : '';
       return `
-        <div class="unit-pill ${idx === selectedUnitIndex ? 'selected' : ''}" data-unit-idx="${idx}">
+        <div class="unit-pill ${idx === selectedUnitIndex ? 'selected' : ''}" data-unit-idx="${idx}" title="${escapeHtml(u.id)}">
           <div class="unit-pill-top">
-            <span>${escapeHtml(u.id)}</span>
+            <span>${escapeHtml(u.name || u.id)}</span>
             ${pausedBadge}
           </div>
           <div class="unit-pill-sub">${escapeHtml(activeText)}</div>
@@ -1743,11 +1716,11 @@
     });
   }
 
-  function addNewUnit() {
-    const unitId = prompt('새 공정 유닛 ID (영문/숫자/언더스코어):', FBEquipment.uniqueId(project.units, `AuxUnit_0${project.units.length + 1}`))?.trim();
+  async function addNewUnit() {
+    const unitId = (await FBDialog.prompt({ title: '유닛 추가', message: '유닛은 다른 유닛과 동시에 따로 움직이는 동작 묶음입니다.', ok: '추가', field: { label: '유닛 이름 (영문·숫자·_)', value: FBEquipment.uniqueId(project.units, `AuxUnit_0${project.units.length + 1}`) } }))?.trim();
     if (!unitId) return;
     if (project.units.some(u => FBRefs.same(u.id, unitId))) { showToast(`'${unitId}' 유닛은 이미 있습니다.`, false); return; }
-    const unitName = prompt('유닛 설명:', '보조 공정 유닛') || unitId;
+    const unitName = '새 유닛';
     const initId = 'S00_Idle';
 
     project.units.push({
@@ -1838,6 +1811,7 @@
     selectedStateId = stateId;
     gotoTab('tab-twin');
     setInspectorDrawerOpen(true);
+    setSidePane('edit');
     fitFsmCanvas();
     renderUnitStrip();
     renderFsmGraph();
@@ -1846,10 +1820,11 @@
 
   // 다른 화면에서 설비 구성을 바꾼 뒤, 그 내용을 쓰는 화면을 모두 다시 그린다
   function renderProjectPanels() {
-    document.getElementById('equipTitle').textContent = `${project.equipment.id} — ${project.equipment.name} [${project.equipment.domain}]`;
+    document.getElementById('equipTitle').textContent = project.equipment.name || project.equipment.id;
+    document.title = `${project.equipment.name || project.equipment.id} — FactoryBuilder`;
     const rcpSel = document.getElementById('recipeSelect');
     const prev = telemetry?.activeRecipeId || rcpSel.value;
-    rcpSel.innerHTML = project.recipes.map(r => `<option value="${escapeHtml(r.id)}">${escapeHtml(r.id)} (${escapeHtml(r.name)})</option>`).join('');
+    rcpSel.innerHTML = project.recipes.map(r => `<option value="${escapeHtml(r.id)}">${escapeHtml(r.name || r.id)} (${escapeHtml(r.id)})</option>`).join('');
     if (project.recipes.some(r => r.id === prev)) rcpSel.value = prev;
     if (!currentUnit()?.states.some(s => s.id === selectedStateId)) selectedStateId = currentUnit()?.states[0]?.id || null;
     renderUnitStrip();
@@ -2057,8 +2032,10 @@
           const lblRaw = (tr.label || tr.condition || '').slice(0, 28);
           if (lblRaw) {
             const midPt = evalQuadBezier(pStart, pCtrl, pEnd, 0.5);
-            const lblY = spanLen > 210 ? midPt.y - 4 : midPt.y - 11;
-            const pillW = Math.max(46, lblRaw.length * 6.2 + 12);
+            // 가까이 나란히 있는 스텝 사이는 좁아서, 이름을 상자 위 빈 줄에 놓아야 상자의 글자를 가리지 않는다
+            const sideBySide = Math.abs(vy) < NODE_H / 2 && spanLen < 210;
+            const lblY = sideBySide ? Math.min(srcCoord.y, dstCoord.y) - 8 : spanLen > 210 ? midPt.y - 4 : midPt.y - 11;
+            const pillW = Math.max(46, [...lblRaw].reduce((w, ch) => w + (ch > '\u2e80' ? 9.8 : 5.9), 12));
             intraEdgeHeadsHtml += `
               <g class="fsm-edge-label-grp">
                 <rect class="fsm-edge-label-bg" x="${(midPt.x - pillW / 2).toFixed(1)}" y="${(lblY - 9.5).toFixed(1)}" width="${pillW.toFixed(1)}" height="14" rx="4" />
@@ -2894,19 +2871,12 @@
   function renderNodeInspector() {
     const box = document.getElementById('nodeInspector');
     if (!box) return;
-    box.classList.toggle('wide', inspectorWide);
-    box.classList.toggle('collapsed', !inspectorOpen);
 
     const unit = currentUnit();
     if (!unit || !selectedStateId) {
       box.innerHTML = `
-        <div class="insp-drawer-header">
-          <strong>📋 스텝 편집</strong>
-          <button class="btn btn-sm" id="btnCollapseInspectorEmpty">✕ 접기</button>
-        </div>
         <div class="insp-drawer-body" style="color:#94a3b8;">왼쪽 그림에서 스텝(상자)을 클릭하면 여기서 편집할 수 있습니다.</div>
       `;
-      document.getElementById('btnCollapseInspectorEmpty')?.addEventListener('click', () => setInspectorDrawerOpen(false));
       return;
     }
 
@@ -2988,15 +2958,13 @@
     box.innerHTML = `
       <div class="insp-drawer-header">
         <div style="min-width:0;">
-          <div style="font-size:10px;color:#94a3b8;">선택한 유닛 · 스텝</div>
+          <div style="font-size:12px;color:#94a3b8;">선택한 유닛 · 스텝</div>
           <div class="mono" style="font-size:12.5px;font-weight:800;color:#38bdf8;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;">
             ${escapeHtml(unit.id)} · ${escapeHtml(st.id)}
           </div>
         </div>
         <div style="display:flex;gap:4px;flex-shrink:0;">
           <button class="btn btn-sm" id="btnDupState" title="이 스텝을 똑같이 하나 더 만듭니다">복제</button>
-          <button class="btn btn-sm" id="btnExpandInspector">${inspectorWide ? '⤡ 기본폭' : '⤢ 넓게'}</button>
-          <button class="btn btn-sm" id="btnCollapseInspector">✕ 접기</button>
         </div>
       </div>
 
@@ -3004,7 +2972,7 @@
         ${(() => { const g = findSequenceGaps().get(`${selectedUnitIndex}::${st.id}`); return g ? `<div class="insp-gap-warn">⚠ ${escapeHtml(GAP_TEXT[g])}</div>` : ''; })()}
         <!-- Quick Node Jump within Current Unit -->
         <div style="display:flex;gap:5px;align-items:center;">
-          <select id="inspQuickNodeSelect" class="inline-input mono" style="font-size:11px;">
+          <select id="inspQuickNodeSelect" class="inline-input mono" style="font-size:12px;">
             ${unit.states.map(s => `<option value="${escapeHtml(s.id)}" ${s.id === st.id ? 'selected' : ''}>[${escapeHtml(NODE_TYPE_LABELS[s.nodeType] || s.nodeType)}] ${escapeHtml(s.id)} — ${escapeHtml(s.name)}</option>`).join('')}
           </select>
         </div>
@@ -3028,7 +2996,7 @@
               </select>
             </div>
             <div class="inspector-field">
-              <label title="이 시간 안에 다음 스텝으로 못 넘어가면 알람을 냅니다. 0이면 감시하지 않습니다.">제한시간(ms) · 넘으면 알람 번호</label>
+              <label title="이 시간 안에 다음 스텝으로 못 넘어가면 알람을 냅니다. 0이면 감시하지 않습니다.">제한시간(ms) · 알람</label>
               <div style="display:flex;gap:4px;">
                 <input id="inspTimeout" type="number" value="${st.timeoutMs || 0}" placeholder="ms" />
                 <select id="inspAlarm" class="inline-input">
@@ -3071,7 +3039,7 @@
             <span style="color:#e9d5ff;">③ 🔗 다른 유닛과 주고받는 신호</span>
             ${otherUnitIdx >= 0 ? `<button class="btn btn-sm btn-save" id="btnInspAddInterLink">+ 다른 유닛 연결</button>` : ''}
           </div>
-          ${hsHtml || '<div style="font-size:11px;color:#94a3b8;">다른 유닛과 주고받는 신호가 없습니다. 스텝의 <strong>⊕</strong>를 다른 유닛 스텝으로 끌어 놓거나 위 버튼을 누르세요.</div>'}
+          ${hsHtml || '<div style="font-size:12px;color:#94a3b8;">다른 유닛과 주고받는 신호가 없습니다. 스텝의 <strong>⊕</strong>를 다른 유닛 스텝으로 끌어 놓거나 위 버튼을 누르세요.</div>'}
         </div>
 
         <!-- Section 4: Outgoing Transitions -->
@@ -3080,14 +3048,14 @@
             <span>④ 다음 스텝으로 넘어가는 조건 (${st.transitions.length}개)</span>
             <button class="btn btn-sm" id="addTrRowBtn">+ 연결 추가</button>
           </div>
-          <div class="transitions-list">${trCardsHtml || '<div style="font-size:11px;color:#94a3b8;">다음 스텝이 없습니다. [+ 연결 추가]로 만드세요.</div>'}</div>
+          <div class="transitions-list">${trCardsHtml || '<div style="font-size:12px;color:#94a3b8;">다음 스텝이 없습니다. [+ 연결 추가]로 만드세요.</div>'}</div>
         </div>
 
         <!-- Section 5: Roslyn Dynamic C# Script -->
         ${(st.nodeType === 'CustomScript' || st.action.command === 'InvokeCustomHook') ? `
           <div class="roslyn-editor-wrap" style="margin-top:0;">
             <div style="display:flex;justify-content:space-between;align-items:center;gap:6px;">
-              <strong style="color:#a5f3fc;font-size:11px;">⑤ ⚡ Roslyn C# 스크립트</strong>
+              <strong style="color:#a5f3fc;font-size:12px;">⑤ ⚡ Roslyn C# 스크립트</strong>
               <button class="btn btn-sm btn-start" id="compileScriptBtn">⚡ 컴파일 검증</button>
             </div>
             <textarea id="inspScriptCode" data-live-history="1" class="roslyn-textarea" spellcheck="false">${escapeHtml(st.action.scriptPreview || '// return ScriptResult.Ok();')}</textarea>
@@ -3097,15 +3065,6 @@
       </div>
     `;
 
-    document.getElementById('btnExpandInspector')?.addEventListener('click', () => {
-      inspectorWide = !inspectorWide;
-      box.style.width = '';
-      try { localStorage.removeItem('fb_pane_layout_v1:inspector:width'); } catch { /* ignore */ }
-      renderNodeInspector();
-    });
-    document.getElementById('btnCollapseInspector')?.addEventListener('click', () => {
-      setInspectorDrawerOpen(false);
-    });
     document.getElementById('inspQuickNodeSelect')?.addEventListener('change', e => {
       selectedStateId = e.target.value;
       renderFsmGraph();
@@ -3222,7 +3181,7 @@
       diagBox.classList.remove('hidden');
       if (rep.succeeded) {
         diagBox.className = 'roslyn-diag ok';
-        diagBox.textContent = `✓ Roslyn C# 인메모리 컴파일 성공 (${rep.compileTimeMs}ms) — [저장 & 핫리로드] 시 시퀀서에 즉시 적용됩니다.`;
+        diagBox.textContent = `✓ Roslyn C# 인메모리 컴파일 성공 (${rep.compileTimeMs}ms) — [저장]하면 바로 적용됩니다.`;
       } else {
         diagBox.className = 'roslyn-diag err';
         diagBox.textContent = rep.diagnostics
@@ -3373,7 +3332,7 @@
               <span>🌀 ${escapeHtml(v.id)}</span>
               <span style="color:${on ? '#4ade80' : '#94a3b8'}">${on ? 'VAC ON' : 'VAC OFF'}</span>
             </div>
-            <div class="mono" style="font-size:11px;color:#cbd5e1;margin-top:2px;">${v.pressureMeasured === false ? '압력 측정 안 함' : `${Number(v.pressureKpa || 0).toFixed(1)} kPa`}</div>
+            <div class="mono" style="font-size:12px;color:#cbd5e1;margin-top:2px;">${v.pressureMeasured === false ? '압력 측정 안 함' : `${Number(v.pressureKpa || 0).toFixed(1)} kPa`}</div>
           </div>`;
       });
       devReadout.innerHTML = [...cylCards, ...vacCards].join('');
@@ -3404,7 +3363,7 @@
           <button class="btn btn-sm btn-stop" data-ax-cmd="AxisStop" data-ax-id="${escapeHtml(ax.id)}" title="움직이는 축을 멈춥니다 (비상정지가 아닙니다)">멈춤</button>
         </div>
         <div class="pos-edit-row pos-edit-head" aria-hidden="true">
-          <span>포지션 이름</span><span>목표 위치 (${escapeHtml(ax.unit)})</span><span>속도 (${escapeHtml(ax.unit)}/s)</span><span>설명</span><span>동작</span>
+          <span>포지션 이름</span><span>위치 (${escapeHtml(ax.unit)})</span><span>속도 (${escapeHtml(ax.unit)}/s)</span><span>설명</span><span>동작</span>
         </div>
         ${ax.positions.map((p, pIdx) => `
           <div class="pos-edit-row">
@@ -3414,7 +3373,7 @@
             <input class="inline-input" data-pos-field="description" data-ax="${axIdx}" data-p="${pIdx}" value="${escapeHtml(p.description)}" />
             <div style="display:flex;gap:4px;">
               <button class="btn btn-sm btn-reset" data-jog-ax="${ax.id}" data-jog-pos="${p.id}" title="축을 이 포지션으로 이동합니다">이동</button>
-              <button class="btn btn-sm" data-teach-ax="${axIdx}" data-teach-p="${pIdx}" title="축의 지금 위치를 이 포지션의 목표 위치로 저장합니다 (티칭)">Teach</button>
+              <button class="btn btn-sm" data-teach-ax="${axIdx}" data-teach-p="${pIdx}" title="축의 지금 위치를 이 포지션의 목표 위치로 저장합니다 (티칭)">티칭</button>
               <button class="btn btn-sm btn-danger-outline" data-del-pos="${axIdx}" data-p="${pIdx}" aria-label="${escapeHtml(p.id)} 삭제">×</button>
             </div>
           </div>
@@ -3466,26 +3425,26 @@
     });
 
     axContainer.querySelectorAll('[data-teach-ax]').forEach(btn => {
-      btn.addEventListener('click', () => {
+      btn.addEventListener('click', async () => {
         const ax = project.axes[parseInt(btn.dataset.teachAx, 10)];
         const pos = ax.positions[parseInt(btn.dataset.teachP, 10)];
         const liveAx = telemetry?.axes?.find(a => a.id === ax.id);
         if (liveAx) {
-          if (!liveAx.isHomed && !confirm(`${ax.id}는 아직 원점을 잡지 않아 지금 위치(${liveAx.actualPos}${ax.unit})가 정확하지 않을 수 있습니다. 그래도 저장할까요?`)) return;
+          if (!liveAx.isHomed && !await FBDialog.confirm({ title: `${ax.id}는 아직 원점을 잡지 않았습니다`, message: `지금 위치(${liveAx.actualPos}${ax.unit})가 정확하지 않을 수 있습니다. 먼저 [원점]을 누르는 것이 안전합니다.`, ok: '그래도 티칭', danger: true })) return;
           pos.target = Math.round(liveAx.actualPos * 1e4) / 1e4;
           markDirty(true, `엔코더 위치 티칭 (${ax.id}.${pos.id})`);
           renderHalConfiguration();
-          showToast(`${ax.id}.${pos.id} 티칭값이 현재 위치(${pos.target}${ax.unit})로 갱신되었습니다. [저장 & 핫리로드]를 눌러 적용하세요.`, true);
+          showToast(`${ax.id}.${pos.id} 을 지금 위치(${pos.target}${ax.unit})로 바꿨습니다. [저장]을 눌러야 적용됩니다.`, true);
         }
       });
     });
 
     axContainer.querySelectorAll('[data-del-pos]').forEach(btn => {
-      btn.addEventListener('click', () => {
+      btn.addEventListener('click', async () => {
         const ax = project.axes[+btn.dataset.delPos];
         const pos = ax.positions[+btn.dataset.p];
         const uses = FBRefs.find(project, 'position', pos.id, ax.id);
-        if (uses.length && !confirm(`${ax.id}.${pos.id}은(는) ${uses.length}곳(${uses.slice(0, 3).map(u => u.where).join(', ')}${uses.length > 3 ? ' …' : ''})에서 쓰고 있습니다. 지우면 그곳을 고칠 때까지 시작할 수 없습니다. 그래도 삭제할까요?`)) return;
+        if (uses.length && !await FBDialog.confirm({ title: `${ax.id}.${pos.id} 포지션을 삭제할까요?`, message: `${uses.length}곳에서 쓰고 있습니다: ${uses.slice(0, 3).map(u => u.where).join(', ')}${uses.length > 3 ? ' …' : ''}\n지우면 그곳을 고칠 때까지 시작할 수 없습니다.`, ok: '삭제', danger: true })) return;
         ax.positions.splice(+btn.dataset.p, 1);
         markDirty(true, `티칭 포지션 삭제 (${ax.id}.${pos.id})`);
         renderHalConfiguration();
@@ -3528,7 +3487,7 @@
            <button class="btn btn-sm" data-dev-kind="Vacuum" data-dev-id="${d.id}" data-dev-arg="Off">끄기</button>`;
       return `
         <div class="dev-row">
-          <div><strong>${escapeHtml(d.id)}</strong> <span style="color:#94a3b8;font-size:11px;">${escapeHtml(d.name)}</span></div>
+          <div><strong>${escapeHtml(d.id)}</strong> <span style="color:#94a3b8;font-size:12px;">${escapeHtml(d.name)}</span></div>
           <div style="display:flex;gap:5px;">${btns}</div>
         </div>
       `;
@@ -3556,7 +3515,7 @@
     const entries = Object.entries(rcp.parameters);
     box.innerHTML = `
       <div style="display:flex;justify-content:space-between;align-items:center;">
-        <strong>활성 레시피 파라미터 편집 (${escapeHtml(rcp.id)})</strong>
+        <strong>지금 쓰는 레시피 값 (${escapeHtml(rcp.id)})</strong>
         <button class="btn btn-sm" id="editRecipesBtn">레시피 추가 · 비교</button>
       </div>
       <div class="rcp-grid">
@@ -3886,8 +3845,8 @@
       markDirty(true, `설비 모드 변경 (${e.target.value === 'Real' ? '실장비' : '가상 설비'})`);
       renderRealIoNotice();
       showToast(e.target.value === 'Real'
-        ? '실장비 모드로 바꿨습니다. 모든 입출력의 드라이버·주소를 확인한 뒤 [정지] 상태에서 [💾 저장]하세요. 저장하면 가상 설비가 꺼지고 출력이 실제 장비로 나갑니다.'
-        : '가상 설비 모드로 바꿨습니다. [💾 저장]하면 실제 장비와의 입출력이 멈추고 가상 설비가 센서 값을 만듭니다.', 'warn');
+        ? '실장비 모드로 바꿨습니다. 모든 입출력의 드라이버·주소를 확인한 뒤 [정지] 상태에서 [저장]하세요. 저장하면 가상 설비가 꺼지고 출력이 실제 장비로 나갑니다.'
+        : '가상 설비 모드로 바꿨습니다. [저장]하면 실제 장비와의 입출력이 멈추고 가상 설비가 센서 값을 만듭니다.', 'warn');
     });
     document.getElementById('autoAxisSignalsBtn')?.addEventListener('click', autoCreateAxisSignals);
     document.getElementById('autoMapIoBtn')?.addEventListener('click', () => {
@@ -3940,12 +3899,12 @@
             <optgroup label="가상 시험·상위 통신">${protocols.filter(p => !realIoProtocol(p)).map(p => `<option value="${p}" ${p === d.protocol ? 'selected' : ''}>${p}</option>`).join('')}</optgroup>
           </select>
           <input class="inline-input mono" data-drv="endpoint" data-idx="${idx}" value="${escapeHtml(d.endpoint)}" placeholder="${realIoProtocol(d.protocol)?.endpoint || 'IP:Port 또는 SDK URI'}" title="${/s7/i.test(d.protocol) ? 'IP:포트/랙/슬롯 (S7-1200·1500은 /0/1, S7-300은 /0/2)' : 'IP 주소와 포트'}" />
-          <label style="font-size:11px;display:flex;align-items:center;gap:4px;" title="PLC를 읽는 주기">주기 <input class="inline-input mono" style="width:62px;" type="number" min="10" step="10" data-drv="pollIntervalMs" data-idx="${idx}" value="${d.pollIntervalMs ?? 50}" />ms</label>
-          <label style="font-size:11px;display:flex;align-items:center;gap:4px;">
+          <label style="font-size:12px;display:flex;align-items:center;gap:4px;" title="PLC를 읽는 주기">주기 <input class="inline-input mono" style="width:62px;" type="number" min="10" step="10" data-drv="pollIntervalMs" data-idx="${idx}" value="${d.pollIntervalMs ?? 50}" />ms</label>
+          <label style="font-size:12px;display:flex;align-items:center;gap:4px;">
             <input type="checkbox" data-drv-bool="useLoopbackSimulation" data-idx="${idx}" ${d.useLoopbackSimulation ? 'checked' : ''} /> 가상 (Loopback)
           </label>
           <div style="display:flex;gap:5px;align-items:center;">
-            <label style="font-size:11px;display:flex;align-items:center;gap:4px;">
+            <label style="font-size:12px;display:flex;align-items:center;gap:4px;">
               <input type="checkbox" data-drv-bool="enabled" data-idx="${idx}" ${d.enabled ? 'checked' : ''} /> 활성
             </label>
             <button class="btn btn-sm btn-danger-outline" data-drv-del="${idx}">삭제</button>
@@ -4001,11 +3960,11 @@
       });
     });
     container.querySelectorAll('[data-drv-del]').forEach(btn => {
-      btn.addEventListener('click', () => {
+      btn.addEventListener('click', async () => {
         const idx = parseInt(btn.dataset.drvDel, 10);
         const delId = project.fieldDrivers[idx]?.id || '';
         const uses = FBRefs.find(project, 'driver', delId);
-        if (uses.length && !confirm(`${delId} 드라이버는 ${uses.length}곳(${uses.slice(0, 3).map(u => u.where).join(', ')}${uses.length > 3 ? ' …' : ''})에서 쓰고 있습니다. 그래도 삭제할까요?`)) return;
+        if (uses.length && !await FBDialog.confirm({ title: `${delId} 드라이버를 삭제할까요?`, message: `${uses.length}곳에서 쓰고 있습니다: ${uses.slice(0, 3).map(u => u.where).join(', ')}${uses.length > 3 ? ' …' : ''}`, ok: '삭제', danger: true })) return;
         project.fieldDrivers.splice(idx, 1);
         markDirty(true, `통신 드라이버 삭제 (${delId})`);
         renderFieldDriversConfig();
@@ -4037,8 +3996,8 @@
     const valBox = document.getElementById('validationSummary');
     valBox.className = 'validation-box valid';
     valBox.textContent = codegenReport.isValid
-      ? `정적 검증 통과 (오류 0건, 경고 ${codegenReport.issues.length}건) — 생성된 C# Partial Class 파일 ${codegenReport.generatedFiles.length}개`
-      : `정적 검증 오류: ${codegenReport.issues.map(i => i.message).join(' | ')}`;
+      ? `문제가 없습니다${codegenReport.issues.length ? ` (참고할 것 ${codegenReport.issues.length}건)` : ''}. C# 파일 ${codegenReport.generatedFiles.length}개를 만들었습니다.`
+      : `고칠 것: ${codegenReport.issues.map(i => i.message).join(' | ')}`;
     renderCodeTabs();
   }
 
@@ -4063,70 +4022,13 @@
       codegenReport.generatedFiles[selectedCodeFileIndex]?.content || '';
   }
 
-  // --- Tab 3: Project Version Snapshots & Semantic Diff ---
-  async function loadSnapshots() {
-    const sel = document.getElementById('snapshotSelect');
-    if (!sel) return;
-    const resp = await fetch('/api/snapshots');
-    const list = await resp.json();
-    sel.innerHTML = list.map(s => {
-      const dt = new Date(s.createdAtUtc).toLocaleTimeString('ko-KR', { hour12: false });
-      return `<option value="${escapeHtml(s.snapshotId)}">${escapeHtml(s.label)} (${dt} | ${escapeHtml(s.authorRole)})</option>`;
-    }).join('');
-  }
-
-  async function createNewSnapshot() {
-    const lbl = prompt('저장할 스냅샷 버전 이름 (예: Pre_Tune_v1):', 'Engineer_Checkpoint');
-    if (!lbl) return;
-    const res = await postJson('/api/snapshots', { label: lbl.trim() });
-    if (res.accepted) {
-      await loadSnapshots();
-      showToast(`버전 스냅샷 '${lbl}'이 저장되었습니다.`, true);
-    } else {
-      showToast(res.message || '스냅샷 저장 실패', false);
-    }
-  }
-
-  async function compareWithSnapshot() {
-    const snapId = document.getElementById('snapshotSelect')?.value;
-    if (!snapId || !project) return;
-    const diff = await postJson('/api/snapshots/diff', { snapshotId: snapId, candidateProject: project });
-    const summaryBox = document.getElementById('diffSemanticSummary');
-    const tbody = document.querySelector('#semanticDiffTable tbody');
-    const uniBox = document.getElementById('unifiedDiffViewer');
-
-    if (summaryBox) {
-      summaryBox.className = `validation-box ${diff.totalChanges === 0 ? 'valid' : ''}`;
-      summaryBox.innerHTML = `<strong>${escapeHtml(diff.baselineLabel)}</strong> 대비 총 <strong>${diff.totalChanges}건</strong>의 엔지니어링 구성 변경점이 감지되었습니다.`;
-    }
-    if (tbody) {
-      tbody.innerHTML = (diff.semanticChanges || []).map(c => `
-        <tr>
-          <td><strong>${escapeHtml(c.category)}</strong></td>
-          <td><span class="verdict-pill ${c.changeType === 'Removed' ? 'verdict-fail' : 'verdict-pass'}">${escapeHtml(c.changeType)}</span></td>
-          <td class="mono">${escapeHtml(c.path)}</td>
-          <td class="mono" style="color:#fca5a5">${escapeHtml(c.beforeValue)}</td>
-          <td class="mono" style="color:#86efac">${escapeHtml(c.afterValue)}</td>
-        </tr>
-      `).join('');
-    }
-    if (uniBox) {
-      uniBox.textContent = diff.unifiedDiffText || '';
-    }
-  }
-
-  async function restoreSelectedSnapshot() {
-    const snapId = document.getElementById('snapshotSelect')?.value;
-    if (!snapId) return;
-    if (!confirm('선택한 스냅샷으로 설비 프로젝트 전체를 복원하시겠습니까?')) return;
-    const res = await postJson('/api/snapshots/restore', { snapshotId: snapId });
-    if (res.accepted) {
-      await loadProject();
-      await refreshCodegen();
-      showToast(res.message, true);
-    } else {
-      showToast(res.message || '스냅샷 복원 실패', false);
-    }
+  // 버전 비교에 나오는 저장 값(영문 명령 등)을 화면에서 쓰는 말로 바꾼다
+  function readableChange(change, value) {
+    if (change.category !== 'FSM') return ({ Simulation: '가상 설비', Real: '실장비' })[value] || value;
+    if (change.path.endsWith('.condition') || change.path.endsWith('.nodeType')) return NODE_TYPE_LABELS[value] || value;
+    if (change.path.endsWith('.action.command')) return COMMAND_LABELS[value] || value;
+    const [command, target, ...rest] = String(value).split(' ');
+    return COMMAND_LABELS[command] && (change.field === '추가' || change.field === '삭제') ? shortActionText({ command, target, argument: rest.join(' ') }) : value;
   }
 
   // --- Tab 8: Machine Vision Fiducial Pipeline & 3-Point Hand-Eye Calibration ---
@@ -4164,7 +4066,7 @@
     const yieldEl = document.getElementById('visionYieldBadge');
     if (yieldEl && stats) {
       const yPct = stats.total > 0 ? ((stats.pass / stats.total) * 100).toFixed(1) : '100.0';
-      yieldEl.textContent = `YIELD ${yPct}% (OK ${stats.pass} / NG ${stats.ng})`;
+      yieldEl.textContent = `양품률 ${yPct}% (양품 ${stats.pass} / 불량 ${stats.ng})`;
       yieldEl.className = `mono ${stats.ng > 0 ? 'badge-err' : 'badge-ok'}`;
     }
 
@@ -4172,16 +4074,16 @@
     if (banner) {
       banner.className = `validation-box ${rec.passed ? 'valid' : ''}`;
       banner.style.borderColor = rec.passed ? '#22c55e' : '#f85149';
-      banner.innerHTML = `<strong>[${escapeHtml(rec.inspectionId)}] ${rec.passed ? 'PASS (정렬 양호)' : 'NG (불량 알람 #3001)'} — ${escapeHtml(rec.verdictCode)}</strong><br/>${escapeHtml(rec.verdictDetail)}`;
+      banner.innerHTML = `<strong>${rec.passed ? '정상 — 위치가 맞습니다' : '불량'}</strong><br/><small>${escapeHtml(rec.inspectionId)} · ${escapeHtml(rec.verdictDetail)}</small>`;
     }
 
     const grid = document.getElementById('visionMetricsGrid');
     if (grid) {
       grid.innerHTML = `
-        <div class="axis-mini"><div class="axis-mini-top"><span>보정 ΔX / ΔY</span></div><div class="axis-mini-pos">${rec.offsetDxMm >= 0 ? '+' : ''}${rec.offsetDxMm.toFixed(3)} / ${rec.offsetDyMm >= 0 ? '+' : ''}${rec.offsetDyMm.toFixed(3)} mm</div></div>
-        <div class="axis-mini"><div class="axis-mini-top"><span>회전 보정 Δθ</span></div><div class="axis-mini-pos">${rec.offsetDThetaDeg >= 0 ? '+' : ''}${rec.offsetDThetaDeg.toFixed(3)} °</div></div>
-        <div class="axis-mini"><div class="axis-mini-top"><span>ZNCC 일치율 (L/R)</span></div><div class="axis-mini-pos">${(rec.primaryScore * 100).toFixed(1)}% / ${(rec.secondaryScore * 100).toFixed(1)}%</div></div>
-        <div class="axis-mini"><div class="axis-mini-top"><span>표면 이물 / 연산시간</span></div><div class="axis-mini-pos">${rec.defectPixelCount} px | ${rec.processingTimeMs.toFixed(2)} ms</div></div>
+        <div class="axis-mini"><div class="axis-mini-top"><span>어긋난 양 X / Y</span></div><div class="axis-mini-pos">${rec.offsetDxMm >= 0 ? '+' : ''}${rec.offsetDxMm.toFixed(3)} / ${rec.offsetDyMm >= 0 ? '+' : ''}${rec.offsetDyMm.toFixed(3)} mm</div></div>
+        <div class="axis-mini"><div class="axis-mini-top"><span>돌아간 각도</span></div><div class="axis-mini-pos">${rec.offsetDThetaDeg >= 0 ? '+' : ''}${rec.offsetDThetaDeg.toFixed(3)} °</div></div>
+        <div class="axis-mini"><div class="axis-mini-top"><span>마크 일치율 (왼/오)</span></div><div class="axis-mini-pos">${(rec.primaryScore * 100).toFixed(1)}% / ${(rec.secondaryScore * 100).toFixed(1)}%</div></div>
+        <div class="axis-mini"><div class="axis-mini-top"><span>이물 / 검사 시간</span></div><div class="axis-mini-pos">${rec.defectPixelCount} px | ${rec.processingTimeMs.toFixed(2)} ms</div></div>
       `;
     }
 
@@ -4190,7 +4092,7 @@
       const img = document.getElementById('visionLiveImg');
       if (img) img.src = `/api/vision/latest.bmp?id=${encodeURIComponent(rec.inspectionId)}&t=${Date.now()}`;
       const cap = document.getElementById('visionImgCaption');
-      if (cap) cap.textContent = `실시간 뷰포트 [${rec.inspectionId}] 중심=(${rec.centerU.toFixed(2)}, ${rec.centerV.toFixed(2)})px | Sobel=${rec.sobelEdgeStrength}`;
+      if (cap) cap.textContent = `방금 찍은 사진 · ${rec.inspectionId}`;
     }
   }
 
@@ -4198,7 +4100,7 @@
     const tbody = document.querySelector('#visionArchiveTable tbody');
     if (!tbody) return;
     if (!records.length) {
-      tbody.innerHTML = '<tr><td colspan="5" style="color:#94a3b8;text-align:center;">저장된 아카이브 이미지가 없습니다. 상단 수동 촬상 또는 결함 주입을 실행해 보십시오.</td></tr>';
+      tbody.innerHTML = '<tr><td colspan="5" style="color:#94a3b8;text-align:center;">저장된 불량 사진이 없습니다</td></tr>';
       return;
     }
 
@@ -4206,14 +4108,14 @@
       const ts = new Date(r.timestampUtc).toLocaleTimeString('ko-KR', { hour12: false });
       const pill = r.passed ? 'verdict-pass' : 'verdict-fail';
       const bmpBtn = r.archivedBmpFileName
-        ? `<button class="btn btn-sm" data-view-bmp="${escapeHtml(r.archivedBmpFileName)}" data-vis-id="${escapeHtml(r.inspectionId)}">🖼️ BMP 열기</button>`
+        ? `<button class="btn btn-sm" data-view-bmp="${escapeHtml(r.archivedBmpFileName)}" data-vis-id="${escapeHtml(r.inspectionId)}">사진 보기</button>`
         : '-';
       return `
         <tr>
           <td class="mono">${escapeHtml(r.inspectionId)} (${ts})</td>
           <td><span class="verdict-pill ${pill}">${escapeHtml(r.verdictCode)}</span></td>
           <td class="mono">ΔX=${r.offsetDxMm.toFixed(3)}mm, ΔY=${r.offsetDyMm.toFixed(3)}mm, Δθ=${r.offsetDThetaDeg.toFixed(2)}°</td>
-          <td class="mono">ZNCC ${(Math.min(r.primaryScore, r.secondaryScore) * 100).toFixed(1)}% | 이물 ${r.defectPixelCount}px</td>
+          <td class="mono">${(Math.min(r.primaryScore, r.secondaryScore) * 100).toFixed(1)}% | 이물 ${r.defectPixelCount}px</td>
           <td>${bmpBtn}</td>
         </tr>
       `;
@@ -4226,7 +4128,7 @@
         const img = document.getElementById('visionLiveImg');
         if (img) img.src = `/api/vision/archive/${encodeURIComponent(file)}`;
         const cap = document.getElementById('visionImgCaption');
-        if (cap) cap.textContent = `아카이브 원장 조회 중: ${file}`;
+        if (cap) cap.textContent = `저장된 사진 · ${file}`;
       });
     });
   }
@@ -4346,7 +4248,8 @@
     const dbBadge = document.getElementById('bangDbBadge');
     if (dbBadge) {
       const wireNote = data.wireTcpAddr ? ` · bangdb://${data.wireTcpAddr}` : '';
-      dbBadge.textContent = `${data.engine} | DB 크기: ${data.dbSizeKb} KB (Seq #${data.commitSeq ?? 0})${wireNote} | 누적 샘플: ${data.totalSpcRows}건 · Lot: ${data.totalLotRows}건 · FDC 알람: ${data.totalFdcRows}건`;
+      dbBadge.textContent = `지금까지 측정 ${data.totalSpcRows}건 · LOT ${data.totalLotRows}건 · 이상 감지 ${data.totalFdcRows}건을 저장했습니다`;
+      dbBadge.title = `${data.engine} · ${data.dbSizeKb} KB${wireNote}`;
     }
 
     const consoleBtn = document.getElementById('btnBangDbConsole');
@@ -4365,10 +4268,10 @@
       const kpiBox = document.getElementById('spcKpiCards');
       if (kpiBox) {
         kpiBox.innerHTML = `
-          <div class="axis-mini"><div class="axis-mini-top"><span>공정능력 Cp / Cpk</span></div><div class="axis-mini-pos" style="color:${cpkColor}">${spc.cp.toFixed(2)} / ${spc.cpk.toFixed(2)}</div></div>
-          <div class="axis-mini"><div class="axis-mini-top"><span>장기 성능 Ppk</span></div><div class="axis-mini-pos">${spc.ppk.toFixed(2)}</div></div>
-          <div class="axis-mini"><div class="axis-mini-top"><span>평균 μ / 군내 σ</span></div><div class="axis-mini-pos">${spc.mean} / ${spc.stdDevWithin} ${escapeHtml(spc.unit)}</div></div>
-          <div class="axis-mini"><div class="axis-mini-top"><span>판정 등급 (${spc.sampleCount}점)</span></div><div class="axis-mini-pos" style="font-size:11.5px;color:${cpkColor}">${escapeHtml(spc.capabilityGrade)}</div></div>
+          <div class="axis-mini"><div class="axis-mini-top"><span title="1.33 이상이면 좋음">공정 능력 Cp / Cpk</span></div><div class="axis-mini-pos" style="color:${cpkColor}">${spc.cp.toFixed(2)} / ${spc.cpk.toFixed(2)}</div></div>
+          <div class="axis-mini"><div class="axis-mini-top"><span>장기 능력 Ppk</span></div><div class="axis-mini-pos">${spc.ppk.toFixed(2)}</div></div>
+          <div class="axis-mini"><div class="axis-mini-top"><span>평균 / 표준편차</span></div><div class="axis-mini-pos">${spc.mean} / ${spc.stdDevWithin} ${escapeHtml(spc.unit)}</div></div>
+          <div class="axis-mini"><div class="axis-mini-top"><span>판정 (${spc.sampleCount}개 측정)</span></div><div class="axis-mini-pos" style="font-size:12.5px;color:${cpkColor}">${spc.cpk >= 1.67 ? '매우 좋음' : spc.cpk >= 1.33 ? '좋음' : spc.cpk >= 1 ? '주의' : '나쁨'}</div></div>
         `;
       }
 
@@ -4379,12 +4282,12 @@
         if (!spc.violations?.length) {
           nelsonBox.className = 'validation-box valid';
           nelsonBox.style.borderColor = '#22c55e';
-          nelsonBox.innerHTML = `✅ <strong>통계적 관리 상태 (In-Control)</strong> — 최근 ${spc.sampleCount}개 샘플에서 Nelson / Western Electric 이상 규칙 위반 0건`;
+          nelsonBox.innerHTML = `<strong>안정</strong> — 최근 ${spc.sampleCount}개 측정값에 이상한 흐름이 없습니다`;
         } else {
           const latestV = spc.violations[spc.violations.length - 1];
           nelsonBox.className = 'validation-box';
           nelsonBox.style.borderColor = '#f85149';
-          nelsonBox.innerHTML = `⚠️ <strong>Nelson 관리도 이상 감지 (${spc.violations.length}건)</strong> — 최근: [${escapeHtml(latestV.ruleCode)}] 샘플 #${latestV.sampleIndex + 1} (${latestV.value} ${escapeHtml(spc.unit)}) ${escapeHtml(latestV.description)}`;
+          nelsonBox.innerHTML = `⚠ <strong>이상한 흐름 ${spc.violations.length}건</strong> — 최근: [${escapeHtml(latestV.ruleCode)}] 측정 #${latestV.sampleIndex + 1} (${latestV.value} ${escapeHtml(spc.unit)}) ${escapeHtml(latestV.description)}`;
         }
       }
     }
@@ -4393,7 +4296,7 @@
       const h = data.health;
       const hb = document.getElementById('fdcHealthBadge');
       if (hb) {
-        hb.textContent = h.hasData === false ? '측정 데이터 없음' : `HEALTH ${h.overallHealthScore.toFixed(1)}% — ${h.healthGrade}`;
+        hb.textContent = h.hasData === false ? '측정 데이터 없음' : `건강도 ${h.overallHealthScore.toFixed(0)}%`;
         hb.className = `mono ${h.hasData === false ? 'paused-tag' : h.overallHealthScore >= 80 ? 'badge-ok' : 'badge-err'}`;
       }
 
@@ -4405,10 +4308,10 @@
           const barPct = Math.min(100, Math.round((az / 6.0) * 100));
           const col = ch.status === 'CRITICAL' ? '#f85149' : (ch.status === 'WARNING' ? '#f59e0b' : '#22c55e');
           return `
-            <div class="axis-mini" style="padding:8px 10px;">
+            <div class="axis-mini" style="padding:8px 10px;" title="이동평균 ${ch.ewmaValue} · 평소보다 ${ch.zScore.toFixed(2)}σ 벗어남">
               <div style="display:flex;justify-content:space-between;align-items:center;font-size:12px;">
                 <span><strong>${escapeHtml(ch.parameterName)}</strong> <span style="color:#94a3b8;">(기준 ${ch.baselineMean}±${ch.baselineSigma} ${escapeHtml(ch.unit)})</span></span>
-                <span class="mono" style="color:${col};font-weight:700;">현재 ${ch.latestValue} | EWMA ${ch.ewmaValue} | Z=${ch.zScore >= 0 ? '+' : ''}${ch.zScore.toFixed(2)}σ [${ch.status}]</span>
+                <span class="mono" style="color:${col};font-weight:700;">${({ NORMAL: '정상', WARNING: '주의', CRITICAL: '위험' })[ch.status] || ch.status} · 지금 ${ch.latestValue}</span>
               </div>
               <div style="width:100%;height:7px;background:#1e293b;border-radius:4px;margin-top:5px;overflow:hidden;">
                 <div style="width:${Math.max(4, barPct)}%;height:100%;background:${col};"></div>
@@ -4436,7 +4339,7 @@
               <td class="mono">${measured(l.fdcHealthScore) ? `${l.fdcHealthScore.toFixed(1)}%` : '—'}</td>
             </tr>`;
           }).join('')
-        : '<tr><td colspan="8" style="color:#94a3b8;text-align:center;">자동운전(START)으로 Lot 완주 시 BangDB lot_summaries 테이블에 자동 기록됩니다.</td></tr>';
+        : '<tr><td colspan="8" style="color:#94a3b8;text-align:center;">LOT을 하나 끝내면 여기에 남습니다</td></tr>';
     }
 
     const anomBody = document.querySelector('#fdcAnomaliesTable tbody');
@@ -4451,10 +4354,10 @@
               <td><span class="verdict-pill ${cls}">${escapeHtml(a.parameterName)}</span></td>
               <td class="mono">${a.observedValue} (${a.ewmaValue})</td>
               <td class="mono" style="color:#fca5a5;">${a.zScore >= 0 ? '+' : ''}${a.zScore}σ</td>
-              <td style="font-size:11.5px;">${escapeHtml(a.diagnosis)}</td>
+              <td style="font-size:12.5px;">${escapeHtml(a.diagnosis)}</td>
             </tr>`;
           }).join('')
-        : '<tr><td colspan="5" style="color:#94a3b8;text-align:center;">감지된 FDC 이상 징후 없음 (설비 정상)</td></tr>';
+        : '<tr><td colspan="5" style="color:#94a3b8;text-align:center;">이상을 감지한 적이 없습니다</td></tr>';
     }
   }
 
@@ -4639,7 +4542,7 @@
       const rankTag = idx === 0 ? '<span class="paused-tag">병목 #1</span>' : `#${idx + 1}`;
       return `
         <div class="axis-mini" style="padding:8px 10px;">
-          <div style="display:flex;justify-content:space-between;align-items:center;font-size:11.5px;">
+          <div style="display:flex;justify-content:space-between;align-items:center;font-size:12.5px;">
             <span><strong>${rankTag} ${escapeHtml(st.unitId)}.${escapeHtml(st.stateId)}</strong> — ${escapeHtml(st.stateName)}</span>
             <span class="mono" style="color:${barColor};font-weight:700;">평균 ${st.avgDurationMs} ms (최대 ${st.maxDurationMs} ms | ${st.hitCount}회)</span>
           </div>
@@ -4657,9 +4560,9 @@
     if (!el || !window.PackMlGuard) return;
     const alarm = telemetry.activeAlarms?.[0] || null;
     const base = window.PackMlGuard.hint(telemetry.packMlState, { estopLatched: telemetry.estopLatched, alarm, startBlockers: telemetry.startBlockers, cycleStop: telemetry.cycleStopRequested });
-    // 편집 내용은 저장(핫리로드)해야 운전에 반영된다 — 모르면 "고쳤는데 그대로"에서 막힌다
+    // 편집 내용은 저장해야 운전에 반영된다 — 모르면 "고쳤는데 그대로"에서 막힌다
     el.textContent = isDirty && !alarm && !telemetry.estopLatched
-      ? `${base}  ·  ✏ 고친 내용은 ${['Stopped', 'Idle', 'Complete', 'Aborted'].includes(telemetry.packMlState) ? '[💾 저장]을 누르면' : '[정지] 후 [💾 저장]하면'} 반영됩니다.`
+      ? `${base}  ·  고친 내용은 ${['Stopped', 'Idle', 'Complete', 'Aborted'].includes(telemetry.packMlState) ? '[저장]을 누르면' : '[정지] 후 [저장]하면'} 반영됩니다.`
       : base;
     const tone = alarm || telemetry.estopLatched ? 'err' : window.PackMlGuard.stateTone(telemetry.packMlState);
     document.getElementById('runHint').dataset.tone = tone;
@@ -4687,7 +4590,7 @@
       onData: data => { telemetry = data; applyTelemetry(); },
       onStatus: online => {
         dot.className = `ws-dot ${online ? 'online' : 'offline'}`;
-        txt.textContent = online ? '서버 연결됨' : '서버 연결 끊김 — 다시 잇는 중';
+        txt.textContent = online ? '연결됨' : '연결 끊김 — 다시 잇는 중';
         if (online) return;
         const badge = document.getElementById('packMlBadge');
         badge.textContent = '연결 끊김';
@@ -4759,8 +4662,9 @@
     renderRunHint();
 
     const stepBtn = document.getElementById('toggleStepModeBtn');
-    stepBtn.textContent = telemetry.singleStepMode ? '🐢 한 스텝씩 실행 중' : '실행 방식: 연속';
-    stepBtn.classList.toggle('btn-active-mode', telemetry.singleStepMode);
+    stepBtn.setAttribute('aria-pressed', String(!!telemetry.singleStepMode));
+    document.body.classList.toggle('step-mode', !!telemetry.singleStepMode);
+    if (telemetry.projectVersion) document.getElementById('versionNow').textContent = telemetry.projectVersion;
 
     // Alarm banner
     const banner = document.getElementById('alarmBanner');
@@ -4858,7 +4762,7 @@
     if (opcBody && telemetry.opcUaNodes) {
       opcBody.innerHTML = telemetry.opcUaNodes.map(n => `
         <tr>
-          <td class="mono" style="color:#a5f3fc;font-size:11px;">${escapeHtml(n.nodeId)}</td>
+          <td class="mono" style="color:#a5f3fc;font-size:12px;">${escapeHtml(n.nodeId)}</td>
           <td><strong>${escapeHtml(n.browseName)}</strong></td>
           <td class="mono">${escapeHtml(n.dataType)}</td>
           <td class="mono" style="color:#4ade80;font-weight:700;">${escapeHtml(n.value)}</td>
@@ -4874,10 +4778,10 @@
         <div class="axis-mini" style="padding:8px 10px;">
           <div style="display:flex;justify-content:space-between;align-items:center;">
             <strong>${escapeHtml(s.vendorName)}</strong>
-            <span class="${s.nativeDllDetected ? 'badge-ok' : 'paused-tag'} mono" style="font-size:10px;">${escapeHtml(s.nativeDllName)}: ${s.nativeDllDetected ? 'HW BOUND' : 'SIL EMUL'}</span>
+            <span class="${s.nativeDllDetected ? 'badge-ok' : 'paused-tag'} mono" style="font-size:12px;">${escapeHtml(s.nativeDllName)}: ${s.nativeDllDetected ? 'HW BOUND' : 'SIL EMUL'}</span>
           </div>
-          <div class="mono" style="font-size:11px;color:#38bdf8;margin-top:4px;">${escapeHtml(s.executionMode)} | WKC ${s.actualWkc}/${s.expectedWkc} | DC ${s.lastDcJitterNs}ns</div>
-          <div class="mono" style="font-size:10.5px;color:#94a3b8;margin-top:3px;word-break:break-all;">${escapeHtml(s.lastApiTrace)}</div>
+          <div class="mono" style="font-size:12px;color:#38bdf8;margin-top:4px;">${escapeHtml(s.executionMode)} | WKC ${s.actualWkc}/${s.expectedWkc} | DC ${s.lastDcJitterNs}ns</div>
+          <div class="mono" style="font-size:12px;color:#94a3b8;margin-top:3px;word-break:break-all;">${escapeHtml(s.lastApiTrace)}</div>
         </div>
       `).join('');
     }
@@ -4888,7 +4792,7 @@
         <tr>
           <td class="mono">#${sl.slavePosition}</td>
           <td><strong>${escapeHtml(sl.modelName)}</strong></td>
-          <td style="font-size:11px;color:#94a3b8;">${escapeHtml(sl.deviceProfile)}</td>
+          <td style="font-size:12px;color:#94a3b8;">${escapeHtml(sl.deviceProfile)}</td>
           <td><span class="${sl.alState.startsWith('OP') ? 'badge-ok' : 'badge-err'} mono">${escapeHtml(sl.alState)}</span></td>
           <td class="mono">0x${sl.controlWord6040.toString(16).toUpperCase().padStart(4, '0')}</td>
           <td class="mono">0x${sl.statusWord6041.toString(16).toUpperCase().padStart(4, '0')}</td>
@@ -4907,7 +4811,7 @@
           <strong>⚙️ ${escapeHtml(fc.cncSeries)} (FOCAS2 TCP 8193 · 0xA0A0A0A0)</strong>
           <span class="${runBadge} mono">${escapeHtml(fc.activeProgram)} | ${escapeHtml(fc.cncMode)} / ${escapeHtml(fc.runState)} | EW_OK(${fc.focasReturnCode})</span>
         </div>
-        <div class="mono" style="display:grid;grid-template-columns:repeat(auto-fit,minmax(170px,1fr));gap:6px;margin-top:7px;font-size:11.5px;color:#e2e8f0;">
+        <div class="mono" style="display:grid;grid-template-columns:repeat(auto-fit,minmax(170px,1fr));gap:6px;margin-top:7px;font-size:12.5px;color:#e2e8f0;">
           <div>Abs X/Y/Z: <strong style="color:#38bdf8;">${fc.absXMm.toFixed(3)} / ${fc.absYMm.toFixed(3)} / ${fc.absZMm.toFixed(3)} mm</strong></div>
           <div>Spindle: <strong style="color:#4ade80;">${fc.actualSpindleRpm.toLocaleString()} RPM</strong> (Load ${fc.spindleLoadPct.toFixed(1)}%)</div>
           <div>Feedrate: <strong>${fc.feedRateMmMin} mm/min</strong></div>
@@ -4941,7 +4845,7 @@
           <td><span class="badge-ok mono">${escapeHtml(st.state)}</span></td>
           <td class="mono" style="color:#38bdf8;">${escapeHtml(st.ryOutputHex)}</td>
           <td class="mono" style="color:#4ade80;">${escapeHtml(st.rxInputHex)}</td>
-          <td class="mono" style="font-size:11px;">${escapeHtml(st.rWwPreview)} / ${escapeHtml(st.rWrPreview)}</td>
+          <td class="mono" style="font-size:12px;">${escapeHtml(st.rWwPreview)} / ${escapeHtml(st.rWrPreview)}</td>
         </tr>
       `).join('');
     }
@@ -4952,7 +4856,7 @@
         <tr>
           <td class="mono">MAC#${String(nd.macId).padStart(2, '0')}</td>
           <td><strong>${escapeHtml(nd.vendorProduct)}</strong></td>
-          <td style="font-size:11px;color:#94a3b8;">${escapeHtml(nd.connectionType)}</td>
+          <td style="font-size:12px;color:#94a3b8;">${escapeHtml(nd.connectionType)}</td>
           <td class="mono">0x${nd.canIdHex.toString(16).toUpperCase().padStart(3, '0')}</td>
           <td class="mono" style="color:#4ade80;">${escapeHtml(nd.producedIoHex)}</td>
           <td class="mono" style="color:#fbbf24;">${escapeHtml(nd.consumedIoHex)}</td>
@@ -5003,7 +4907,7 @@
     const forceMap = new Map((telemetry.ioForces || []).map(f => [f.ioId, f]));
     const clrBtn = document.getElementById('clearAllForcesBtn');
     if (clrBtn) {
-      clrBtn.textContent = `🚨 전체 Force 해제 (${forceMap.size})`;
+      clrBtn.textContent = `강제 해제 (${forceMap.size})`;
       clrBtn.classList.toggle('btn-abort', forceMap.size > 0);
     }
 
@@ -5020,11 +4924,11 @@
             <div class="io-item ${f ? 'forced' : ''}">
               <span class="led ${io.value ? (io.direction === 'DI' ? 'on-di' : 'on-do') : ''}"></span>
               <span class="mono" style="font-weight:700;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;" title="${escapeHtml(io.description)}">${escapeHtml(io.id)}</span>
-              <span style="color:#94a3b8;margin-left:auto;font-size:10px;">${io.direction}${io.channel}</span>
+              <span style="color:#94a3b8;margin-left:auto;font-size:12px;">${io.direction}${io.channel}</span>
               <span class="force-btn-group">
                 <button class="force-mini-btn ${f1 ? 'active-force' : ''}" data-force-io="${escapeHtml(io.id)}" data-force-val="1" title="강제 ON (Force 1)">1</button>
                 <button class="force-mini-btn ${f0 ? 'active-force' : ''}" data-force-io="${escapeHtml(io.id)}" data-force-val="0" title="강제 OFF (Force 0)">0</button>
-                ${f ? `<button class="force-mini-btn" data-force-io="${escapeHtml(io.id)}" data-force-val="clear" title="Force 해제">×</button>` : ''}
+                ${f ? `<button class="force-mini-btn" data-force-io="${escapeHtml(io.id)}" data-force-val="clear" title="강제 해제">×</button>` : ''}
               </span>
             </div>
           `;
@@ -5042,7 +4946,7 @@
               <span>${escapeHtml(t.deviceId)} (${escapeHtml(t.actionName)})</span>
               <span style="color:${col}">${{ Optimal: '정상', Sluggish: '느려짐' }[t.healthGrade] || escapeHtml(t.healthGrade)}</span>
             </div>
-            <div class="axis-mini-pos" style="font-size:12px;">응답 ${t.lastResponseMs} ms <span style="color:#94a3b8;font-size:10.5px;">(최대 ${t.maxResponseMs} / 한계 ${t.timeoutMs}ms)</span></div>
+            <div class="axis-mini-pos" style="font-size:12px;">응답 ${t.lastResponseMs} ms <span style="color:#94a3b8;font-size:12px;">(최대 ${t.maxResponseMs} / 한계 ${t.timeoutMs}ms)</span></div>
           </div>
         `;
       }).join('');
@@ -5058,9 +4962,9 @@
             const contactsHtml = br.seriesContacts.map(c => `
               <div class="ld-wire ${c.isEnergized ? 'energized' : ''}"></div>
               <div class="ld-contact ${c.isEnergized ? 'energized' : 'open-trip'}">
-                <div style="font-size:10.5px;font-weight:800;">${c.isNormallyClosed ? '--| / |--' : '--|   |--'} ${escapeHtml(c.conditionTag)}</div>
-                <div style="font-size:11px;margin-top:2px;">${escapeHtml(c.symbol)}</div>
-                <div style="font-size:10px;opacity:0.85;margin-top:1px;">${escapeHtml(c.liveValueText)}</div>
+                <div style="font-size:12px;font-weight:800;">${c.isNormallyClosed ? '--| / |--' : '--|   |--'} ${escapeHtml(c.conditionTag)}</div>
+                <div style="font-size:12px;margin-top:2px;">${escapeHtml(c.symbol)}</div>
+                <div style="font-size:12px;opacity:0.85;margin-top:1px;">${escapeHtml(c.liveValueText)}</div>
               </div>
             `).join('');
             return `
@@ -5068,7 +4972,7 @@
                 <div class="ld-power-rail"></div>
                 ${contactsHtml}
                 <div class="ld-wire ${br.isBranchEnergized ? 'energized' : ''}" style="flex:1;min-width:20px;"></div>
-                ${bIdx === 0 ? `<div class="ld-coil ${r.isSafeCoilEnergized ? 'energized' : 'tripped'}">${r.isSafeCoilEnergized ? `( SAFE PERMIT )` : `( BLOCK #${r.alarmCode} )`}</div>` : ''}
+                ${bIdx === 0 ? `<div class="ld-coil ${r.isSafeCoilEnergized ? 'energized' : 'tripped'}">${r.isSafeCoilEnergized ? `허용` : `막음 · 알람 ${r.alarmCode}`}</div>` : ''}
               </div>
             `;
           }).join('');
@@ -5076,8 +4980,8 @@
           return `
             <div class="ld-rung">
               <div class="ld-rung-head">
-                <span><strong class="mono" style="color:#38bdf8;">RUNG #${r.rungNumber} [${escapeHtml(r.interlockId)}]</strong> — ${escapeHtml(r.name)} <span style="color:#94a3b8;">(대상: ${escapeHtml(r.targetDeviceOrAxis)}.${escapeHtml(r.blockedOperation)})</span></span>
-                <span class="${r.isSafeCoilEnergized ? 'badge-ok' : 'badge-err'} mono">${r.isSafeCoilEnergized ? '⚡ 통전 (안전 허용)' : `🚨 차단됨 (ALM #${r.alarmCode})`}</span>
+                <span><strong class="mono" style="color:#38bdf8;">${escapeHtml(r.interlockId)}</strong> — ${escapeHtml(r.name)} <span style="color:#94a3b8;">(대상: ${escapeHtml(r.targetDeviceOrAxis)}.${escapeHtml(r.blockedOperation)})</span></span>
+                <span class="${r.isSafeCoilEnergized ? 'badge-ok' : 'badge-err'} mono">${r.isSafeCoilEnergized ? '지금 허용' : `지금 막음 (알람 ${r.alarmCode})`}</span>
               </div>
               ${branchesHtml}
             </div>
@@ -5093,10 +4997,10 @@
       const kpiBox = document.getElementById('waferKpiCards');
       if (kpiBox) {
         kpiBox.innerHTML = `
-          <div class="axis-mini"><div class="axis-mini-top"><span>SUBSTRATE ID</span></div><div class="axis-mini-pos">${escapeHtml(wm.substrateId)} (${wm.rows}×${wm.cols})</div></div>
-          <div class="axis-mini"><div class="axis-mini-top"><span>진행 다이 / 전체</span></div><div class="axis-mini-pos">${wm.processedCount} / ${wm.totalActiveDies} <span style="font-size:11px;color:#94a3b8;">(Skip ${wm.skippedCount})</span></div></div>
-          <div class="axis-mini"><div class="axis-mini-top"><span>BIN1 양품 / BIN9 불량</span></div><div class="axis-mini-pos"><span style="color:#4ade80">${wm.goodCount}</span> / <span style="color:#f87171">${wm.ngCount}</span></div></div>
-          <div class="axis-mini"><div class="axis-mini-top"><span>서브스트레이트 수율</span></div><div class="axis-mini-pos" style="color:${wm.yieldPct >= 95 ? '#4ade80' : '#fbbf24'}">${wm.yieldPct.toFixed(1)} %</div></div>
+          <div class="axis-mini"><div class="axis-mini-top"><span>제품 번호</span></div><div class="axis-mini-pos">${escapeHtml(wm.substrateId)} (${wm.rows}×${wm.cols})</div></div>
+          <div class="axis-mini"><div class="axis-mini-top"><span>끝낸 칸 / 전체</span></div><div class="axis-mini-pos">${wm.processedCount} / ${wm.totalActiveDies} <span style="font-size:12px;color:#94a3b8;">(뺀 칸 ${wm.skippedCount})</span></div></div>
+          <div class="axis-mini"><div class="axis-mini-top"><span>양품 / 불량</span></div><div class="axis-mini-pos"><span style="color:#4ade80">${wm.goodCount}</span> / <span style="color:#f87171">${wm.ngCount}</span></div></div>
+          <div class="axis-mini"><div class="axis-mini-top"><span>양품률</span></div><div class="axis-mini-pos" style="color:${wm.yieldPct >= 95 ? '#4ade80' : '#fbbf24'}">${wm.yieldPct.toFixed(1)} %</div></div>
         `;
       }
 
@@ -5132,7 +5036,7 @@
     if (oee) {
       const e10Badge = document.getElementById('e10StateBadge');
       if (e10Badge) {
-        e10Badge.textContent = `SEMI E10: ${oee.currentE10State}`;
+        e10Badge.textContent = ({ PRD: '생산 중', SBY: '대기', ENG: '시운전', SDT: '계획 정지', UDT: '고장 정지' })[oee.currentE10State] || oee.currentE10State;
         e10Badge.className = `mono ${oee.currentE10State === 'UDT' ? 'badge-err' : 'badge-ok'}`;
       }
 
@@ -5140,25 +5044,25 @@
       if (oeeKpis) {
         const oeeCol = oee.oeePct >= 80 ? '#4ade80' : (oee.oeePct >= 60 ? '#38bdf8' : '#fbbf24');
         oeeKpis.innerHTML = `
-          <div class="axis-mini"><div class="axis-mini-top"><span>종합설비효율 (OEE)</span></div><div class="axis-mini-pos" style="color:${oeeCol};font-size:17px;">${oee.oeePct.toFixed(1)} %</div></div>
-          <div class="axis-mini"><div class="axis-mini-top"><span>가동률 (Availability)</span></div><div class="axis-mini-pos">${oee.availabilityPct.toFixed(1)} %</div></div>
-          <div class="axis-mini"><div class="axis-mini-top"><span>성능효율 (Performance)</span></div><div class="axis-mini-pos">${oee.performancePct.toFixed(1)} %</div></div>
-          <div class="axis-mini"><div class="axis-mini-top"><span>양품률 (Quality)</span></div><div class="axis-mini-pos" style="color:${oee.qualityPct >= 95 ? '#4ade80' : '#f87171'}">${oee.qualityPct.toFixed(1)} %</div></div>
+          <div class="axis-mini"><div class="axis-mini-top"><span>종합 효율</span></div><div class="axis-mini-pos" style="color:${oeeCol};font-size:17px;">${oee.oeePct.toFixed(1)} %</div></div>
+          <div class="axis-mini"><div class="axis-mini-top"><span>가동률</span></div><div class="axis-mini-pos">${oee.availabilityPct.toFixed(1)} %</div></div>
+          <div class="axis-mini"><div class="axis-mini-top"><span>성능</span></div><div class="axis-mini-pos">${oee.performancePct.toFixed(1)} %</div></div>
+          <div class="axis-mini"><div class="axis-mini-top"><span>양품률</span></div><div class="axis-mini-pos" style="color:${oee.qualityPct >= 95 ? '#4ade80' : '#f87171'}">${oee.qualityPct.toFixed(1)} %</div></div>
         `;
       }
 
       const mtText = document.getElementById('oeeMtbfMttrText');
       if (mtText) {
-        mtText.textContent = `MTBF: ${oee.mtbfSec.toFixed(1)}s | MTTR: ${oee.mttrSec.toFixed(1)}s | 비계획정지(고장): ${oee.failureCount}건`;
+        mtText.textContent = `고장 ${oee.failureCount}건 · 평균 ${oee.mtbfSec.toFixed(0)}초마다 · 고치는 데 ${oee.mttrSec.toFixed(0)}초`;
       }
 
       const totSec = Math.max(0.01, oee.productiveSec + oee.standbySec + oee.engineeringSec + oee.scheduledDowntimeSec + oee.unscheduledDowntimeSec);
       const segments = [
-        { code: 'PRD(생산)', sec: oee.productiveSec, col: '#22c55e' },
-        { code: 'SBY(대기)', sec: oee.standbySec, col: '#38bdf8' },
-        { code: 'ENG(시운전)', sec: oee.engineeringSec, col: '#a855f7' },
-        { code: 'SDT(계획정지)', sec: oee.scheduledDowntimeSec, col: '#f59e0b' },
-        { code: 'UDT(고장정지)', sec: oee.unscheduledDowntimeSec, col: '#ef4444' }
+        { code: '생산', sec: oee.productiveSec, col: '#22c55e' },
+        { code: '대기', sec: oee.standbySec, col: '#38bdf8' },
+        { code: '시운전', sec: oee.engineeringSec, col: '#a855f7' },
+        { code: '계획 정지', sec: oee.scheduledDowntimeSec, col: '#f59e0b' },
+        { code: '고장 정지', sec: oee.unscheduledDowntimeSec, col: '#ef4444' }
       ];
 
       const barEl = document.getElementById('e10StackBar');
@@ -5185,8 +5089,8 @@
           if (!oee.activeSopGuides?.length) {
             sopBox.innerHTML = `
               <div class="validation-box valid">
-                ✅ <strong>현재 활성 설비 알람 없음 (정상 운전 가능)</strong><br/>
-                안전 도어 개방(#1002), 클램프 끼임(#2001), 진공 누설(#2003), 비전 NG(#3001), FDC 과부하(#4001) 등 알람 발생 시 해당 알람 전용 표준 조치 절차서(SOP)가 즉시 표시됩니다.
+                <strong>켜진 알람이 없습니다</strong><br/>
+                알람이 나면 그 알람을 푸는 순서가 여기에 번호로 나옵니다.
               </div>
             `;
           } else {
@@ -5194,10 +5098,10 @@
               <div class="sop-card">
                 <div style="display:flex;justify-content:space-between;align-items:center;">
                   <strong style="color:#fca5a5;">📋 [${escapeHtml(sop.sopId)}] 알람 #${sop.alarmCode} (${escapeHtml(sop.alarmName)})</strong>
-                  <span class="mono" style="font-size:11px;color:#fbbf24;">예상 복구시간: ${sop.estimatedRecoveryMin}분</span>
+                  <span class="mono" style="font-size:12px;color:#fbbf24;">예상 복구시간: ${sop.estimatedRecoveryMin}분</span>
                 </div>
-                <div style="font-size:11.5px;color:#fde68a;font-weight:700;">⚠️ ${escapeHtml(sop.safetyLockoutNote)}</div>
-                <div style="display:flex;flex-direction:column;gap:3px;font-size:11.5px;color:#e2e8f0;">
+                <div style="font-size:12.5px;color:#fde68a;font-weight:700;">⚠️ ${escapeHtml(sop.safetyLockoutNote)}</div>
+                <div style="display:flex;flex-direction:column;gap:3px;font-size:12.5px;color:#e2e8f0;">
                   ${sop.checkSteps.map(step => `<div>☑️ ${escapeHtml(step)}</div>`).join('')}
                 </div>
               </div>
@@ -5302,7 +5206,7 @@
       activeBox.innerHTML = activePins.map(p => `
         <div class="e84-pin clickable ${p.val ? 'on-active' : ''}" data-e84-pin="${p.id}" data-e84-val="${p.val ? '1' : '0'}">
           <div>${p.id}</div>
-          <div class="mono" style="font-size:10px;">${p.val ? 'HIGH(1)' : 'LOW(0)'}</div>
+          <div class="mono" style="font-size:12px;">${p.val ? 'HIGH(1)' : 'LOW(0)'}</div>
         </div>
       `).join('');
     }
@@ -5322,7 +5226,7 @@
         return `
           <div class="e84-pin ${cls}">
             <div>${p.id}</div>
-            <div class="mono" style="font-size:10px;">${p.val ? 'HIGH(1)' : 'LOW(0)'}</div>
+            <div class="mono" style="font-size:12px;">${p.val ? 'HIGH(1)' : 'LOW(0)'}</div>
           </div>
         `;
       }).join('');
@@ -5471,19 +5375,19 @@
               <strong style="font-size:12.5px;color:#f8fafc;">${escapeHtml(c.cellId)} · ${escapeHtml(c.cellName)}</strong>
               <div style="display:flex;gap:4px;align-items:center;">
                 ${c.isBottleneck ? '<span class="verdict-pill verdict-fail" style="background:#92400e;color:#fde68a;">🔥 병목</span>' : ''}
-                <span class="mono" style="font-size:11px;font-weight:800;color:${stateCol};">${escapeHtml(c.packMlState)} (${escapeHtml(c.semiE10State)})</span>
+                <span class="mono" style="font-size:12px;font-weight:800;color:${stateCol};">${escapeHtml(c.packMlState)} (${escapeHtml(c.semiE10State)})</span>
               </div>
             </div>
-            <div style="font-size:11px;color:#94a3b8;">${escapeHtml(c.processRole)} · 캐리어 <span class="mono" style="color:#cbd5e1;">${escapeHtml(c.carrierId)}</span></div>
-            <div class="mono" style="display:grid;grid-template-columns:repeat(4,1fr);gap:4px;font-size:11px;background:#070c16;padding:5px 6px;border-radius:5px;">
+            <div style="font-size:12px;color:#94a3b8;">${escapeHtml(c.processRole)} · 캐리어 <span class="mono" style="color:#cbd5e1;">${escapeHtml(c.carrierId)}</span></div>
+            <div class="mono" style="display:grid;grid-template-columns:repeat(4,1fr);gap:4px;font-size:12px;background:#070c16;padding:5px 6px;border-radius:5px;">
               <span>Tact: <strong>${c.cycleTactMs.toFixed(0)}ms</strong></span>
               <span>UPH: <strong style="color:#4ade80;">${c.uph.toFixed(0)}</strong></span>
               <span>OEE: <strong>${c.oeePct.toFixed(1)}%</strong></span>
               <span>WIP: <strong>${c.wipCount}</strong> (${c.completedCount}완)</span>
             </div>
             ${c.activeAlarm
-              ? `<div style="font-size:11px;color:#fca5a5;font-weight:700;">🚨 ${escapeHtml(c.activeAlarm)}</div>`
-              : `<div style="font-size:10.5px;color:#64748b;display:flex;justify-content:space-between;"><span>레시피: ${escapeHtml(c.activeRecipeId)}</span><span>건강도 ${measured(c.fdcHealthPct) ? `${c.fdcHealthPct.toFixed(1)}%` : '측정 안 함'} · ${escapeHtml(c.gemControlState)}</span></div>`}
+              ? `<div style="font-size:12px;color:#fca5a5;font-weight:700;">🚨 ${escapeHtml(c.activeAlarm)}</div>`
+              : `<div style="font-size:12px;color:#64748b;display:flex;justify-content:space-between;"><span>레시피: ${escapeHtml(c.activeRecipeId)}</span><span>건강도 ${measured(c.fdcHealthPct) ? `${c.fdcHealthPct.toFixed(1)}%` : '측정 안 함'} · ${escapeHtml(c.gemControlState)}</span></div>`}
           </div>
         `;
       }).join('');
@@ -5560,7 +5464,7 @@
             const ok = r.verdict === 'BIN1_GOOD';
             return `<tr>
               <td class="mono" style="color:#38bdf8;font-weight:700;">${escapeHtml(r.unitSerialId)}</td>
-              <td class="mono">${escapeHtml(r.carrierId)}<br/><span style="color:#64748b;font-size:10px;">${escapeHtml(r.lotId)}</span></td>
+              <td class="mono">${escapeHtml(r.carrierId)}<br/><span style="color:#64748b;font-size:12px;">${escapeHtml(r.lotId)}</span></td>
               <td class="mono">${escapeHtml(r.substrateCoord)}</td>
               <td class="mono">${r.rawVisionDxMm.toFixed(3)}, ${r.rawVisionDyMm.toFixed(3)}</td>
               <td class="mono" style="color:#a78bfa;">${r.appliedR2ROffsetXUm.toFixed(1)}, ${r.appliedR2ROffsetYUm.toFixed(1)}</td>
@@ -5779,7 +5683,7 @@
             <span>${escapeHtml(a.id)}</span>
             <span style="color:${a.isBusy ? '#fbbf24' : '#4ade80'}">${a.isBusy ? 'MOVING' : 'IN-POS'}</span>
           </div>
-          <div class="axis-mini-pos">${a.actualPos.toFixed(2)} <span style="font-size:10px;color:#94a3b8;">(목표 ${a.targetPos.toFixed(1)})</span></div>
+          <div class="axis-mini-pos">${a.actualPos.toFixed(2)} <span style="font-size:12px;color:#94a3b8;">(목표 ${a.targetPos.toFixed(1)})</span></div>
         </div>`).join('');
 
       const cylCards = (frame.cylinders || []).map(c => {
@@ -5794,7 +5698,7 @@
 
       const unitsHtml = (frame.units || []).map(u => `
         <div class="axis-mini" style="padding:6px 8px;">
-          <div style="color:#7dd3fc;font-weight:700;font-size:11px;">${escapeHtml(u.unitId)}</div>
+          <div style="color:#7dd3fc;font-weight:700;font-size:12px;">${escapeHtml(u.unitId)}</div>
           <div style="color:#e2e8f0;margin-top:2px;">▶ ${escapeHtml(u.activeStateId)}</div>
         </div>`).join('');
 
@@ -5805,10 +5709,10 @@
           <span>PackML: <strong style="color:${frame.eStopLatched ? '#f87171' : '#4ade80'};">${escapeHtml(frame.packMlState)}</strong> | E-Stop: <strong style="color:${frame.eStopLatched ? '#f87171' : '#4ade80'};">${frame.eStopLatched ? 'LATCHED (차단됨)' : 'OK'}</strong></span>
           <span>DI=<strong style="color:#4ade80;">${diHex}</strong> · DO=<strong style="color:#38bdf8;">${doHex}</strong></span>
         </div>
-        <div style="font-size:11px;color:#94a3b8;margin-bottom:4px;">🎯 서보 축 궤적 (50Hz 스냅샷)</div>
+        <div style="font-size:12px;color:#94a3b8;margin-bottom:4px;">🎯 서보 축 궤적 (50Hz 스냅샷)</div>
         <div class="axis-bars" style="margin-bottom:8px;">${axesCards || '<span style="color:#64748b;">축 데이터 없음</span>'}</div>
-        ${(cylCards || vacCards) ? `<div style="font-size:11px;color:#94a3b8;margin-bottom:4px;">🔧 공압 실린더 &amp; 진공 상태</div><div style="display:flex;flex-wrap:wrap;gap:6px;margin-bottom:8px;">${cylCards}${vacCards}</div>` : ''}
-        <div style="font-size:11px;color:#94a3b8;margin-bottom:4px;">🧩 병렬 유닛 실행 단계</div>
+        ${(cylCards || vacCards) ? `<div style="font-size:12px;color:#94a3b8;margin-bottom:4px;">🔧 공압 실린더 &amp; 진공 상태</div><div style="display:flex;flex-wrap:wrap;gap:6px;margin-bottom:8px;">${cylCards}${vacCards}</div>` : ''}
+        <div style="font-size:12px;color:#94a3b8;margin-bottom:4px;">🧩 병렬 유닛 실행 단계</div>
         <div class="axis-bars">${unitsHtml || '<span style="color:#64748b;">유닛 데이터 없음</span>'}</div>
       `;
     }
@@ -5816,7 +5720,7 @@
 
   function toggleBlackboxPlayback() {
     if (!activeBlackboxCapsule || !activeBlackboxCapsule.frames?.length) {
-      showToast('먼저 [📼 현재 순간 스냅샷 동결] 또는 알람 발생으로 캡슐을 생성하십시오.', false);
+      showToast('먼저 [지금 순간 기록] 또는 알람 발생으로 캡슐을 생성하십시오.', false);
       return;
     }
     if (blackboxPlayTimer) {
@@ -6109,9 +6013,9 @@
       const lanColor = rt.isLanExposed ? '#4ade80' : '#38bdf8';
       cards.innerHTML = `
         <div class="axis-mini"><div class="axis-mini-top"><span>호스트 OS · 아키텍처</span></div><div class="axis-mini-pos" style="font-size:12px;">${escapeHtml(rt.osPlatform)} (${escapeHtml(rt.architecture)})</div></div>
-        <div class="axis-mini"><div class="axis-mini-top"><span>RT 커널 · CPU 코어 격리</span></div><div class="axis-mini-pos" style="font-size:11.5px;color:${rt.isPreemptRtKernel ? '#4ade80' : '#fbbf24'};">${rt.isPreemptRtKernel ? 'PREEMPT_RT ON' : 'Standard Kernel'} · ${escapeHtml(rt.isolatedCpus)}</div></div>
+        <div class="axis-mini"><div class="axis-mini-top"><span>RT 커널 · CPU 코어 격리</span></div><div class="axis-mini-pos" style="font-size:12.5px;color:${rt.isPreemptRtKernel ? '#4ade80' : '#fbbf24'};">${rt.isPreemptRtKernel ? 'PREEMPT_RT ON' : 'Standard Kernel'} · ${escapeHtml(rt.isolatedCpus)}</div></div>
         <div class="axis-mini"><div class="axis-mini-top"><span>서버 네트워크 바인딩 (FB_HOST)</span></div><div class="axis-mini-pos" style="font-size:12px;color:${lanColor};">${escapeHtml(rt.bindUrl)} (${rt.isLanExposed ? 'LAN 개방' : 'Localhost'})</div></div>
-        <div class="axis-mini"><div class="axis-mini-top"><span>네이티브 HAL · Watchdog</span></div><div class="axis-mini-pos" style="font-size:11.5px;color:#a78bfa;">${escapeHtml(rt.nativeHalBinaryName)} · HB #${rt.watchdogHeartbeatCount}</div></div>
+        <div class="axis-mini"><div class="axis-mini-top"><span>네이티브 HAL · Watchdog</span></div><div class="axis-mini-pos" style="font-size:12.5px;color:#a78bfa;">${escapeHtml(rt.nativeHalBinaryName)} · HB #${rt.watchdogHeartbeatCount}</div></div>
       `;
     }
 
@@ -6182,16 +6086,23 @@
     });
   }
 
-  function showToast(msg, ok) {
+  // action: { label, run } — 알림에서 바로 이어서 할 일
+  function showToast(msg, ok, action = null) {
     const el = document.getElementById('manualFeedbackToast');
     el.textContent = msg;
+    if (action) {
+      const btn = document.createElement('button');
+      btn.className = 'btn btn-sm';
+      btn.textContent = action.label;
+      btn.addEventListener('click', action.run);
+      el.append(' ', btn);
+    }
     el.className = `toast ${ok === 'warn' ? 'warn' : ok ? 'ok' : 'err'}`;
-    el.classList.remove('hidden');
     clearTimeout(toastTimer);
     toastTimer = setTimeout(() => el.classList.add('hidden'), ok === true ? 6000 : 15000);
   }
 
-  const postJson = (url, body) => FBOps.post(url, body, { 'X-FB-Role': studioRole, ...(studioToken ? { 'X-FB-Token': studioToken } : {}) });
+  const postJson = (url, body, headers = {}) => FBOps.post(url, body, { ...headers, 'X-FB-Role': studioRole, ...(studioToken ? { 'X-FB-Token': studioToken } : {}) });
 
   // 서버는 측정하지 않은 값을 -999999로 보낸다
   const measured = v => Number.isFinite(v) && v > -999998;
